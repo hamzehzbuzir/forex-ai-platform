@@ -1,0 +1,5717 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+from datetime import datetime, timezone
+from decimal import Decimal
+import inspect
+import os
+import time
+from typing import Any
+from uuid import UUID
+
+import MetaTrader5 as mt5
+
+from sqlalchemy import select
+
+from app.core.security import decrypt_text
+
+from app.database.session import (
+    AsyncSessionLocal,
+)
+
+
+from app.api.routes.mt5_accounts import (
+    apply_mt5_snapshot,
+    sync_mt5_position_snapshots,
+)
+
+from app.services.mt5_service import (
+    MT5AccountSnapshot,
+    MT5PositionData,
+)
+
+from app.models.ai_learning_sample import (
+    AILearningSample,
+)
+
+from app.models.ai_trade_decision import (
+    AITradeDecision,
+)
+
+from app.models.mt5_account import (
+    MT5Account,
+)
+
+from app.models.user import (
+    User,
+)
+
+from app.services.ai_engine_adapter import (
+    AIEngineAdapter,
+)
+
+from app.services.ai_strategy_schedule import (
+    STRATEGY_SCHEDULES,
+    StrategySchedule,
+    select_required_context,
+    strategies_due_for,
+    validate_live_zone_entry,
+    validate_strategy_schedules,
+    watcher_timeframes,
+)
+
+from app.services.ai_learning_service import (
+    attach_mt5_trade_ticket,
+    mark_decision_status,
+    save_ai_trade_decision,
+)
+
+from app.services.ai_post_trade_diagnosis import (
+    diagnose_closed_trade,
+)
+
+from app.services.ai_decision_explanation import (
+    DecisionExplanation,
+)
+
+from app.services.precision_sl_tp import (
+    build_precision_sl_tp_plan,
+)
+
+from app.services.ai_model_training import (
+    maybe_train_candidate,
+)
+from app.services.subscription_entitlements import (
+    entitlements_for,
+    strategy_access_decision,
+)
+from app.services.windows_named_mutex import (
+    WindowsNamedMutex,
+)
+
+from app.services.ai_trade_excursion_recovery import (
+    PARTIAL_RECOVERED_TRADE,
+    apply_excursion_recovery_policy,
+    classify_excursion_recovery,
+)
+
+from app.services.ai_trade_excursion_tracker import (
+    TradeExcursionTracker,
+)
+
+from app.services.ai_trade_excursion_state import (
+    clear_trade_excursion_state,
+    load_trade_excursion_state,
+    save_trade_excursion_state,
+)
+
+from app.services.economic_news_guard import (
+    EconomicNewsGuard,
+)
+
+from app.services.mt5_closed_candle_watcher import (
+    NewClosedCandleWatcher,
+)
+
+from app.services.mt5_demo_execution import (
+    MT5DemoExecutionError,
+    send_demo_market_order,
+)
+from app.services.mt5_demo_trade_management import (
+    manage_demo_position,
+)
+
+from app.services.mt5_multi_timeframe import (
+    MT5MultiTimeframeError,
+    read_multi_timeframe_candles,
+)
+
+
+# ==================================================
+# FIRST-NIGHT CONTROL
+# ==================================================
+
+DEFAULT_ACCOUNT_ID = (
+    "14c447f0-134a-4219-a4a7-0f6dcb7cb73e"
+)
+
+SYMBOLS = (
+    "GBPUSD",
+    "EURUSD",
+    "USDJPY",
+    "AUDUSD",
+    "XAUUSD",
+)
+
+
+# The cadence registry is validated against every AI strategy at import time.
+# A strategy is scanned only on the close of its configured primary timeframe.
+validate_strategy_schedules()
+
+WATCH_TIMEFRAMES = watcher_timeframes()
+
+RUNNER_MUTEX_NAME = (
+    r"Local\ForexAIPlatformDemoLearningRunner"
+)
+
+PRIMARY_CANDLES = 320
+
+# Broker execution is fail-closed when the trusted economic calendar is
+# missing, malformed, stale, or inside a configured news blackout window.
+NEWS_GUARD = EconomicNewsGuard.from_env()
+
+CONTEXT_CANDLES = 160
+
+POLL_SECONDS = 10
+
+HEARTBEAT_SECONDS = 300
+
+
+# First unattended DEMO run only.
+MAX_LOT = 0.01
+
+MAX_OPEN_POSITIONS = 10
+
+MAX_RISK_PERCENT = 0.25
+
+MAX_TOTAL_RISK_PERCENT = 1.00
+
+MIN_RISK_REWARD = 1.50
+
+MAX_SPREAD_STOP_FRACTION = 0.15
+
+
+TERMINAL_PATH = os.getenv(
+    "MT5_TERMINAL_PATH",
+    r"C:\Program Files\MetaTrader 5\terminal64.exe",
+)
+
+
+
+# ==================================================
+# GLOBAL MT5 ACCESS SERIALIZER
+#
+# Multiple positions may coexist, but Python/MT5
+# terminal API calls are serialized to prevent
+# initialize/shutdown collisions between:
+#
+# - watcher
+# - scanner
+# - execution
+# - trade monitors
+# ==================================================
+
+MT5_ASYNC_LOCK = asyncio.Lock()
+
+
+async def mt5_to_thread(
+    func,
+    *args,
+    **kwargs,
+):
+
+    async with MT5_ASYNC_LOCK:
+
+        return await asyncio.to_thread(
+            func,
+            *args,
+            **kwargs,
+        )
+
+
+def utc_now() -> datetime:
+
+    return datetime.now(
+        timezone.utc
+    )
+
+
+def decimal_or_none(
+    value: Any,
+) -> Decimal | None:
+
+    if value is None:
+        return None
+
+    return Decimal(
+        str(value)
+    )
+
+
+def account_id_from_env() -> UUID:
+
+    value = os.getenv(
+        "AI_MT5_ACCOUNT_ID",
+        DEFAULT_ACCOUNT_ID,
+    ).strip()
+
+    return UUID(
+        value
+    )
+
+
+async def load_dynamic_max_open_positions() -> int:
+    """
+    Load the trader-selected account limit.
+
+    PostgreSQL is authoritative.
+
+    MAX_OPEN_POSITIONS remains a hard application
+    ceiling and safe fallback. The database value
+    can only reduce/equal that ceiling, never
+    increase beyond 10.
+    """
+
+    account_id = account_id_from_env()
+
+    async with AsyncSessionLocal() as db:
+
+        account = await db.get(
+            MT5Account,
+            account_id,
+        )
+
+        if account is None:
+
+            raise RuntimeError(
+                "Configured MT5 account "
+                "does not exist in PostgreSQL."
+            )
+
+        user = await db.get(
+            User,
+            account.user_id,
+        )
+
+        if user is None:
+
+            raise RuntimeError(
+                "Configured MT5 account owner does not exist."
+            )
+
+        plan_maximum = entitlements_for(
+            user.plan
+        ).maximum_open_trades
+
+        raw_value = getattr(
+            account,
+            "maximum_open_trades",
+            MAX_OPEN_POSITIONS,
+        )
+
+        try:
+            value = int(raw_value)
+
+        except (TypeError, ValueError):
+            value = MAX_OPEN_POSITIONS
+
+        return max(
+            1,
+            min(
+                MAX_OPEN_POSITIONS,
+                plan_maximum,
+                value,
+            ),
+        )
+
+
+async def load_demo_account():
+
+    account_id = (
+        account_id_from_env()
+    )
+
+    async with AsyncSessionLocal() as db:
+
+        result = await db.execute(
+            select(
+                MT5Account
+            ).where(
+                MT5Account.id
+                == account_id
+            )
+        )
+
+        account = (
+            result.scalar_one_or_none()
+        )
+
+        if account is None:
+
+            raise RuntimeError(
+                "Configured MT5 account "
+                "does not exist in PostgreSQL."
+            )
+
+        user = await db.get(
+            User,
+            account.user_id,
+        )
+
+        if user is None:
+
+            raise RuntimeError(
+                "Configured MT5 account owner does not exist."
+            )
+
+        if not entitlements_for(
+            user.plan
+        ).automated_demo_trading:
+
+            raise RuntimeError(
+                f"HARD BLOCK: {user.plan.value} does not include "
+                "automated DEMO trading."
+            )
+
+
+        mode = getattr(
+            account.trading_mode,
+            "value",
+            account.trading_mode,
+        )
+
+
+        if str(
+            mode
+        ).upper() != "DEMO":
+
+            raise RuntimeError(
+                "HARD BLOCK: configured "
+                "database account is not DEMO."
+            )
+
+
+        connection_status = getattr(
+            account.connection_status,
+            "value",
+            account.connection_status,
+        )
+
+
+        if str(
+            connection_status
+        ).upper() != "CONNECTED":
+
+            raise RuntimeError(
+                "Saved MT5 account is not "
+                "marked CONNECTED."
+            )
+
+
+        login = int(
+            decrypt_text(
+                account.encrypted_account_number
+            )
+        )
+
+
+        return {
+            "account_id": account.id,
+
+            "user_id": account.user_id,
+
+            "login": login,
+
+            "server": str(
+                account.server_name
+            ),
+
+            "currency": (
+                account.currency
+            ),
+
+            "plan": user.plan,
+        }
+
+
+async def load_current_subscription_plan():
+
+    async with AsyncSessionLocal() as db:
+
+        account = await db.get(
+            MT5Account,
+            account_id_from_env(),
+        )
+
+        if account is None:
+
+            raise RuntimeError(
+                "Configured MT5 account does not exist in PostgreSQL."
+            )
+
+        user = await db.get(
+            User,
+            account.user_id,
+        )
+
+        if user is None:
+
+            raise RuntimeError(
+                "Configured MT5 account owner does not exist."
+            )
+
+        return user.plan
+
+
+def ensure_terminal_identity(
+    *,
+    expected_login: int,
+    expected_server: str,
+) -> None:
+
+    if not mt5.initialize(
+        path=TERMINAL_PATH
+    ):
+
+        raise RuntimeError(
+            f"MT5 initialize failed: "
+            f"{mt5.last_error()}"
+        )
+
+
+    try:
+
+        terminal = (
+            mt5.terminal_info()
+        )
+
+        account = (
+            mt5.account_info()
+        )
+
+
+        if terminal is None:
+            raise RuntimeError(
+                "terminal_info unavailable."
+            )
+
+
+        if account is None:
+            raise RuntimeError(
+                "account_info unavailable."
+            )
+
+
+        if not terminal.connected:
+
+            raise RuntimeError(
+                "MT5 terminal disconnected."
+            )
+
+
+        if not terminal.trade_allowed:
+
+            raise RuntimeError(
+                "MT5 Algo Trading disabled."
+            )
+
+
+        if terminal.tradeapi_disabled:
+
+            raise RuntimeError(
+                "External Python trading "
+                "API disabled."
+            )
+
+
+        if (
+            int(account.login)
+            != int(expected_login)
+        ):
+
+            raise RuntimeError(
+                "HARD BLOCK: terminal login "
+                "does not match selected account."
+            )
+
+
+        if (
+            str(account.server)
+            != str(expected_server)
+        ):
+
+            raise RuntimeError(
+                "HARD BLOCK: terminal server "
+                "does not match selected account."
+            )
+
+
+        if (
+            int(account.trade_mode)
+            != int(
+                mt5.ACCOUNT_TRADE_MODE_DEMO
+            )
+        ):
+
+            raise RuntimeError(
+                "HARD BLOCK: active MT5 "
+                "account is not DEMO."
+            )
+
+
+        if not account.trade_allowed:
+
+            raise RuntimeError(
+                "Account trading disabled."
+            )
+
+
+        if not account.trade_expert:
+
+            raise RuntimeError(
+                "Expert/API trading disabled."
+            )
+
+
+    finally:
+
+        mt5.shutdown()
+
+
+def analysis_to_dict(
+    analysis,
+) -> dict[str, Any]:
+
+    to_dict = getattr(
+        analysis,
+        "to_dict",
+        None,
+    )
+
+    if callable(
+        to_dict
+    ):
+        return dict(
+            to_dict()
+        )
+
+    return dict(
+        vars(analysis)
+    )
+
+
+def missing_context_timeframes(
+    context,
+    schedules: tuple[StrategySchedule, ...],
+) -> tuple[str, ...]:
+
+    available = {
+        str(key).strip().upper()
+        for key, candles in (
+            context.items()
+            if isinstance(context, dict)
+            else []
+        )
+        if candles
+    }
+
+    required = {
+        timeframe
+        for schedule in schedules
+        for timeframe in schedule.context_timeframes
+    }
+
+    return tuple(
+        sorted(required - available)
+    )
+
+
+def analyze_strategy(
+    *,
+    adapter: AIEngineAdapter,
+    schedule: StrategySchedule,
+    batch,
+):
+
+    kwargs = {
+        "candles": batch.candles,
+
+        "symbol": batch.symbol,
+
+        "strategy_name": (
+            schedule.strategy_name
+        ),
+    }
+
+
+    # V1.1 adapter supports context_candles
+    # in the upgraded integration.
+    #
+    # Keep this introspection so the runner
+    # cannot accidentally call a mismatched
+    # adapter interface.
+    signature = inspect.signature(
+        adapter.analyze_selected_strategy
+    )
+
+
+    if (
+        "context_candles"
+        in signature.parameters
+    ):
+
+        kwargs[
+            "context_candles"
+        ] = select_required_context(
+            batch.context_candles,
+            schedule,
+        )
+
+
+    return (
+        adapter.analyze_selected_strategy(
+            **kwargs
+        )
+    )
+
+
+def build_candidate(
+    *,
+    batch,
+    analysis_data: dict[str, Any],
+    schedule: StrategySchedule,
+) -> dict[str, Any] | None:
+
+    strategy_name = schedule.strategy_name
+
+    # ==================================================
+    # 1. VALID STRATEGY SETUP
+    # ==================================================
+
+    if not bool(
+        analysis_data.get(
+            "signal_available",
+            False,
+        )
+    ):
+
+        return None
+
+
+    direction = str(
+        analysis_data.get(
+            "direction",
+            "",
+        )
+    ).lower()
+
+
+    if direction not in {
+        "long",
+        "short",
+    }:
+
+        return None
+
+
+    # ==================================================
+    # 2. LIVE EXECUTABLE ENTRY
+    #
+    # LONG  -> ASK
+    # SHORT -> BID
+    # ==================================================
+
+    if direction == "long":
+
+        live_entry = float(
+            batch.ask
+        )
+
+    else:
+
+        live_entry = float(
+            batch.bid
+        )
+
+
+    if live_entry <= 0.0:
+
+        return None
+
+
+    spread_price = max(
+        0.0,
+        float(
+            batch.spread_price
+        ),
+    )
+
+
+    # ==================================================
+    # 3. PRIMARY + CONFIGURED STRUCTURAL CONTEXT
+    # ==================================================
+
+    primary_candles = list(
+        getattr(
+            batch,
+            "candles",
+            [],
+        )
+        or []
+    )
+
+
+    context_map = (
+        getattr(
+            batch,
+            "context_candles",
+            {},
+        )
+        or {}
+    )
+
+
+    selected_context = select_required_context(
+        context_map,
+        schedule,
+    )
+
+
+    zone_ok, zone_name, zone_price, zone_max_distance = (
+        validate_live_zone_entry(
+            schedule=schedule,
+            direction=direction,
+            indicators=analysis_data.get(
+                "indicators"
+            ),
+            live_entry=live_entry,
+            spread_price=spread_price,
+        )
+    )
+
+    if not zone_ok:
+
+        print(
+            f"[{getattr(batch, 'symbol', '?')}] "
+            f"ZONE BLOCK | {strategy_name} | "
+            f"{zone_name}={zone_price} | "
+            f"max_distance={zone_max_distance}"
+        )
+
+        return None
+
+    structural_context = list(
+        selected_context.get(
+            schedule.context_timeframes[0],
+            [],
+        )
+        or []
+    )
+
+
+    if not primary_candles:
+
+        return None
+
+
+    # ==================================================
+    # 4. PRECISION STRUCTURAL PLAN
+    #
+    # IMPORTANT:
+    # - No fixed-pip replacement.
+    # - No ATR widening.
+    # - No widening to satisfy risk.
+    # - Too-far structure => WAIT / REJECT.
+    # ==================================================
+
+    precision = (
+        build_precision_sl_tp_plan(
+            strategy=(
+                strategy_name
+            ),
+
+            direction=(
+                direction
+            ),
+
+            entry=(
+                live_entry
+            ),
+
+            primary_candles=(
+                primary_candles
+            ),
+
+            context_candles=(
+                structural_context
+            ),
+
+            spread_price=(
+                spread_price
+            ),
+        )
+    )
+
+
+    if not precision.accepted:
+
+        print(
+            f"[{getattr(batch, 'symbol', '?')}] "
+            f"PRECISION BLOCK | "
+            f"{strategy_name} | "
+            f"{precision.reason}"
+        )
+
+        return None
+
+
+    if (
+        precision.stop_loss
+        is None
+        or precision.take_profit
+        is None
+        or precision.risk_reward
+        is None
+    ):
+
+        return None
+
+
+    sl = float(
+        precision.stop_loss
+    )
+
+    tp = float(
+        precision.take_profit
+    )
+
+
+    # ==================================================
+    # 5. VERIFY PRECISION GEOMETRY AGAIN
+    # ==================================================
+
+    if direction == "long":
+
+        if not (
+            sl
+            < live_entry
+            < tp
+        ):
+
+            return None
+
+    else:
+
+        if not (
+            tp
+            < live_entry
+            < sl
+        ):
+
+            return None
+
+
+    risk_distance = abs(
+        live_entry
+        - sl
+    )
+
+    reward_distance = abs(
+        tp
+        - live_entry
+    )
+
+
+    if (
+        risk_distance <= 0.0
+        or reward_distance <= 0.0
+    ):
+
+        return None
+
+
+    # Always recalculate from final Precision levels.
+    actual_rr = (
+        reward_distance
+        / risk_distance
+    )
+
+
+    if (
+        actual_rr
+        < MIN_RISK_REWARD
+    ):
+
+        print(
+            f"[{getattr(batch, 'symbol', '?')}] "
+            f"PRECISION BLOCK | "
+            f"{strategy_name} | "
+            f"RR_TOO_LOW_AFTER_STRUCTURE | "
+            f"RR={actual_rr:.2f}"
+        )
+
+        return None
+
+
+    # ==================================================
+    # 6. SPREAD VS FINAL STRUCTURAL STOP
+    # ==================================================
+
+    if (
+        spread_price > 0.0
+        and (
+            spread_price
+            / risk_distance
+        )
+        > MAX_SPREAD_STOP_FRACTION
+    ):
+
+        print(
+            f"[{getattr(batch, 'symbol', '?')}] "
+            f"PRECISION BLOCK | "
+            f"{strategy_name} | "
+            f"SPREAD_TOO_LARGE_VS_FINAL_STOP"
+        )
+
+        return None
+
+
+    # ==================================================
+    # 7. HARD DEMO RISK
+    # ==================================================
+
+    equity = float(
+        batch.equity
+    )
+
+    tick_size = float(
+        batch.tick_size
+    )
+
+    tick_value = float(
+        batch.tick_value_per_lot
+    )
+
+    volume_min = float(
+        batch.volume_min
+    )
+
+
+    if (
+        equity <= 0.0
+        or tick_size <= 0.0
+        or tick_value <= 0.0
+        or volume_min <= 0.0
+    ):
+
+        return None
+
+
+    # Hard 0.01 lot ceiling remains unchanged.
+    if (
+        volume_min
+        > MAX_LOT + 1e-9
+    ):
+
+        return None
+
+
+    volume = (
+        volume_min
+    )
+
+
+    risk_per_lot = (
+        risk_distance
+        / tick_size
+        * tick_value
+    )
+
+
+    risk_amount = (
+        risk_per_lot
+        * volume
+    )
+
+
+    risk_percent = (
+        risk_amount
+        / equity
+        * 100.0
+    )
+
+
+    if (
+        risk_percent
+        > MAX_RISK_PERCENT
+    ):
+
+        print(
+            f"[{getattr(batch, 'symbol', '?')}] "
+            f"PRECISION BLOCK | "
+            f"{strategy_name} | "
+            f"RISK_TOO_HIGH | "
+            f"{risk_percent:.3f}%"
+        )
+
+        return None
+
+
+    # ==================================================
+    # 8. PERSISTABLE PRECISION EVIDENCE
+    # ==================================================
+
+    precision_snapshot = {
+        "accepted": True,
+
+        "reason": (
+            precision.reason
+        ),
+
+        "entry": (
+            float(
+                precision.entry
+            )
+        ),
+
+        "stop_loss": (
+            sl
+        ),
+
+        "take_profit": (
+            tp
+        ),
+
+        "risk_reward": (
+            actual_rr
+        ),
+
+        "invalidation": (
+            float(
+                precision.invalidation
+            )
+            if precision.invalidation
+            is not None
+            else None
+        ),
+
+        "target_basis": (
+            precision.target_basis
+        ),
+
+        "trap_state": (
+            precision.trap_state
+        ),
+
+        "entry_quality": (
+            precision.entry_quality
+        ),
+
+        "stop_distance": (
+            float(
+                precision.stop_distance
+            )
+            if precision.stop_distance
+            is not None
+            else None
+        ),
+
+        "target_distance": (
+            float(
+                precision.target_distance
+            )
+            if precision.target_distance
+            is not None
+            else None
+        ),
+
+        "safety_buffer": (
+            float(
+                precision.safety_buffer
+            )
+            if precision.safety_buffer
+            is not None
+            else None
+        ),
+
+        "median_candle_range": (
+            float(
+                precision.median_candle_range
+            )
+            if precision.median_candle_range
+            is not None
+            else None
+        ),
+    }
+
+
+    # ==================================================
+    # 9. REAL DECISION EXPLANATION
+    #
+    # This explanation is derived only from the
+    # accepted Precision plan above.
+    # No generated historical fallback.
+    # ==================================================
+
+    target_text = (
+        precision.target_basis
+        or "REAL_MARKET_STRUCTURE"
+    ).replace(
+        "_",
+        " ",
+    )
+
+
+    invalidation_text = (
+        f"{float(precision.invalidation):.8f}"
+        if precision.invalidation
+        is not None
+        else "the validated market structure"
+    )
+
+
+    decision_explanation = (
+        DecisionExplanation(
+            decision_type=(
+                "EXECUTED"
+            ),
+
+            reason_code=(
+                "PRECISION_PLAN_OK"
+            ),
+
+            title=(
+                "Precision structural trade plan accepted"
+            ),
+
+            ai_action=(
+                "ENTER"
+            ),
+
+            passed_checks=(
+                "Strategy produced a valid setup.",
+                "A live executable market entry was available.",
+                "Structural invalidation was identified.",
+                "The structural stop-loss passed distance validation.",
+                "A real market target was identified.",
+                "Spread is acceptable relative to the structural stop.",
+                "Risk/reward meets the DEMO minimum.",
+                "Estimated risk is within the DEMO hard limit.",
+            ),
+
+            failed_checks=(),
+
+            waiting_for=None,
+
+            entry_reason=(
+                str(
+                    analysis_data.get(
+                        "setup_reason"
+                    )
+                    or
+                    "The strategy setup remained valid at the live executable entry."
+                )
+            ),
+
+            sl_reason=(
+                "Stop-loss is placed beyond structural "
+                f"invalidation at {invalidation_text} "
+                "with only the bounded precision safety "
+                "buffer. The stop was not widened to "
+                "satisfy risk or R:R."
+            ),
+
+            tp_reason=(
+                "Take-profit uses the Precision Engine "
+                f"market target: {target_text}."
+            ),
+
+            trap_state=(
+                precision.trap_state
+            ),
+
+            entry_quality=(
+                precision.entry_quality
+            ),
+
+            target_basis=(
+                precision.target_basis
+            ),
+
+            structural_invalidation=(
+                float(
+                    precision.invalidation
+                )
+                if precision.invalidation
+                is not None
+                else None
+            ),
+        )
+        .to_dict()
+    )
+
+
+    # ==================================================
+    # FINAL CANDIDATE
+    # ==================================================
+
+    return {
+        "strategy": (
+            strategy_name
+        ),
+
+        "analysis": (
+            analysis_data
+        ),
+
+        "direction": (
+            direction
+        ),
+
+        "entry": (
+            live_entry
+        ),
+
+        "stop_loss": (
+            sl
+        ),
+
+        "take_profit": (
+            tp
+        ),
+
+        "risk_reward": (
+            actual_rr
+        ),
+
+        "volume": (
+            volume
+        ),
+
+        "risk_amount": (
+            risk_amount
+        ),
+
+        "risk_percent": (
+            risk_percent
+        ),
+
+        "equity": (
+            equity
+        ),
+
+        "spread_price": (
+            spread_price
+        ),
+
+        "spread_points": float(
+            batch.spread_points
+        ),
+
+        "primary_timeframe": (
+            schedule.primary_timeframe
+        ),
+
+        "context_timeframes": list(
+            schedule.context_timeframes
+        ),
+
+        "trigger_kind": (
+            schedule.trigger_kind
+        ),
+
+        "zone_indicator": zone_name,
+
+        "zone_price": zone_price,
+
+        "zone_max_distance": (
+            zone_max_distance
+        ),
+
+        "precision": (
+            precision_snapshot
+        ),
+
+        "decision_explanation": (
+            decision_explanation
+        ),
+    }
+
+
+async def scan_symbol(
+    *,
+    symbol: str,
+    primary_timeframe: str,
+    schedules: tuple[StrategySchedule, ...],
+    login: int,
+    server: str,
+) -> dict[str, Any] | None:
+
+    if not schedules:
+
+        return None
+
+    if any(
+        schedule.primary_timeframe
+        != primary_timeframe
+        for schedule in schedules
+    ):
+
+        raise RuntimeError(
+            "Strategy schedule does not match "
+            f"the {primary_timeframe} candle event."
+        )
+
+    try:
+
+        batch = await mt5_to_thread(
+            read_multi_timeframe_candles,
+
+            symbol=symbol,
+
+            timeframe=(
+                primary_timeframe
+            ),
+
+            primary_count=(
+                PRIMARY_CANDLES
+            ),
+
+            context_count=(
+                CONTEXT_CANDLES
+            ),
+
+            expected_login=(
+                login
+            ),
+
+            expected_server=(
+                server
+            ),
+
+            require_live_quote=True,
+        )
+
+
+    except MT5MultiTimeframeError as exc:
+
+        print(
+            f"[{symbol}] market read skipped: "
+            f"{exc}"
+        )
+
+        return None
+
+
+    missing_context = missing_context_timeframes(
+        batch.context_candles,
+        schedules,
+    )
+
+    if missing_context:
+
+        print(
+            f"[{symbol}] BLOCKED: "
+            "required context not available: "
+            + ", ".join(missing_context)
+            + "."
+        )
+
+        return None
+
+
+    adapter = (
+        AIEngineAdapter()
+    )
+
+
+    candidates: list[
+        dict[str, Any]
+    ] = []
+
+
+    for schedule in schedules:
+
+        strategy_name = schedule.strategy_name
+
+        try:
+
+            analysis = (
+                analyze_strategy(
+                    adapter=adapter,
+
+                    schedule=schedule,
+
+                    batch=batch,
+                )
+            )
+
+
+            data = (
+                analysis_to_dict(
+                    analysis
+                )
+            )
+
+
+            candidate = (
+                build_candidate(
+                    batch=batch,
+
+                    analysis_data=data,
+
+                    schedule=schedule,
+                )
+            )
+
+
+            if candidate is None:
+
+                continue
+
+
+            candidates.append(
+                candidate
+            )
+
+
+            print(
+                f"[{symbol}] CANDIDATE | "
+                f"{strategy_name} | "
+                f"{candidate['direction']} | "
+                f"risk={candidate['risk_percent']:.3f}% | "
+                f"RR={candidate['risk_reward']:.2f}"
+            )
+
+
+        except Exception as exc:
+
+            print(
+                f"[{symbol}] "
+                f"{strategy_name} skipped: "
+                f"{type(exc).__name__}: {exc}"
+            )
+
+
+    if not candidates:
+
+        return None
+
+
+    # ------------------------------------------------
+    # IMPORTANT:
+    #
+    # We do NOT compare raw strategy scores across
+    # different strategies.
+    #
+    # Raw score != calibrated AI confidence.
+    #
+    # First-night candidate choice is safety based:
+    # lowest estimated monetary risk, then highest RR.
+    # ------------------------------------------------
+
+    candidates.sort(
+        key=lambda item: (
+            item[
+                "risk_percent"
+            ],
+
+            -item[
+                "risk_reward"
+            ],
+        )
+    )
+
+
+    return candidates[
+        0
+    ]
+
+
+async def persist_decision(
+    *,
+    account_info: dict[str, Any],
+    symbol: str,
+    candidate: dict[str, Any],
+):
+
+    data = candidate[
+        "analysis"
+    ]
+
+
+    async with AsyncSessionLocal() as db:
+
+        decision = (
+            await save_ai_trade_decision(
+                db,
+
+                user_id=(
+                    account_info[
+                        "user_id"
+                    ]
+                ),
+
+                account_id=(
+                    account_info[
+                        "account_id"
+                    ]
+                ),
+
+                symbol=symbol,
+
+                timeframe=(
+                    candidate[
+                        "primary_timeframe"
+                    ]
+                ),
+
+                strategy=(
+                    candidate[
+                        "strategy"
+                    ]
+                ),
+
+                direction=(
+                    candidate[
+                        "direction"
+                    ]
+                ),
+
+                session=data.get(
+                    "session"
+                ),
+
+                market_regime=data.get(
+                    "market_regime"
+                ),
+
+                strategy_raw_score=(
+                    data.get(
+                        "strategy_raw_score"
+                    )
+                ),
+
+                model_confidence=(
+                    data.get(
+                        "model_confidence"
+                    )
+                ),
+
+                final_confidence=(
+                    data.get(
+                        "final_confidence"
+                    )
+                ),
+
+                confidence_type=(
+                    data.get(
+                        "confidence_type"
+                    )
+                    or
+                    "DEMO_LEARNING"
+                ),
+
+                model_version=(
+                    data.get(
+                        "model_version"
+                    )
+                ),
+
+                entry_price=(
+                    candidate[
+                        "entry"
+                    ]
+                ),
+
+                stop_loss=(
+                    candidate[
+                        "stop_loss"
+                    ]
+                ),
+
+                take_profit=(
+                    candidate[
+                        "take_profit"
+                    ]
+                ),
+
+                risk_reward=(
+                    candidate[
+                        "risk_reward"
+                    ]
+                ),
+
+                spread_price=(
+                    candidate[
+                        "spread_price"
+                    ]
+                ),
+
+                spread_points=(
+                    candidate[
+                        "spread_points"
+                    ]
+                ),
+
+                risk_percent=(
+                    candidate[
+                        "risk_percent"
+                    ]
+                ),
+
+                risk_amount=(
+                    candidate[
+                        "risk_amount"
+                    ]
+                ),
+
+                lot_size=(
+                    candidate[
+                        "volume"
+                    ]
+                ),
+
+                feature_snapshot={
+                    "primary_timeframe": (
+                        candidate[
+                            "primary_timeframe"
+                        ]
+                    ),
+
+                    "context_timeframes_used": (
+                        candidate[
+                            "context_timeframes"
+                        ]
+                    ),
+
+                    "trigger_kind": (
+                        candidate[
+                            "trigger_kind"
+                        ]
+                    ),
+
+                    "zone_confirmation": {
+                        "indicator": candidate.get(
+                            "zone_indicator"
+                        ),
+                        "price": candidate.get(
+                            "zone_price"
+                        ),
+                        "max_distance": candidate.get(
+                            "zone_max_distance"
+                        ),
+                    },
+
+                    "indicators": (
+                        data.get(
+                            "indicators"
+                        )
+                    ),
+
+                    "strategy_entry_price": (
+                        data.get(
+                            "entry_price"
+                        )
+                    ),
+
+                    "setup_reason": (
+                        data.get(
+                            "setup_reason"
+                        )
+                    ),
+
+                    # Exact pre-trade explanation produced
+                    # from the accepted Precision plan.
+                    "decision_explanation": (
+                        candidate.get(
+                            "decision_explanation"
+                        )
+                    ),
+
+                    # Durable structural evidence.
+                    "precision_sl_tp": (
+                        candidate.get(
+                            "precision"
+                        )
+                    ),
+
+                    "demo_learning_mode": True,
+
+                    "confidence_gate": False,
+
+                    "historical_win_rate_gate": False,
+                },
+
+                risk_snapshot={
+                    "equity": (
+                        candidate[
+                            "equity"
+                        ]
+                    ),
+
+                    "risk_percent": (
+                        candidate[
+                            "risk_percent"
+                        ]
+                    ),
+
+                    "risk_amount": (
+                        candidate[
+                            "risk_amount"
+                        ]
+                    ),
+
+                    "volume": (
+                        candidate[
+                            "volume"
+                        ]
+                    ),
+
+                    "max_risk_percent": (
+                        MAX_RISK_PERCENT
+                    ),
+
+                    "max_lot": (
+                        MAX_LOT
+                    ),
+
+                    "min_risk_reward": (
+                        MIN_RISK_REWARD
+                    ),
+                },
+
+                setup_reason=(
+                    data.get(
+                        "setup_reason"
+                    )
+                ),
+
+                status="CANDIDATE",
+
+                decision_at=(
+                    utc_now()
+                ),
+            )
+        )
+
+
+        decision_id = (
+            decision.id
+        )
+
+
+    return decision_id
+
+
+async def mark_decision(
+    *,
+    decision_id: UUID,
+    status: str,
+):
+
+    async with AsyncSessionLocal() as db:
+
+        decision = await db.get(
+            AITradeDecision,
+            decision_id,
+        )
+
+
+        if decision is None:
+
+            raise RuntimeError(
+                "Decision disappeared "
+                "from PostgreSQL."
+            )
+
+
+        await mark_decision_status(
+            db,
+
+            decision=decision,
+
+            status=status,
+        )
+
+
+async def attach_execution(
+    *,
+    decision_id: UUID,
+    order_ticket: int | None,
+    position_ticket: int | None,
+    status: str,
+):
+
+    async with AsyncSessionLocal() as db:
+
+        decision = await db.get(
+            AITradeDecision,
+            decision_id,
+        )
+
+
+        if decision is None:
+
+            raise RuntimeError(
+                "Persisted decision not found."
+            )
+
+
+        await attach_mt5_trade_ticket(
+            db,
+
+            decision=decision,
+
+            order_ticket=(
+                order_ticket
+            ),
+
+            position_ticket=(
+                position_ticket
+            ),
+
+            status=status,
+        )
+
+
+def read_open_positions_state(
+    *,
+    expected_login: int,
+    expected_server: str,
+):
+
+    if not mt5.initialize(
+        path=TERMINAL_PATH
+    ):
+
+        raise RuntimeError(
+            f"MT5 initialize failed: "
+            f"{mt5.last_error()}"
+        )
+
+
+    try:
+
+        terminal = mt5.terminal_info()
+        account = mt5.account_info()
+
+
+        if terminal is None:
+
+            raise RuntimeError(
+                "terminal_info unavailable."
+            )
+
+
+        if account is None:
+
+            raise RuntimeError(
+                "account_info unavailable."
+            )
+
+
+        if not terminal.connected:
+
+            raise RuntimeError(
+                "MT5 terminal disconnected."
+            )
+
+
+        if (
+            int(account.login)
+            != int(expected_login)
+        ):
+
+            raise RuntimeError(
+                "MT5 login changed."
+            )
+
+
+        if (
+            str(account.server)
+            != str(expected_server)
+        ):
+
+            raise RuntimeError(
+                "MT5 server changed."
+            )
+
+
+        if (
+            int(account.trade_mode)
+            != int(
+                mt5.ACCOUNT_TRADE_MODE_DEMO
+            )
+        ):
+
+            raise RuntimeError(
+                "HARD BLOCK: account "
+                "is not DEMO."
+            )
+
+
+        positions = mt5.positions_get()
+
+
+        if positions is None:
+
+            raise RuntimeError(
+                "positions_get failed: "
+                f"{mt5.last_error()}"
+            )
+
+
+        ai_positions = [
+            position
+            for position in positions
+            if int(
+                getattr(
+                    position,
+                    "magic",
+                    0,
+                )
+            )
+            == 560011
+        ]
+
+
+        foreign_positions = [
+            position
+            for position in positions
+            if int(
+                getattr(
+                    position,
+                    "magic",
+                    0,
+                )
+            )
+            != 560011
+        ]
+
+
+        return {
+            "total": len(
+                positions
+            ),
+
+            "ai_count": len(
+                ai_positions
+            ),
+
+            "foreign_count": len(
+                foreign_positions
+            ),
+
+            "symbols": {
+                str(
+                    position.symbol
+                ).upper()
+                for position in positions
+            },
+        }
+
+
+    finally:
+
+        mt5.shutdown()
+
+
+# APP_LIVE_POSITION_SYNC_V1
+# ==================================================
+# APP LIVE POSITION SNAPSHOT
+#
+# MT5 is read only here.
+# No order_check.
+# No order_send.
+#
+# The AI runner remains the owner of MT5 access.
+# The web app reads PostgreSQL snapshots.
+# ==================================================
+
+APP_SYNC_SECONDS = 5
+
+
+def _runtime_optional_price(
+    value,
+):
+
+    number = float(
+        value or 0.0
+    )
+
+    if number == 0.0:
+
+        return None
+
+    return number
+
+
+def read_runtime_mt5_snapshot(
+    *,
+    expected_login: int,
+    expected_server: str,
+) -> MT5AccountSnapshot:
+
+    if not mt5.initialize(
+        path=TERMINAL_PATH
+    ):
+
+        raise RuntimeError(
+            "MT5 runtime snapshot initialize failed: "
+            f"{mt5.last_error()}"
+        )
+
+
+    try:
+
+        terminal = (
+            mt5.terminal_info()
+        )
+
+        account = (
+            mt5.account_info()
+        )
+
+
+        if terminal is None:
+
+            raise RuntimeError(
+                "terminal_info unavailable."
+            )
+
+
+        if account is None:
+
+            raise RuntimeError(
+                "account_info unavailable."
+            )
+
+
+        if not bool(
+            terminal.connected
+        ):
+
+            raise RuntimeError(
+                "MT5 terminal disconnected."
+            )
+
+
+        if (
+            int(account.login)
+            != int(expected_login)
+        ):
+
+            raise RuntimeError(
+                "HARD BLOCK: MT5 login changed."
+            )
+
+
+        if (
+            str(account.server)
+            != str(expected_server)
+        ):
+
+            raise RuntimeError(
+                "HARD BLOCK: MT5 server changed."
+            )
+
+
+        if (
+            int(account.trade_mode)
+            != int(
+                mt5.ACCOUNT_TRADE_MODE_DEMO
+            )
+        ):
+
+            raise RuntimeError(
+                "HARD BLOCK: runtime account "
+                "is not DEMO."
+            )
+
+
+        positions = (
+            mt5.positions_get()
+        )
+
+        orders = (
+            mt5.orders_get()
+        )
+
+
+        if positions is None:
+
+            raise RuntimeError(
+                "positions_get failed: "
+                f"{mt5.last_error()}"
+            )
+
+
+        if orders is None:
+
+            raise RuntimeError(
+                "orders_get failed: "
+                f"{mt5.last_error()}"
+            )
+
+
+        now = utc_now()
+
+
+        position_rows = []
+
+
+        for position in positions:
+
+            opened_at = (
+                datetime.fromtimestamp(
+                    int(
+                        position.time
+                    ),
+
+                    tz=timezone.utc,
+                )
+            )
+
+
+            update_raw = int(
+                getattr(
+                    position,
+                    "time_update",
+                    0,
+                )
+                or 0
+            )
+
+
+            broker_updated_at = (
+                datetime.fromtimestamp(
+                    update_raw,
+
+                    tz=timezone.utc,
+                )
+
+                if update_raw > 0
+
+                else None
+            )
+
+
+            position_type = int(
+                position.type
+            )
+
+
+            if (
+                position_type
+                == int(
+                    mt5.POSITION_TYPE_BUY
+                )
+            ):
+
+                side = "BUY"
+
+            elif (
+                position_type
+                == int(
+                    mt5.POSITION_TYPE_SELL
+                )
+            ):
+
+                side = "SELL"
+
+            else:
+
+                side = "UNKNOWN"
+
+
+            comment = str(
+                getattr(
+                    position,
+                    "comment",
+                    "",
+                )
+                or ""
+            ).strip()
+
+
+            external_id = str(
+                getattr(
+                    position,
+                    "external_id",
+                    "",
+                )
+                or ""
+            ).strip()
+
+
+            position_rows.append(
+                MT5PositionData(
+                    ticket=int(
+                        position.ticket
+                    ),
+
+                    identifier=(
+                        int(
+                            position.identifier
+                        )
+
+                        if getattr(
+                            position,
+                            "identifier",
+                            None,
+                        )
+                        is not None
+
+                        else None
+                    ),
+
+                    magic=(
+                        int(
+                            position.magic
+                        )
+
+                        if getattr(
+                            position,
+                            "magic",
+                            None,
+                        )
+                        is not None
+
+                        else None
+                    ),
+
+                    reason=(
+                        int(
+                            position.reason
+                        )
+
+                        if getattr(
+                            position,
+                            "reason",
+                            None,
+                        )
+                        is not None
+
+                        else None
+                    ),
+
+                    symbol=str(
+                        position.symbol
+                    ).strip(),
+
+                    side=side,
+
+                    volume=float(
+                        position.volume
+                    ),
+
+                    entry_price=float(
+                        position.price_open
+                    ),
+
+                    current_price=float(
+                        position.price_current
+                    ),
+
+                    stop_loss=(
+                        _runtime_optional_price(
+                            position.sl
+                        )
+                    ),
+
+                    take_profit=(
+                        _runtime_optional_price(
+                            position.tp
+                        )
+                    ),
+
+                    profit=float(
+                        position.profit
+                    ),
+
+                    swap=float(
+                        position.swap
+                    ),
+
+                    comment=(
+                        comment or None
+                    ),
+
+                    external_id=(
+                        external_id or None
+                    ),
+
+                    opened_at=(
+                        opened_at
+                    ),
+
+                    broker_updated_at=(
+                        broker_updated_at
+                    ),
+
+                    captured_at=(
+                        now
+                    ),
+                )
+            )
+
+
+        return MT5AccountSnapshot(
+            connected_at=now,
+            synced_at=now,
+
+            broker_company=(
+                str(
+                    account.company
+                ).strip()
+
+                if account.company
+
+                else None
+            ),
+
+            currency=(
+                str(
+                    account.currency
+                ).strip()
+
+                if account.currency
+
+                else None
+            ),
+
+            leverage=int(
+                account.leverage
+            ),
+
+            balance=float(
+                account.balance
+            ),
+
+            equity=float(
+                account.equity
+            ),
+
+            profit=float(
+                account.profit
+            ),
+
+            margin=float(
+                account.margin
+            ),
+
+            margin_free=float(
+                account.margin_free
+            ),
+
+            margin_level=float(
+                account.margin_level
+            ),
+
+            trade_allowed=bool(
+                account.trade_allowed
+            ),
+
+            trade_expert=bool(
+                account.trade_expert
+            ),
+
+            positions_count=len(
+                positions
+            ),
+
+            orders_count=len(
+                orders
+            ),
+
+            positions=tuple(
+                position_rows
+            ),
+        )
+
+
+    finally:
+
+        mt5.shutdown()
+
+
+async def persist_runtime_mt5_snapshot(
+    *,
+    account_info,
+    snapshot,
+):
+
+    async with AsyncSessionLocal() as db:
+
+        account = await db.get(
+            MT5Account,
+
+            account_info[
+                "account_id"
+            ],
+        )
+
+
+        if account is None:
+
+            raise RuntimeError(
+                "MT5 account disappeared "
+                "from PostgreSQL."
+            )
+
+
+        if (
+            account.user_id
+            != account_info[
+                "user_id"
+            ]
+        ):
+
+            raise RuntimeError(
+                "HARD BLOCK: MT5 account "
+                "ownership mismatch."
+            )
+
+
+        try:
+
+            apply_mt5_snapshot(
+                account,
+                snapshot,
+            )
+
+
+            await sync_mt5_position_snapshots(
+                db,
+
+                account=account,
+
+                user_id=(
+                    account_info[
+                        "user_id"
+                    ]
+                ),
+
+                positions=(
+                    snapshot.positions
+                ),
+            )
+
+
+            await db.commit()
+
+
+        except Exception:
+
+            await db.rollback()
+
+            raise
+
+
+async def app_live_snapshot_loop(
+    *,
+    account_info,
+):
+
+    last_signature = None
+
+
+    while True:
+
+        try:
+
+            snapshot = (
+                await mt5_to_thread(
+                    read_runtime_mt5_snapshot,
+
+                    expected_login=(
+                        account_info[
+                            "login"
+                        ]
+                    ),
+
+                    expected_server=(
+                        account_info[
+                            "server"
+                        ]
+                    ),
+                )
+            )
+
+
+            await persist_runtime_mt5_snapshot(
+                account_info=(
+                    account_info
+                ),
+
+                snapshot=(
+                    snapshot
+                ),
+            )
+
+
+            signature = (
+                snapshot.positions_count,
+
+                round(
+                    float(
+                        snapshot.equity
+                        or 0.0
+                    ),
+                    2,
+                ),
+
+                round(
+                    float(
+                        snapshot.profit
+                        or 0.0
+                    ),
+                    2,
+                ),
+            )
+
+
+            if (
+                signature
+                != last_signature
+            ):
+
+                print(
+                    "APP LIVE SYNC ? | "
+                    f"positions={snapshot.positions_count} | "
+                    f"equity={snapshot.equity:.2f} | "
+                    f"pnl={snapshot.profit:.2f}"
+                )
+
+
+                last_signature = (
+                    signature
+                )
+
+
+        except asyncio.CancelledError:
+
+            raise
+
+
+        except Exception as exc:
+
+            print(
+                "APP LIVE SYNC WARNING:",
+                type(
+                    exc
+                ).__name__,
+                exc,
+            )
+
+
+        await asyncio.sleep(
+            APP_SYNC_SECONDS
+        )
+
+
+async def recover_existing_ai_trades(
+    *,
+    account_info,
+    active_tasks,
+):
+
+    # ------------------------------------------------
+    # Recover AI positions that existed before the
+    # runner restarted.
+    #
+    # This protects learning continuity.
+    # ------------------------------------------------
+
+    async with AsyncSessionLocal() as db:
+
+        result = await db.execute(
+            select(
+                AITradeDecision
+            )
+            .where(
+                AITradeDecision.user_id
+                == account_info[
+                    "user_id"
+                ],
+
+                AITradeDecision.account_id
+                == account_info[
+                    "account_id"
+                ],
+
+                AITradeDecision.mt5_position_ticket
+                .is_not(
+                    None
+                ),
+
+                AITradeDecision.status.in_(
+                    (
+                        "OPEN",
+                        "PARTIAL",
+                        "PLACED",
+                    )
+                ),
+            )
+            .order_by(
+                AITradeDecision.decision_at.desc()
+            )
+        )
+
+
+        decisions = list(
+            result.scalars().all()
+        )
+
+
+    recovered = 0
+
+
+    for decision in decisions:
+
+        ticket = int(
+            decision.mt5_position_ticket
+        )
+
+        symbol = str(
+            decision.symbol
+        ).upper()
+
+
+        if symbol in active_tasks:
+
+            continue
+
+
+        is_open = (
+            await mt5_to_thread(
+                position_is_open,
+
+                ticket=ticket,
+
+                expected_login=(
+                    account_info[
+                        "login"
+                    ]
+                ),
+
+                expected_server=(
+                    account_info[
+                        "server"
+                    ]
+                ),
+            )
+        )
+
+
+        if is_open:
+
+            task = asyncio.create_task(
+                monitor_until_closed(
+                    account_info=(
+                        account_info
+                    ),
+
+                    decision_id=(
+                        decision.id
+                    ),
+
+                    position_ticket=(
+                        ticket
+                    ),
+                    recovered_trade=True,
+                )
+            )
+
+
+            active_tasks[
+                symbol
+            ] = task
+
+
+            recovered += 1
+
+
+            print(
+                "RECOVERED OPEN AI TRADE ? | "
+                f"{symbol} | "
+                f"position={ticket}"
+            )
+
+
+            continue
+
+
+        # Position may have closed while runner
+        # was offline. Recover the learning sample.
+        result_data = (
+            await mt5_to_thread(
+                read_closed_position_result,
+
+                position_ticket=(
+                    ticket
+                ),
+            )
+        )
+
+
+        if result_data is None:
+
+            print(
+                "RECOVERY PENDING | "
+                f"{symbol} | "
+                f"position={ticket}"
+            )
+
+            continue
+
+
+        sample_id = (
+            await save_learning_sample(
+                account_info=(
+                    account_info
+                ),
+
+                decision_id=(
+                    decision.id
+                ),
+
+                position_ticket=(
+                    ticket
+                ),
+
+                result_data=(
+                    result_data
+                ),
+            )
+        )
+
+
+        print(
+            "RECOVERED CLOSED AI TRADE ? | "
+            f"{symbol} | "
+            f"learning={sample_id}"
+        )
+
+
+    return recovered
+
+
+def position_is_open(
+    *,
+    ticket: int,
+    expected_login: int,
+    expected_server: str,
+) -> bool:
+
+    if not mt5.initialize(
+        path=TERMINAL_PATH
+    ):
+
+        raise RuntimeError(
+            f"MT5 initialize failed: "
+            f"{mt5.last_error()}"
+        )
+
+
+    try:
+
+        account = (
+            mt5.account_info()
+        )
+
+
+        if account is None:
+
+            raise RuntimeError(
+                "account_info unavailable."
+            )
+
+
+        if (
+            int(account.login)
+            != int(expected_login)
+        ):
+
+            raise RuntimeError(
+                "MT5 login changed "
+                "while monitoring trade."
+            )
+
+
+        if (
+            str(account.server)
+            != str(expected_server)
+        ):
+
+            raise RuntimeError(
+                "MT5 server changed "
+                "while monitoring trade."
+            )
+
+
+        positions = (
+            mt5.positions_get(
+                ticket=int(
+                    ticket
+                )
+            )
+        )
+
+
+        if positions is None:
+
+            raise RuntimeError(
+                "positions_get failed: "
+                f"{mt5.last_error()}"
+            )
+
+
+        return (
+            len(positions)
+            > 0
+        )
+
+
+    finally:
+
+        mt5.shutdown()
+
+
+def read_closed_position_result(
+    *,
+    position_ticket: int,
+):
+
+    if not mt5.initialize(
+        path=TERMINAL_PATH
+    ):
+
+        raise RuntimeError(
+            f"MT5 initialize failed: "
+            f"{mt5.last_error()}"
+        )
+
+
+    try:
+
+        deals = (
+            mt5.history_deals_get(
+                position=int(
+                    position_ticket
+                )
+            )
+        )
+
+
+        if deals is None:
+
+            raise RuntimeError(
+                "history_deals_get failed: "
+                f"{mt5.last_error()}"
+            )
+
+
+        if not deals:
+
+            return None
+
+
+        ordered = sorted(
+            deals,
+
+            key=lambda deal: (
+                int(
+                    getattr(
+                        deal,
+                        "time_msc",
+                        0,
+                    )
+                )
+            ),
+        )
+
+
+        exit_values = {
+            int(
+                getattr(
+                    mt5,
+                    "DEAL_ENTRY_OUT",
+                    1,
+                )
+            ),
+
+            int(
+                getattr(
+                    mt5,
+                    "DEAL_ENTRY_INOUT",
+                    2,
+                )
+            ),
+
+            int(
+                getattr(
+                    mt5,
+                    "DEAL_ENTRY_OUT_BY",
+                    3,
+                )
+            ),
+        }
+
+
+        exit_deals = [
+            deal
+            for deal in ordered
+            if int(
+                deal.entry
+            ) in exit_values
+        ]
+
+
+        if not exit_deals:
+
+            return None
+
+
+        final_exit = (
+            exit_deals[
+                -1
+            ]
+        )
+
+
+        gross_profit = sum(
+            float(
+                getattr(
+                    deal,
+                    "profit",
+                    0.0,
+                )
+            )
+            for deal in ordered
+        )
+
+
+        commission = sum(
+            float(
+                getattr(
+                    deal,
+                    "commission",
+                    0.0,
+                )
+            )
+            for deal in ordered
+        )
+
+
+        swap = sum(
+            float(
+                getattr(
+                    deal,
+                    "swap",
+                    0.0,
+                )
+            )
+            for deal in ordered
+        )
+
+
+        fee = sum(
+            float(
+                getattr(
+                    deal,
+                    "fee",
+                    0.0,
+                )
+            )
+            for deal in ordered
+        )
+
+
+        net_profit = (
+            gross_profit
+            + commission
+            + swap
+            + fee
+        )
+
+
+        epsilon = 0.000001
+
+
+        if net_profit > epsilon:
+
+            result = "WIN"
+
+        elif net_profit < -epsilon:
+
+            result = "LOSS"
+
+        else:
+
+            result = "BE"
+
+
+        return {
+            "result": (
+                result
+            ),
+
+            "exit_price": float(
+                final_exit.price
+            ),
+
+            "gross_profit": (
+                gross_profit
+            ),
+
+            "commission": (
+                commission
+            ),
+
+            "swap": (
+                swap
+            ),
+
+            "fee": (
+                fee
+            ),
+
+            "net_profit": (
+                net_profit
+            ),
+
+            "exit_reason": (
+                "MT5_REASON_"
+                + str(
+                    int(
+                        getattr(
+                            final_exit,
+                            "reason",
+                            0,
+                        )
+                    )
+                )
+            ),
+
+            "deal_tickets": [
+                int(
+                    deal.ticket
+                )
+                for deal in ordered
+            ],
+
+            "closed_at": (
+                utc_now()
+            ),
+        }
+
+
+    finally:
+
+        mt5.shutdown()
+
+
+async def save_learning_sample(
+    *,
+    account_info: dict[str, Any],
+    decision_id: UUID,
+    position_ticket: int,
+    result_data: dict[str, Any],
+):
+
+    async with AsyncSessionLocal() as db:
+
+        existing_result = await db.execute(
+            select(
+                AILearningSample
+            ).where(
+                AILearningSample.decision_id
+                == decision_id
+            )
+        )
+
+
+        existing = (
+            existing_result.scalar_one_or_none()
+        )
+
+
+        if existing is not None:
+
+            try:
+                clear_trade_excursion_state(
+                    decision_id=decision_id
+                )
+            except Exception:
+                pass
+
+            return existing.id
+
+
+        decision = await db.get(
+            AITradeDecision,
+            decision_id,
+        )
+
+
+        if decision is None:
+
+            raise RuntimeError(
+                "Decision missing while "
+                "saving learning sample."
+            )
+
+
+        # ==============================================
+        # FINAL OBSERVED MAE / MFE ENRICHMENT
+        #
+        # The actual MT5 exit deal is included as the
+        # final observation.
+        #
+        # We only publish MAE/MFE when at least one
+        # live monitor observation existed before exit.
+        # This prevents pretending that exit-only data
+        # represents the whole trade path.
+        # ==============================================
+
+        result_data[
+            "mae_mfe_status"
+        ] = "PENDING_LIVE_OBSERVATIONS"
+
+
+        try:
+
+            persisted_tracker = (
+                load_trade_excursion_state(
+                    decision_id=decision_id,
+                    position_ticket=position_ticket,
+                )
+            )
+
+
+            if persisted_tracker is not None:
+
+                before_exit = (
+                    persisted_tracker.snapshot()
+                )
+
+
+                if (
+                    before_exit.observation_count
+                    >= 1
+                    and result_data.get(
+                        "exit_price"
+                    )
+                    is not None
+                ):
+
+                    final_excursion = (
+                        persisted_tracker.update(
+                            float(
+                                result_data[
+                                    "exit_price"
+                                ]
+                            )
+                        )
+                    )
+
+
+                    result_data[
+                        "best_price"
+                    ] = final_excursion.best_price
+
+                    result_data[
+                        "worst_price"
+                    ] = final_excursion.worst_price
+
+
+                    # Store normalized R multiples.
+                    result_data[
+                        "mae"
+                    ] = final_excursion.mae_r
+
+                    result_data[
+                        "mfe"
+                    ] = final_excursion.mfe_r
+
+
+                    result_data[
+                        "observed_entry_price"
+                    ] = (
+                        final_excursion.entry_price
+                    )
+
+                    result_data[
+                        "observed_stop_loss"
+                    ] = (
+                        final_excursion.stop_loss
+                    )
+
+                    result_data[
+                        "observed_take_profit"
+                    ] = (
+                        final_excursion.take_profit
+                    )
+
+
+                    result_data[
+                        "excursion_snapshot"
+                    ] = final_excursion.to_dict()
+
+
+                    result_data[
+                        "mae_mfe_status"
+                    ] = (
+                        "OBSERVED_POLLING_PLUS_EXIT_V1"
+                    )
+
+
+                else:
+
+                    result_data[
+                        "mae_mfe_status"
+                    ] = (
+                        "INSUFFICIENT_LIVE_OBSERVATIONS"
+                    )
+
+
+        except Exception as exc:
+
+            result_data[
+                "mae_mfe_status"
+            ] = "TRACKER_ERROR"
+
+            result_data[
+                "mae_mfe_error"
+            ] = {
+                "type": (
+                    type(exc).__name__
+                ),
+
+                "message": str(
+                    exc
+                ),
+            }
+
+
+        # ==============================================
+        # POST-TRADE DIAGNOSIS V1
+        #
+        # Uses only data that actually exists.
+        # It does NOT fabricate a cause.
+        #
+        # MAE/MFE remain pending until the live excursion
+        # tracker is connected in the next phase.
+        # ==============================================
+
+        feature_snapshot = (
+            decision.feature_snapshot
+            if isinstance(
+                decision.feature_snapshot,
+                dict,
+            )
+            else {}
+        )
+
+
+        decision_explanation = (
+            feature_snapshot.get(
+                "decision_explanation"
+            )
+        )
+
+
+        if not isinstance(
+            decision_explanation,
+            dict,
+        ):
+            decision_explanation = {}
+
+
+        entry_quality = (
+            decision_explanation.get(
+                "entry_quality"
+            )
+        )
+
+
+        diagnosis = None
+        diagnosis_error = None
+
+
+        diagnosis_entry_price = (
+            result_data.get(
+                "observed_entry_price"
+            )
+            if result_data.get(
+                "observed_entry_price"
+            )
+            is not None
+            else decision.entry_price
+        )
+
+
+        diagnosis_stop_loss = (
+            result_data.get(
+                "observed_stop_loss"
+            )
+            if result_data.get(
+                "observed_stop_loss"
+            )
+            is not None
+            else decision.stop_loss
+        )
+
+
+        diagnosis_take_profit = (
+            result_data.get(
+                "observed_take_profit"
+            )
+            if result_data.get(
+                "observed_take_profit"
+            )
+            is not None
+            else decision.take_profit
+        )
+
+
+        required_values = (
+            diagnosis_entry_price,
+            diagnosis_stop_loss,
+            diagnosis_take_profit,
+            result_data.get(
+                "exit_price"
+            ),
+        )
+
+
+        if all(
+            value is not None
+            for value in required_values
+        ):
+
+            try:
+
+                diagnosis = diagnose_closed_trade(
+                    strategy=(
+                        decision.strategy
+                    ),
+
+                    direction=(
+                        decision.direction
+                    ),
+
+                    result=(
+                        result_data[
+                            "result"
+                        ]
+                    ),
+
+                    entry=float(
+                        diagnosis_entry_price
+                    ),
+
+                    stop_loss=float(
+                        diagnosis_stop_loss
+                    ),
+
+                    take_profit=float(
+                        diagnosis_take_profit
+                    ),
+
+                    exit_price=float(
+                        result_data[
+                            "exit_price"
+                        ]
+                    ),
+
+                    exit_reason=(
+                        result_data.get(
+                            "exit_reason"
+                        )
+                    ),
+
+                    # These keys are intentionally optional.
+                    #
+                    # When the MAE/MFE live tracker is connected,
+                    # the diagnosis engine will automatically
+                    # become more precise.
+                    best_price=(
+                        result_data.get(
+                            "best_price"
+                        )
+                    ),
+
+                    worst_price=(
+                        result_data.get(
+                            "worst_price"
+                        )
+                    ),
+
+                    entry_quality=(
+                        entry_quality
+                    ),
+                )
+
+
+            except Exception as exc:
+
+                diagnosis_error = {
+                    "type": (
+                        type(exc).__name__
+                    ),
+
+                    "message": str(
+                        exc
+                    ),
+                }
+
+
+        diagnosis_data = (
+            diagnosis.to_dict()
+            if diagnosis is not None
+            else None
+        )
+
+
+        has_observed_excursion = (
+            result_data.get(
+                "mae"
+            )
+            is not None
+            and result_data.get(
+                "mfe"
+            )
+            is not None
+        )
+
+
+        diagnosis_summary = None
+
+
+        if diagnosis is not None:
+
+            summary_parts = [
+                diagnosis.title
+            ]
+
+
+            if diagnosis.observations:
+
+                summary_parts.extend(
+                    diagnosis.observations[
+                        :3
+                    ]
+                )
+
+
+            diagnosis_summary = " ".join(
+                part.strip()
+                for part in summary_parts
+                if part
+            )
+
+
+        normalized_result = str(
+            result_data.get(
+                "result",
+                "",
+            )
+        ).upper()
+
+
+        why_win = (
+            diagnosis_summary
+            if normalized_result == "WIN"
+            else None
+        )
+
+
+        why_loss = (
+            diagnosis_summary
+            if normalized_result == "LOSS"
+            else None
+        )
+
+
+        post_trade_analysis = {
+            "stage": (
+                "POST_TRADE_DIAGNOSIS_V1"
+                if diagnosis is not None
+                else "POST_TRADE_DIAGNOSIS_PENDING"
+            ),
+
+            "diagnosis": (
+                diagnosis_data
+            ),
+
+            "diagnosis_error": (
+                diagnosis_error
+            ),
+
+            "deal_tickets": (
+                result_data.get(
+                    "deal_tickets",
+                    [],
+                )
+            ),
+
+            # Preserve the raw broker/MT5 exit reason.
+            "mt5_exit_reason": (
+                result_data.get(
+                    "mt5_exit_reason",
+                    result_data.get(
+                        "exit_reason"
+                    ),
+                )
+            ),
+
+            # Effective reason may be the more precise
+            # AI trade-manager reason.
+            "effective_exit_reason": (
+                result_data.get(
+                    "exit_reason"
+                )
+            ),
+
+            # MAE / MFE live excursion tracking is the
+            # remaining enrichment step.
+            "mae_mfe_status": (
+                result_data.get(
+                    "mae_mfe_status",
+                    "PENDING_LIVE_OBSERVATIONS",
+                )
+            ),
+
+            "mae_mfe_units": (
+                "R_MULTIPLE"
+            ),
+
+            "excursion": (
+                result_data.get(
+                    "excursion_snapshot"
+                )
+            ),
+
+            "mae_mfe_enrichment_pending": (
+                not has_observed_excursion
+            ),
+
+            # Holding-time enrichment is still a
+            # separate future step.
+            "holding_time_enrichment_pending": True,
+
+            "post_trade_enrichment_pending": True,
+        }
+
+
+        sample = AILearningSample(
+            decision_id=(
+                decision_id
+            ),
+
+            user_id=(
+                account_info[
+                    "user_id"
+                ]
+            ),
+
+            account_id=(
+                account_info[
+                    "account_id"
+                ]
+            ),
+
+            mt5_position_ticket=(
+                int(
+                    position_ticket
+                )
+            ),
+
+            result=(
+                result_data[
+                    "result"
+                ]
+            ),
+
+            exit_price=decimal_or_none(
+                result_data[
+                    "exit_price"
+                ]
+            ),
+
+            gross_profit=Decimal(
+                str(
+                    result_data[
+                        "gross_profit"
+                    ]
+                )
+            ),
+
+            commission=Decimal(
+                str(
+                    result_data[
+                        "commission"
+                    ]
+                )
+            ),
+
+            swap=Decimal(
+                str(
+                    result_data[
+                        "swap"
+                    ]
+                )
+            ),
+
+            fee=Decimal(
+                str(
+                    result_data[
+                        "fee"
+                    ]
+                )
+            ),
+
+            net_profit=Decimal(
+                str(
+                    result_data[
+                        "net_profit"
+                    ]
+                )
+            ),
+
+            # Exact holding-time and MAE/MFE
+            # will be enriched by the later
+            # post-trade analyzer.
+            holding_seconds=None,
+
+            # Normalized observed excursion in R.
+            mae=decimal_or_none(
+                result_data.get(
+                    "mae"
+                )
+            ),
+
+            mfe=decimal_or_none(
+                result_data.get(
+                    "mfe"
+                )
+            ),
+
+            exit_reason=(
+                result_data[
+                    "exit_reason"
+                ]
+            ),
+
+            why_win=(
+                why_win
+            ),
+
+            why_loss=(
+                why_loss
+            ),
+
+            post_trade_analysis=(
+                post_trade_analysis
+            ),
+
+            learning_status=(
+                "COLLECTED"
+            ),
+
+            closed_at=(
+                result_data[
+                    "closed_at"
+                ]
+            ),
+        )
+
+
+        db.add(
+            sample
+        )
+
+
+        decision.status = (
+            "CLOSED"
+        )
+
+
+        await db.commit()
+
+        await db.refresh(
+            sample
+        )
+
+        try:
+
+            training_result = await maybe_train_candidate(
+                db
+            )
+
+            print(
+                "ML CANDIDATE CYCLE |",
+                training_result.get("reason")
+                or training_result.get("version_id"),
+            )
+
+        except Exception as exc:
+
+            # A training failure must never corrupt the already-durable trade
+            # result or silently promote an unvalidated model.
+            print(
+                "ML CANDIDATE CYCLE ERROR |",
+                type(exc).__name__,
+                str(exc),
+            )
+
+
+        # PostgreSQL now owns the durable result.
+        # Remove only the temporary local tracker state.
+        try:
+            clear_trade_excursion_state(
+                decision_id=decision_id
+            )
+        except Exception:
+            pass
+
+
+        return sample.id
+
+
+async def monitor_until_closed(
+    *,
+    account_info: dict[str, Any],
+    decision_id: UUID,
+    position_ticket: int,
+    recovered_trade: bool = False,
+):
+
+    print("")
+    print(
+        "Monitoring position:",
+        position_ticket,
+    )
+
+    print(
+        "Trade management:",
+        "50% BE | 70->60 | 80->60 | 90->70",
+    )
+
+
+    # ==============================================
+    # OBSERVED MAE / MFE TRACKER
+    #
+    # Read the original decision geometry once.
+    # No DB write is performed here.
+    #
+    # A saved local tracker is restored after a
+    # runner restart when available.
+    # ==============================================
+
+    async with AsyncSessionLocal() as db:
+
+        excursion_decision = await db.get(
+            AITradeDecision,
+            decision_id,
+        )
+
+
+    excursion_tracker = (
+        load_trade_excursion_state(
+            decision_id=decision_id,
+            position_ticket=position_ticket,
+        )
+    )
+
+
+    excursion_recovery_policy = (
+        classify_excursion_recovery(
+            recovered_trade=(
+                recovered_trade
+            ),
+            tracker_restored=(
+                excursion_tracker
+                is not None
+            ),
+        )
+    )
+
+    if excursion_tracker is not None:
+
+        print(
+            "MAE/MFE tracker  : RESTORED"
+        )
+
+    elif (
+        excursion_recovery_policy.mode
+        == PARTIAL_RECOVERED_TRADE
+    ):
+
+        print(
+            "MAE/MFE coverage : "
+            "PARTIAL_RECOVERED_TRADE"
+        )
+
+        print(
+            "MAE/MFE publish  : BLOCKED "
+            "(partial lifetime observation)"
+        )
+
+
+    while True:
+
+        # Trade-management polling.
+        # Each MT5 call remains serialized through
+        # the runner global MT5_ASYNC_LOCK.
+
+        await asyncio.sleep(
+            5
+        )
+
+
+        try:
+
+            management = (
+                await mt5_to_thread(
+                    manage_demo_position,
+
+                    terminal_path=(
+                        TERMINAL_PATH
+                    ),
+
+                    position_ticket=(
+                        position_ticket
+                    ),
+
+                    expected_login=(
+                        account_info[
+                            "login"
+                        ]
+                    ),
+
+                    expected_server=(
+                        account_info[
+                            "server"
+                        ]
+                    ),
+                )
+            )
+
+
+        except Exception as exc:
+
+            print(
+                "Trade management error:",
+                exc,
+            )
+
+            continue
+
+
+        # ==============================================
+        # OBSERVED EXECUTABLE PRICE -> MAE / MFE
+        #
+        # Trade manager returns:
+        # BUY  -> BID
+        # SELL -> ASK
+        #
+        # Therefore no additional MT5 call is required.
+        # ==============================================
+
+        if (
+            excursion_decision is not None
+            and management.current_price
+            is not None
+        ):
+
+            try:
+
+                if excursion_tracker is None:
+
+                    required_geometry = (
+                        excursion_decision.stop_loss,
+                        management.entry_price,
+                        management.take_profit,
+                    )
+
+
+                    if all(
+                        value is not None
+                        for value in required_geometry
+                    ):
+
+                        excursion_tracker = (
+                            TradeExcursionTracker(
+                                direction=(
+                                    excursion_decision.direction
+                                ),
+
+                                # Actual MT5 executed/open
+                                # position entry.
+                                entry_price=float(
+                                    management.entry_price
+                                ),
+
+                                # Original planned invalidation
+                                # from the durable decision.
+                                # Do NOT use a later BE-modified SL.
+                                stop_loss=float(
+                                    excursion_decision.stop_loss
+                                ),
+
+                                take_profit=float(
+                                    management.take_profit
+                                ),
+                            )
+                        )
+
+
+                if excursion_tracker is not None:
+
+                    excursion_snapshot = (
+                        excursion_tracker.update(
+                            float(
+                                management.current_price
+                            )
+                        )
+                    )
+
+
+                    save_trade_excursion_state(
+                        decision_id=decision_id,
+                        position_ticket=position_ticket,
+                        tracker=excursion_tracker,
+                    )
+
+
+                    if (
+                        excursion_snapshot.observation_count
+                        == 1
+                    ):
+
+                        print(
+                            "MAE/MFE tracker  : ACTIVE"
+                        )
+
+
+            except Exception as exc:
+
+                # Diagnostics must never interrupt
+                # trade management.
+                print(
+                    "MAE/MFE tracker error:",
+                    type(exc).__name__,
+                    exc,
+                )
+
+
+        # ==============================================
+        # MANAGEMENT EVENT
+        # ==============================================
+
+        if (
+            management.event
+            is not None
+        ):
+
+            progress_text = (
+                f"{management.progress_percent:.2f}%"
+                if (
+                    management.progress_percent
+                    is not None
+                )
+                else "?"
+            )
+
+            peak_text = (
+                f"{management.peak_progress_percent:.2f}%"
+                if (
+                    management.peak_progress_percent
+                    is not None
+                )
+                else "?"
+            )
+
+
+            print("")
+            print(
+                "TRADE MANAGEMENT EVENT |",
+                f"position={position_ticket}",
+                "|",
+                management.event,
+                "| progress=",
+                progress_text,
+                "| peak=",
+                peak_text,
+            )
+
+
+        # ==============================================
+        # STILL OPEN
+        # ==============================================
+
+        if (
+            management.position_open
+        ):
+
+            continue
+
+
+        # ==============================================
+        # POSITION CLOSED
+        # ==============================================
+
+        print("")
+        print(
+            "Position is no longer open."
+        )
+
+
+        if (
+            management.close_reason
+            is not None
+        ):
+
+            print(
+                "Manager exit reason:",
+                management.close_reason,
+            )
+
+
+        # Give MT5 history time to publish
+        # the final exit deal.
+
+        result_data = None
+
+
+        for attempt in range(
+            10
+        ):
+
+            try:
+
+                result_data = (
+                    await mt5_to_thread(
+                        read_closed_position_result,
+
+                        position_ticket=(
+                            position_ticket
+                        ),
+                    )
+                )
+
+
+            except Exception as exc:
+
+                print(
+                    "History read retry:",
+                    attempt + 1,
+                    "|",
+                    exc,
+                )
+
+                result_data = None
+
+
+            if (
+                result_data
+                is not None
+            ):
+
+                break
+
+
+            await asyncio.sleep(
+                3
+            )
+
+
+        if (
+            result_data
+            is None
+        ):
+
+            raise RuntimeError(
+                "Position closed but exit deals "
+                "were not available yet."
+            )
+
+
+        # ==============================================
+        # EFFECTIVE EXIT REASON
+        # ==============================================
+
+        result_data[
+            "mt5_exit_reason"
+        ] = result_data.get(
+            "exit_reason"
+        )
+
+
+        if (
+            management.close_reason
+            is not None
+        ):
+
+            result_data[
+                "exit_reason"
+            ] = (
+                management.close_reason
+            )
+
+
+        # ==============================================
+        # MAE / MFE RECOVERY PUBLICATION SAFETY
+        # ==============================================
+
+        if (
+            not excursion_recovery_policy
+            .publish_observed_excursion
+        ):
+
+            # A tracker created after recovery is only
+            # a partial-life observation. Remove its
+            # temporary state before save_learning_sample
+            # can treat it as full observed excursion data.
+            try:
+                clear_trade_excursion_state(
+                    decision_id=decision_id
+                )
+            except Exception:
+                pass
+
+        result_data = (
+            apply_excursion_recovery_policy(
+                result_data=result_data,
+                policy=(
+                    excursion_recovery_policy
+                ),
+            )
+        )
+
+        # ==============================================
+        # LEARNING SAMPLE
+        # ==============================================
+
+        sample_id = (
+            await save_learning_sample(
+                account_info=(
+                    account_info
+                ),
+
+                decision_id=(
+                    decision_id
+                ),
+
+                position_ticket=(
+                    position_ticket
+                ),
+
+                result_data=(
+                    result_data
+                ),
+            )
+        )
+
+
+        print("")
+        print(
+            "=============================================="
+        )
+
+        print(
+            " TRADE CLOSED"
+        )
+
+        print(
+            "=============================================="
+        )
+
+        print(
+            "Result        :",
+            result_data[
+                "result"
+            ],
+        )
+
+        print(
+            "Net P/L       :",
+            result_data[
+                "net_profit"
+            ],
+        )
+
+
+        if (
+            management.close_reason
+            is not None
+        ):
+
+            print(
+                "Exit manager  :",
+                management.close_reason,
+            )
+
+
+        print(
+            "Learning ID   :",
+            sample_id,
+        )
+
+        print(
+            "Learning      : COLLECTED"
+        )
+
+        print(
+            "Post-analysis :",
+            (
+                "V1 + OBSERVED MAE/MFE SAVED"
+                if (
+                    result_data.get(
+                        "mae"
+                    )
+                    is not None
+                    and result_data.get(
+                        "mfe"
+                    )
+                    is not None
+                )
+                else "V1 SAVED | MAE/MFE PENDING"
+            ),
+        )
+
+        print(
+            "=============================================="
+        )
+
+        return
+
+async def execute_candidate(
+    *,
+    account_info: dict[str, Any],
+    symbol: str,
+    candidate: dict[str, Any],
+):
+
+    strategy_access = strategy_access_decision(
+        plan=await load_current_subscription_plan(),
+        strategy_name=candidate["strategy"],
+    )
+
+    if not strategy_access.allowed:
+
+        print(
+            f"[{symbol}] STRATEGY GOVERNANCE BLOCK | "
+            f"{strategy_access.reason_code} | "
+            f"{strategy_access.message}"
+        )
+
+        return
+
+    # ------------------------------------------------
+    # DECISION MUST BE DURABLE BEFORE EXECUTION.
+    # ------------------------------------------------
+
+    decision_id = (
+        await persist_decision(
+            account_info=(
+                account_info
+            ),
+
+            symbol=symbol,
+
+            candidate=(
+                candidate
+            ),
+        )
+    )
+
+    # The market can enter a news blackout after signal selection. Recheck the
+    # gate immediately before any order_check/order_send path is reachable.
+    news_decision = NEWS_GUARD.evaluate(symbol=symbol)
+
+    if not news_decision.allowed:
+
+        await mark_decision(
+            decision_id=decision_id,
+            status="REJECTED",
+        )
+
+        print(
+            f"[{symbol}] NEWS SAFETY BLOCK | "
+            f"{news_decision.reason_code} | "
+            f"{news_decision.message}"
+        )
+
+        return
+
+
+    print("")
+    print(
+        "DECISION SAVED ?"
+    )
+
+    print(
+        "Decision ID:",
+        decision_id,
+    )
+
+
+    # Verify it really exists in PostgreSQL.
+    async with AsyncSessionLocal() as db:
+
+        persisted = await db.get(
+            AITradeDecision,
+            decision_id,
+        )
+
+
+        if persisted is None:
+
+            raise RuntimeError(
+                "HARD BLOCK: decision was "
+                "not durable in PostgreSQL."
+            )
+
+
+    try:
+
+        execution = (
+            await mt5_to_thread(
+                send_demo_market_order,
+
+                decision_id=(
+                    decision_id
+                ),
+
+                symbol=symbol,
+
+                direction=(
+                    candidate[
+                        "direction"
+                    ]
+                ),
+
+                volume=(
+                    candidate[
+                        "volume"
+                    ]
+                ),
+
+                stop_loss=(
+                    candidate[
+                        "stop_loss"
+                    ]
+                ),
+
+                take_profit=(
+                    candidate[
+                        "take_profit"
+                    ]
+                ),
+
+                expected_login=(
+                    account_info[
+                        "login"
+                    ]
+                ),
+
+                expected_server=(
+                    account_info[
+                        "server"
+                    ]
+                ),
+
+                max_open_positions=(
+                    await load_dynamic_max_open_positions()
+                ),
+
+                max_volume_lots=(
+                    MAX_LOT
+                ),
+
+                max_spread_fraction_of_stop=(
+                    MAX_SPREAD_STOP_FRACTION
+                ),
+
+                # Recheck against the fresh MT5 quote
+                # immediately before order_check/order_send.
+                min_risk_reward=(
+                    MIN_RISK_REWARD
+                ),
+
+                max_risk_percent=(
+                    MAX_RISK_PERCENT
+                ),
+            )
+        )
+
+
+    except Exception:
+
+        await mark_decision(
+            decision_id=(
+                decision_id
+            ),
+
+            status="ERROR",
+        )
+
+        raise
+
+
+    ticket_status = (
+        "OPEN"
+        if execution.position_ticket
+        is not None
+        else execution.execution_state
+    )
+
+
+    await attach_execution(
+        decision_id=(
+            decision_id
+        ),
+
+        order_ticket=(
+            execution.order_ticket
+        ),
+
+        position_ticket=(
+            execution.position_ticket
+        ),
+
+        status=(
+            ticket_status
+        ),
+    )
+
+
+    print("")
+    print(
+        "=============================================="
+    )
+
+    print(
+        " DEMO TRADE ACCEPTED ?"
+    )
+
+    print(
+        "=============================================="
+    )
+
+    print(
+        "Symbol          :",
+        execution.symbol,
+    )
+
+    print(
+        "Strategy        :",
+        candidate[
+            "strategy"
+        ],
+    )
+
+    print(
+        "Direction       :",
+        execution.direction,
+    )
+
+    print(
+        "Volume          :",
+        execution.volume,
+    )
+
+    print(
+        "Executed price  :",
+        execution.executed_price,
+    )
+
+    print(
+        "SL              :",
+        execution.stop_loss,
+    )
+
+    print(
+        "TP              :",
+        execution.take_profit,
+    )
+
+    print(
+        "Order ticket    :",
+        execution.order_ticket,
+    )
+
+    print(
+        "Position ticket :",
+        execution.position_ticket,
+    )
+
+    print(
+        "Retcode         :",
+        execution.retcode,
+    )
+
+    print(
+        "Comment         :",
+        execution.comment,
+    )
+
+    print(
+        "=============================================="
+    )
+
+
+    if (
+        execution.position_ticket
+        is None
+    ):
+
+        print(
+            "WARNING: no open position ticket "
+            "was returned/found."
+        )
+
+        print(
+            "Runner stops to avoid any "
+            "second execution."
+        )
+
+        return
+
+
+    await monitor_until_closed(
+        account_info=(
+            account_info
+        ),
+
+        decision_id=(
+            decision_id
+        ),
+
+        position_ticket=(
+            execution.position_ticket
+        ),
+    )
+
+
+async def self_test():
+
+    # Force master execution switch OFF.
+    os.environ.pop(
+        "ALLOW_DEMO_ORDERS",
+        None,
+    )
+
+
+    print("")
+    print(
+        "=============================================="
+    )
+
+    print(
+        " FINAL RUNNER SELF TEST"
+    )
+
+    print(
+        "=============================================="
+    )
+
+
+    account_info = (
+        await load_demo_account()
+    )
+
+
+    print(
+        "DB account      : ****"
+        + str(
+            account_info[
+                "login"
+            ]
+        )[-4:]
+    )
+
+    print(
+        "DB server       :",
+        account_info[
+            "server"
+        ],
+    )
+
+
+    ensure_terminal_identity(
+        expected_login=(
+            account_info[
+                "login"
+            ]
+        ),
+
+        expected_server=(
+            account_info[
+                "server"
+            ]
+        ),
+    )
+
+
+    print(
+        "MT5 identity    : PASS ?"
+    )
+
+
+    watcher = NewClosedCandleWatcher(
+        symbols=SYMBOLS,
+
+        timeframes=WATCH_TIMEFRAMES,
+
+        expected_login=(
+            account_info[
+                "login"
+            ]
+        ),
+
+        expected_server=(
+            account_info[
+                "server"
+            ]
+        ),
+    )
+
+
+    baseline = await mt5_to_thread(
+        watcher.prime
+    )
+
+
+    if not watcher.primed:
+
+        raise RuntimeError(
+            "Watcher failed to prime."
+        )
+
+
+    events = await mt5_to_thread(
+        watcher.poll
+    )
+
+
+    if events:
+
+        raise RuntimeError(
+            "False startup candle event."
+        )
+
+
+    print(
+        "Cadence watcher : PASS ?"
+    )
+
+    print(
+        "Baseline states :",
+        len(
+            baseline
+        ),
+    )
+
+
+    # Verify every distinct live cadence without enabling execution.
+    for primary_timeframe in WATCH_TIMEFRAMES:
+
+        schedules = strategies_due_for(
+            primary_timeframe
+        )
+
+        batch = await mt5_to_thread(
+            read_multi_timeframe_candles,
+
+            symbol="AUDUSD",
+
+            timeframe=primary_timeframe,
+
+            primary_count=(
+                PRIMARY_CANDLES
+            ),
+
+            context_count=(
+                CONTEXT_CANDLES
+            ),
+
+            expected_login=(
+                account_info[
+                    "login"
+                ]
+            ),
+
+            expected_server=(
+                account_info[
+                    "server"
+                ]
+            ),
+
+            require_live_quote=False,
+        )
+
+        missing_context = missing_context_timeframes(
+            batch.context_candles,
+            schedules,
+        )
+
+        if missing_context:
+
+            raise RuntimeError(
+                f"{primary_timeframe} context missing: "
+                + ", ".join(missing_context)
+            )
+
+        print(
+            f"{primary_timeframe} cadence     : PASS ?"
+        )
+
+        print(
+            "  strategies    : "
+            + ", ".join(
+                schedule.strategy_name
+                for schedule in schedules
+            )
+        )
+
+        print(
+            "  context       : "
+            + ", ".join(
+                sorted(
+                    {
+                        timeframe
+                        for schedule in schedules
+                        for timeframe in schedule.context_timeframes
+                    }
+                )
+            )
+        )
+
+
+    adapter = (
+        AIEngineAdapter()
+    )
+
+
+    signature = inspect.signature(
+        adapter.analyze_selected_strategy
+    )
+
+
+    print(
+        "AI adapter      : PASS ?"
+    )
+
+    print(
+        "Context support :",
+        (
+            "YES ?"
+            if (
+                "context_candles"
+                in signature.parameters
+            )
+            else "NO - compatibility mode"
+        ),
+    )
+
+
+    # Critical master switch test.
+    if (
+        os.getenv(
+            "ALLOW_DEMO_ORDERS"
+        )
+        is not None
+    ):
+
+        raise RuntimeError(
+            "Self-test execution flag "
+            "was not disabled."
+        )
+
+
+    print(
+        "Decision DB     : READY ?"
+    )
+
+    print(
+        "Ticket DB       : READY ?"
+    )
+
+    print(
+        "Learning DB     : READY ?"
+    )
+
+    print(
+        "Demo switch     : OFF ?"
+    )
+
+    print(
+        "NO 70% GATE     : YES ?"
+    )
+
+    print(
+        "NO 50% WR GATE  : YES ?"
+    )
+
+
+    print("")
+    print(
+        "=============================================="
+    )
+
+    print(
+        " FINAL AI RUNNER SELF TEST = PASS ?"
+    )
+
+    print(
+        "=============================================="
+    )
+
+    print("")
+    print(
+        "NO DECISION INSERTED."
+    )
+
+    print(
+        "NO ORDER_CHECK."
+    )
+
+    print(
+        "NO ORDER_SEND."
+    )
+
+    print(
+        "NO TRADE."
+    )
+
+
+async def run_live(
+    *,
+    max_trades: int | None = None,
+):
+
+    if (
+        os.getenv(
+            "ALLOW_DEMO_ORDERS",
+            ""
+        )
+        .strip()
+        .lower()
+        not in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+    ):
+
+        raise RuntimeError(
+            "Runner execution disabled. "
+            "ALLOW_DEMO_ORDERS must be true."
+        )
+
+
+    account_info = (
+        await load_demo_account()
+    )
+
+
+    ensure_terminal_identity(
+        expected_login=(
+            account_info[
+                "login"
+            ]
+        ),
+
+        expected_server=(
+            account_info[
+                "server"
+            ]
+        ),
+    )
+
+
+    watcher = NewClosedCandleWatcher(
+        symbols=SYMBOLS,
+
+        timeframes=WATCH_TIMEFRAMES,
+
+        expected_login=(
+            account_info[
+                "login"
+            ]
+        ),
+
+        expected_server=(
+            account_info[
+                "server"
+            ]
+        ),
+    )
+
+
+    baseline = await mt5_to_thread(
+        watcher.prime
+    )
+
+
+    print("")
+    print(
+        "=============================================="
+    )
+
+    print(
+        " AI DEMO LEARNING RUNNER = ACTIVE"
+    )
+
+    print(
+        "=============================================="
+    )
+
+    print(
+        "Account       : ****"
+        + str(
+            account_info[
+                "login"
+            ]
+        )[-4:]
+    )
+
+    print(
+        "Server        :",
+        account_info[
+            "server"
+        ],
+    )
+
+    print(
+        "Symbols       :",
+        ", ".join(
+            SYMBOLS
+        ),
+    )
+
+    print(
+        "Triggers      : "
+        + ", ".join(
+            f"NEW CLOSED {timeframe}"
+            for timeframe in WATCH_TIMEFRAMES
+        )
+    )
+
+    print(
+        "Cadence map   : "
+        + " | ".join(
+            f"{schedule.strategy_name}="
+            f"{schedule.primary_timeframe}/"
+            f"{'+'.join(schedule.context_timeframes)}"
+            for schedule in STRATEGY_SCHEDULES.values()
+        )
+    )
+
+    print(
+        "Max lot       :",
+        MAX_LOT,
+    )
+
+    print(
+        "Max risk      :",
+        f"{MAX_RISK_PERCENT}%"
+    )
+
+    print(
+        "Minimum R:R   :",
+        MIN_RISK_REWARD,
+    )
+
+    print(
+        "70% gate      : OFF"
+    )
+
+    print(
+        "50% WR gate   : OFF"
+    )
+
+    print(
+        "Max positions  :",
+        MAX_OPEN_POSITIONS,
+    )
+
+    print(
+        "Max 1 / symbol : YES"
+    )
+
+    print(
+        "Max total risk :",
+        f"{MAX_TOTAL_RISK_PERCENT}%"
+    )
+
+    print(
+        "Learning save : YES"
+    )
+
+    print(
+        "=============================================="
+    )
+
+    print("")
+    print(
+        "Waiting for scheduled closed candles..."
+    )
+
+
+    last_heartbeat = time.monotonic()
+
+    started_pipelines = 0
+
+
+    # One monitor task per symbol.
+    #
+    # A task remains active from:
+    # decision -> execution -> close -> learning save.
+    active_tasks: dict[
+        str,
+        asyncio.Task,
+    ] = {}
+
+
+    # ----------------------------------------------
+    # Recover currently-open AI positions first.
+    # This makes runner restart safe for learning.
+    # ----------------------------------------------
+
+    recovered_count = (
+        await recover_existing_ai_trades(
+            account_info=(
+                account_info
+            ),
+
+            active_tasks=(
+                active_tasks
+            ),
+        )
+    )
+
+
+    print(
+        "Recovered trades :",
+        recovered_count,
+    )
+
+
+    # ----------------------------------------------
+    # Keep PostgreSQL position/account snapshots
+    # fresh for the web/mobile app.
+    # ----------------------------------------------
+
+    app_sync_task = (
+        asyncio.create_task(
+            app_live_snapshot_loop(
+                account_info=(
+                    account_info
+                ),
+            )
+        )
+    )
+
+
+    print(
+        "App live sync    : EVERY 5 SEC ?"
+    )
+
+
+    while True:
+
+
+        # ------------------------------------------
+        # Clean completed trade-monitor tasks.
+        # ------------------------------------------
+
+        for (
+            active_symbol,
+            task,
+        ) in list(
+            active_tasks.items()
+        ):
+
+            if not task.done():
+
+                continue
+
+
+            try:
+
+                task.result()
+
+            except Exception as exc:
+
+                print(
+                    f"[{active_symbol}] "
+                    "trade pipeline finished "
+                    "with error:",
+                    type(exc).__name__,
+                    exc,
+                )
+
+
+            del active_tasks[
+                active_symbol
+            ]
+
+        if (
+            max_trades is not None
+            and started_pipelines >= max_trades
+            and not active_tasks
+        ):
+
+            print(
+                "Requested DEMO trade limit reached. "
+                "Runner is stopping."
+            )
+
+            return
+
+        try:
+
+            events = await mt5_to_thread(
+                watcher.poll
+            )
+
+
+        except Exception as exc:
+
+            print(
+                "Watcher error:",
+                exc,
+            )
+
+            await asyncio.sleep(
+                POLL_SECONDS
+            )
+
+            continue
+
+
+        scheduled_events = [
+            event
+            for event in events
+            if strategies_due_for(
+                event.timeframe
+            )
+        ]
+
+
+        if not scheduled_events:
+
+            now_monotonic = (
+                time.monotonic()
+            )
+
+
+            if (
+                now_monotonic
+                - last_heartbeat
+                >= HEARTBEAT_SECONDS
+            ):
+
+                print(
+                    utc_now().isoformat(),
+                    "| AI WATCHING...",
+                )
+
+                last_heartbeat = (
+                    now_monotonic
+                )
+
+
+            await asyncio.sleep(
+                POLL_SECONDS
+            )
+
+            continue
+
+
+        print("")
+        print(
+            "=============================================="
+        )
+
+        print(
+            " NEW SCHEDULED CANDLE DETECTED: "
+            + ", ".join(
+                sorted(
+                    {
+                        event.timeframe.upper()
+                        for event in scheduled_events
+                    }
+                )
+            )
+        )
+
+        print(
+            "=============================================="
+        )
+
+
+        position_state = (
+            await mt5_to_thread(
+                read_open_positions_state,
+
+                expected_login=(
+                    account_info[
+                        "login"
+                    ]
+                ),
+
+                expected_server=(
+                    account_info[
+                        "server"
+                    ]
+                ),
+            )
+        )
+
+
+        if (
+            position_state[
+                "foreign_count"
+            ]
+            > 0
+        ):
+
+            print(
+                "SAFETY BLOCK: "
+                "manual/non-AI position detected."
+            )
+
+            print(
+                "AI will not open another trade."
+            )
+
+            await asyncio.sleep(
+                POLL_SECONDS
+            )
+
+            continue
+
+
+        effective_active = max(
+            int(
+                position_state[
+                    "total"
+                ]
+            ),
+
+            len(
+                active_tasks
+            ),
+        )
+
+
+        # Refresh the trader's PostgreSQL
+        # limit immediately before calculating
+        # how many NEW trades may be opened.
+        max_open_positions = (
+            await load_dynamic_max_open_positions()
+        )
+
+        available_slots = max(
+            0,
+
+            max_open_positions
+            - effective_active,
+        )
+
+        if max_trades is not None:
+
+            available_slots = min(
+                available_slots,
+                max_trades - started_pipelines,
+            )
+
+
+        print(
+            "Open AI positions :",
+            position_state[
+                "ai_count"
+            ],
+        )
+
+        print(
+            "Active pipelines   :",
+            len(
+                active_tasks
+            ),
+        )
+
+        print(
+            "Available slots    :",
+            available_slots,
+        )
+
+
+        if available_slots <= 0:
+
+            print(
+                "TRADER MAX OPEN POSITIONS REACHED."
+            )
+
+            print(
+                "AI continues monitoring."
+            )
+
+            await asyncio.sleep(
+                POLL_SECONDS
+            )
+
+            continue
+
+
+        open_symbols = set(
+            position_state[
+                "symbols"
+            ]
+        )
+
+
+        all_candidates: list[
+            tuple[
+                str,
+                dict[str, Any],
+            ]
+        ] = []
+
+
+        for event in scheduled_events:
+
+            symbol = (
+                event.symbol
+                .upper()
+            )
+
+            primary_timeframe = (
+                event.timeframe.upper()
+            )
+
+            schedules = strategies_due_for(
+                primary_timeframe
+            )
+
+            governed_schedules: list[StrategySchedule] = []
+
+            for schedule in schedules:
+
+                access = strategy_access_decision(
+                    plan=account_info["plan"],
+                    strategy_name=schedule.strategy_name,
+                )
+
+                if access.allowed:
+
+                    governed_schedules.append(schedule)
+
+                else:
+
+                    print(
+                        f"[{symbol}] strategy skipped - "
+                        f"{access.reason_code} | {access.message}"
+                    )
+
+            schedules = tuple(governed_schedules)
+
+            if not schedules:
+
+                continue
+
+            news_decision = NEWS_GUARD.evaluate(
+                symbol=symbol
+            )
+
+            if not news_decision.allowed:
+
+                print(
+                    f"[{symbol}] skipped - NEWS SAFETY BLOCK | "
+                    f"{news_decision.reason_code} | "
+                    f"{news_decision.message}"
+                )
+
+                continue
+
+
+            if (
+                symbol in open_symbols
+                or symbol in active_tasks
+            ):
+
+                print(
+                    f"[{symbol}] skipped - "
+                    "position/pipeline already active."
+                )
+
+                continue
+
+
+            print(
+                f"Scanning {symbol} "
+                f"{primary_timeframe} | "
+                + ", ".join(
+                    schedule.strategy_name
+                    for schedule in schedules
+                )
+            )
+
+
+            candidate = (
+                await scan_symbol(
+                    symbol=symbol,
+
+                    primary_timeframe=(
+                        primary_timeframe
+                    ),
+
+                    schedules=schedules,
+
+                    login=(
+                        account_info[
+                            "login"
+                        ]
+                    ),
+
+                    server=(
+                        account_info[
+                            "server"
+                        ]
+                    ),
+                )
+            )
+
+
+            if candidate is not None:
+
+                all_candidates.append(
+                    (
+                        symbol,
+                        candidate,
+                    )
+                )
+
+
+        if not all_candidates:
+
+            print(
+                "No valid learning setup."
+            )
+
+            print(
+                "AI continues waiting."
+            )
+
+            await asyncio.sleep(
+                POLL_SECONDS
+            )
+
+            continue
+
+
+        # Across symbols:
+        # safety first.
+        all_candidates.sort(
+            key=lambda item: (
+                item[
+                    1
+                ][
+                    "risk_percent"
+                ],
+
+                -item[
+                    1
+                ][
+                    "risk_reward"
+                ],
+            )
+        )
+
+
+        # M15 and H1 may close at the same instant. Keep only the safest
+        # candidate per symbol so two pipelines can never race to open the
+        # same market in one polling cycle.
+        unique_candidates: list[
+            tuple[
+                str,
+                dict[str, Any],
+            ]
+        ] = []
+
+        seen_symbols: set[str] = set()
+
+        for symbol, candidate in all_candidates:
+
+            if symbol in seen_symbols:
+
+                continue
+
+            seen_symbols.add(symbol)
+            unique_candidates.append(
+                (symbol, candidate)
+            )
+
+
+        # ------------------------------------------
+        # OPEN UP TO AVAILABLE SLOTS
+        #
+        # Orders are serialized through MT5_ASYNC_LOCK,
+        # but resulting positions may remain open
+        # concurrently.
+        # ------------------------------------------
+
+        selected_candidates = (
+            unique_candidates[
+                :available_slots
+            ]
+        )
+
+
+        print("")
+        print(
+            "Selected setups this cycle:",
+            len(
+                selected_candidates
+            ),
+        )
+
+
+        for (
+            symbol,
+            candidate,
+        ) in selected_candidates:
+
+
+            if symbol in active_tasks:
+
+                continue
+
+
+            print("")
+            print(
+                "QUEUED LEARNING SETUP:"
+            )
+
+            print(
+                "Symbol     :",
+                symbol,
+            )
+
+            print(
+                "Strategy   :",
+                candidate[
+                    "strategy"
+                ],
+            )
+
+            print(
+                "Direction  :",
+                candidate[
+                    "direction"
+                ],
+            )
+
+            print(
+                "Risk       :",
+                f"{candidate['risk_percent']:.3f}%"
+            )
+
+            print(
+                "R:R        :",
+                f"{candidate['risk_reward']:.2f}"
+            )
+
+
+            task = asyncio.create_task(
+                execute_candidate(
+                    account_info=(
+                        account_info
+                    ),
+
+                    symbol=symbol,
+
+                    candidate=(
+                        candidate
+                    ),
+                )
+            )
+
+
+            active_tasks[
+                symbol
+            ] = task
+
+            started_pipelines += 1
+
+
+        print("")
+        print(
+            "Active trade pipelines:",
+            len(
+                active_tasks
+            ),
+            "/",
+            max_open_positions,
+        )
+
+        print(
+            "AI continues watching for "
+            "future scheduled closes."
+        )
+
+
+        await asyncio.sleep(
+            POLL_SECONDS
+        )
+
+
+
+async def main():
+
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+    )
+
+    parser.add_argument(
+        "--max-trades",
+        type=int,
+        default=None,
+        help=(
+            "Stop after starting and monitoring this many "
+            "DEMO trade pipelines."
+        ),
+    )
+
+    args = parser.parse_args()
+
+
+    if args.self_test:
+
+        await self_test()
+
+    else:
+
+        if args.max_trades is not None and args.max_trades < 1:
+
+            parser.error(
+                "--max-trades must be at least 1."
+            )
+
+        with WindowsNamedMutex(
+            RUNNER_MUTEX_NAME
+        ):
+
+            await run_live(
+                max_trades=args.max_trades,
+            )
+
+
+if __name__ == "__main__":
+
+    asyncio.run(
+        main()
+    )

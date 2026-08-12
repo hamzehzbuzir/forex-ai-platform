@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="ForexAI">
+  <rect width="512" height="512" rx="112" fill="#060d1a"/>
+  <circle cx="256" cy="256" r="188" fill="#0c1628" stroke="#1d2c45" stroke-width="18"/>
+  <path d="M150 326 222 250l54 45 88-110" fill="none" stroke="#00d9b5" stroke-linecap="round" stroke-linejoin="round" stroke-width="30"/>
+  <circle cx="150" cy="326" r="21" fill="#4f8cff"/>
+  <circle cx="222" cy="250" r="21" fill="#00d9b5"/>
+  <circle cx="276" cy="295" r="21" fill="#4f8cff"/>
+  <circle cx="364" cy="185" r="21" fill="#00d9b5"/>
+  <path d="M174 150v86m-28-42h56M330 280v84m-28-42h56" stroke="#f5f7fb" stroke-linecap="round" stroke-width="20"/>
+</svg>

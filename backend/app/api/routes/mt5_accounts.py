@@ -1,0 +1,1172 @@
+from decimal import Decimal
+from uuid import UUID
+
+from fastapi import (
+    APIRouter,
+    HTTPException,
+    status,
+)
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+
+from app.api.deps import (
+    CurrentUser,
+    DatabaseSession,
+)
+from app.core.enums import ConnectionStatus
+from app.core.security import (
+    decrypt_text,
+    encrypt_text,
+    fingerprint_mt5_account,
+    mask_account_number,
+)
+from app.models.mt5_account import MT5Account
+from app.models.mt5_deal import MT5Deal
+from app.models.mt5_position_snapshot import MT5PositionSnapshot
+from app.schemas.common import MessageResponse
+from app.schemas.mt5_account import (
+    MT5AccountCreate,
+    MT5AccountDetailResponse,
+    MT5AccountListResponse,
+    MT5AccountResponse,
+    MT5AccountUpdate,
+    MT5ClosedTradeListResponse,
+    MT5ClosedTradeResponse,
+    MT5ConnectRequest,
+    MT5DealListResponse,
+    MT5DealResponse,
+    MT5PositionListResponse,
+    MT5PositionResponse,
+    MT5TradeAnalyticsResponse,
+)
+from app.services.mt5_service import (
+    MT5AccountSnapshot,
+    MT5ConnectionError,
+    MT5DealData,
+    MT5PositionData,
+    verify_mt5_connection,
+)
+from app.services.mt5_trade_analytics import (
+    calculate_trade_analytics,
+)
+from app.services.mt5_trade_reconstruction import (
+    reconstruct_closed_trades,
+)
+from app.services.subscription_entitlements import (
+    entitlements_for,
+)
+
+router = APIRouter(
+    prefix="/mt5-accounts",
+    tags=["MT5 Accounts"],
+)
+
+
+def account_response(
+    account: MT5Account,
+) -> MT5AccountResponse:
+    account_number = decrypt_text(
+        account.encrypted_account_number
+    )
+
+    return MT5AccountResponse(
+        id=account.id,
+        account_name=account.account_name,
+        broker_name=account.broker_name,
+        server_name=account.server_name,
+        masked_account_number=mask_account_number(
+            account_number
+        ),
+        trading_mode=account.trading_mode,
+        connection_status=(
+            account.connection_status
+        ),
+        maximum_open_trades=(
+            account.maximum_open_trades
+        ),
+        created_at=account.created_at,
+        updated_at=account.updated_at,
+        last_connected_at=(
+            account.last_connected_at
+        ),
+        broker_company=account.broker_company,
+        currency=account.currency,
+        leverage=account.leverage,
+        balance=(
+            float(account.balance)
+            if account.balance is not None
+            else None
+        ),
+        equity=(
+            float(account.equity)
+            if account.equity is not None
+            else None
+        ),
+        profit=(
+            float(account.profit)
+            if account.profit is not None
+            else None
+        ),
+        margin=(
+            float(account.margin)
+            if account.margin is not None
+            else None
+        ),
+        margin_free=(
+            float(account.margin_free)
+            if account.margin_free is not None
+            else None
+        ),
+        margin_level=(
+            float(account.margin_level)
+            if account.margin_level is not None
+            else None
+        ),
+        trade_allowed=account.trade_allowed,
+        trade_expert=account.trade_expert,
+        positions_count=account.positions_count,
+        orders_count=account.orders_count,
+        last_synced_at=account.last_synced_at,
+    )
+
+
+def apply_mt5_snapshot(
+    account: MT5Account,
+    snapshot: MT5AccountSnapshot,
+) -> None:
+    account.connection_status = (
+        ConnectionStatus.CONNECTED
+    )
+
+    account.last_connected_at = snapshot.connected_at
+
+    if snapshot.synced_at is not None:
+        account.last_synced_at = snapshot.synced_at
+
+    fields = (
+        "broker_company",
+        "currency",
+        "leverage",
+        "balance",
+        "equity",
+        "profit",
+        "margin",
+        "margin_free",
+        "margin_level",
+        "trade_allowed",
+        "trade_expert",
+        "positions_count",
+        "orders_count",
+    )
+
+    for field_name in fields:
+        value = getattr(snapshot, field_name)
+
+        if value is not None:
+            setattr(account, field_name, value)
+
+
+def _decimal(value: float) -> Decimal:
+    return Decimal(str(value))
+
+
+def position_response(
+    position: MT5PositionSnapshot,
+) -> MT5PositionResponse:
+
+    return MT5PositionResponse(
+        ticket=position.ticket,
+        identifier=position.identifier,
+        magic=position.magic,
+        reason=position.reason,
+        symbol=position.symbol,
+        side=position.side,
+        volume=float(position.volume),
+        entry_price=float(position.entry_price),
+        current_price=float(position.current_price),
+        stop_loss=(
+            float(position.stop_loss)
+            if position.stop_loss is not None
+            else None
+        ),
+        take_profit=(
+            float(position.take_profit)
+            if position.take_profit is not None
+            else None
+        ),
+        profit=float(position.profit),
+        swap=float(position.swap),
+        comment=position.comment,
+        external_id=position.external_id,
+        opened_at=position.opened_at,
+        broker_updated_at=position.broker_updated_at,
+        captured_at=position.captured_at,
+    )
+
+
+def apply_position_data(
+    row: MT5PositionSnapshot,
+    position: MT5PositionData,
+) -> None:
+
+    row.identifier = position.identifier
+    row.magic = position.magic
+    row.reason = position.reason
+
+    row.symbol = position.symbol
+    row.side = position.side
+
+    row.volume = _decimal(position.volume)
+
+    row.entry_price = _decimal(
+        position.entry_price
+    )
+
+    row.current_price = _decimal(
+        position.current_price
+    )
+
+    row.stop_loss = (
+        _decimal(position.stop_loss)
+        if position.stop_loss is not None
+        else None
+    )
+
+    row.take_profit = (
+        _decimal(position.take_profit)
+        if position.take_profit is not None
+        else None
+    )
+
+    row.profit = _decimal(position.profit)
+    row.swap = _decimal(position.swap)
+
+    row.comment = position.comment
+    row.external_id = position.external_id
+
+    row.opened_at = position.opened_at
+    row.broker_updated_at = (
+        position.broker_updated_at
+    )
+
+    row.captured_at = position.captured_at
+
+
+async def sync_mt5_position_snapshots(
+    db: DatabaseSession,
+    *,
+    account: MT5Account,
+    user_id: UUID,
+    positions: tuple[MT5PositionData, ...],
+) -> None:
+
+    result = await db.execute(
+        select(MT5PositionSnapshot).where(
+            MT5PositionSnapshot.user_id
+            == user_id,
+            MT5PositionSnapshot.account_id
+            == account.id,
+        )
+    )
+
+    existing_rows = list(
+        result.scalars().all()
+    )
+
+    existing_by_ticket = {
+        row.ticket: row
+        for row in existing_rows
+    }
+
+    incoming_tickets: set[int] = set()
+
+    for position in positions:
+
+        incoming_tickets.add(position.ticket)
+
+        row = existing_by_ticket.get(
+            position.ticket
+        )
+
+        if row is None:
+
+            row = MT5PositionSnapshot(
+                user_id=user_id,
+                account_id=account.id,
+                ticket=position.ticket,
+                symbol=position.symbol,
+                side=position.side,
+                volume=_decimal(
+                    position.volume
+                ),
+                entry_price=_decimal(
+                    position.entry_price
+                ),
+                current_price=_decimal(
+                    position.current_price
+                ),
+                profit=_decimal(
+                    position.profit
+                ),
+                swap=_decimal(
+                    position.swap
+                ),
+                opened_at=position.opened_at,
+                captured_at=(
+                    position.captured_at
+                ),
+            )
+
+            db.add(row)
+
+        apply_position_data(
+            row,
+            position,
+        )
+
+    for row in existing_rows:
+
+        if row.ticket not in incoming_tickets:
+            await db.delete(row)
+
+    account.positions_count = len(positions)
+
+
+def deal_response(
+    deal: MT5Deal,
+) -> MT5DealResponse:
+
+    return MT5DealResponse(
+        deal_ticket=deal.deal_ticket,
+        order_ticket=deal.order_ticket,
+        position_id=deal.position_id,
+        time_msc=deal.time_msc,
+
+        deal_type=deal.deal_type,
+        entry_type=deal.entry_type,
+
+        magic=deal.magic,
+        reason=deal.reason,
+
+        symbol=deal.symbol,
+
+        volume=float(deal.volume),
+        price=float(deal.price),
+
+        commission=float(deal.commission),
+        swap=float(deal.swap),
+        profit=float(deal.profit),
+        fee=float(deal.fee),
+
+        comment=deal.comment,
+        external_id=deal.external_id,
+
+        executed_at=deal.executed_at,
+        captured_at=deal.captured_at,
+    )
+
+
+def apply_deal_data(
+    row: MT5Deal,
+    deal: MT5DealData,
+) -> None:
+
+    row.order_ticket = deal.order_ticket
+    row.position_id = deal.position_id
+    row.time_msc = deal.time_msc
+
+    row.deal_type = deal.deal_type
+    row.entry_type = deal.entry_type
+
+    row.magic = deal.magic
+    row.reason = deal.reason
+
+    row.symbol = deal.symbol
+
+    row.volume = _decimal(deal.volume)
+    row.price = _decimal(deal.price)
+
+    row.commission = _decimal(
+        deal.commission
+    )
+
+    row.swap = _decimal(deal.swap)
+    row.profit = _decimal(deal.profit)
+    row.fee = _decimal(deal.fee)
+
+    row.comment = deal.comment
+    row.external_id = deal.external_id
+
+    row.executed_at = deal.executed_at
+    row.captured_at = deal.captured_at
+
+
+async def sync_mt5_deals(
+    db: DatabaseSession,
+    *,
+    account: MT5Account,
+    user_id: UUID,
+    deals: tuple[MT5DealData, ...],
+) -> None:
+
+    if not deals:
+        return
+
+    result = await db.execute(
+        select(MT5Deal).where(
+            MT5Deal.user_id == user_id,
+            MT5Deal.account_id == account.id,
+        )
+    )
+
+    existing_rows = list(
+        result.scalars().all()
+    )
+
+    existing_by_ticket = {
+        row.deal_ticket: row
+        for row in existing_rows
+    }
+
+    for deal in deals:
+
+        row = existing_by_ticket.get(
+            deal.deal_ticket
+        )
+
+        if row is None:
+
+            row = MT5Deal(
+                user_id=user_id,
+                account_id=account.id,
+
+                deal_ticket=deal.deal_ticket,
+
+                deal_type=deal.deal_type,
+                entry_type=deal.entry_type,
+
+                volume=_decimal(
+                    deal.volume
+                ),
+
+                price=_decimal(
+                    deal.price
+                ),
+
+                commission=_decimal(
+                    deal.commission
+                ),
+
+                swap=_decimal(
+                    deal.swap
+                ),
+
+                profit=_decimal(
+                    deal.profit
+                ),
+
+                fee=_decimal(
+                    deal.fee
+                ),
+
+                executed_at=deal.executed_at,
+                captured_at=deal.captured_at,
+            )
+
+            db.add(row)
+
+        apply_deal_data(
+            row,
+            deal,
+        )
+
+
+def closed_trade_response(
+    trade,
+) -> MT5ClosedTradeResponse:
+
+    return MT5ClosedTradeResponse(
+        position_id=trade.position_id,
+        symbol=trade.symbol,
+        side=trade.side,
+
+        volume=trade.volume,
+
+        average_entry_price=(
+            trade.average_entry_price
+        ),
+
+        average_exit_price=(
+            trade.average_exit_price
+        ),
+
+        opened_at=trade.opened_at,
+        closed_at=trade.closed_at,
+
+        gross_profit=trade.gross_profit,
+        commission=trade.commission,
+        swap=trade.swap,
+        fee=trade.fee,
+        net_profit=trade.net_profit,
+
+        deal_tickets=list(
+            trade.deal_tickets
+        ),
+
+        close_deal_tickets=list(
+            trade.close_deal_tickets
+        ),
+    )
+
+
+async def owned_account(
+    db: DatabaseSession,
+    *,
+    user_id: UUID,
+    account_id: UUID,
+) -> MT5Account:
+    result = await db.execute(
+        select(MT5Account).where(
+            MT5Account.id == account_id,
+            MT5Account.user_id == user_id,
+        )
+    )
+    account = result.scalar_one_or_none()
+
+    if not account:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="MT5 account not found.",
+        )
+
+    return account
+
+
+@router.get(
+    "",
+    response_model=MT5AccountListResponse,
+)
+async def list_mt5_accounts(
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MT5AccountListResponse:
+    result = await db.execute(
+        select(MT5Account)
+        .where(
+            MT5Account.user_id
+            == current_user.id
+        )
+        .order_by(
+            MT5Account.created_at.desc()
+        )
+    )
+    accounts = list(result.scalars().all())
+
+    return MT5AccountListResponse(
+        accounts=[
+            account_response(account)
+            for account in accounts
+        ],
+        used=len(accounts),
+        limit=current_user.account_limit,
+    )
+
+
+@router.post(
+    "",
+    response_model=MT5AccountDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_mt5_account(
+    payload: MT5AccountCreate,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MT5AccountDetailResponse:
+    plan_entitlements = entitlements_for(current_user.plan)
+
+    if payload.maximum_open_trades > plan_entitlements.maximum_open_trades:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"{current_user.plan.value} allows at most "
+                f"{plan_entitlements.maximum_open_trades} open trade(s)."
+            ),
+        )
+
+    count_result = await db.execute(
+        select(func.count(MT5Account.id)).where(
+            MT5Account.user_id
+            == current_user.id
+        )
+    )
+    used_accounts = int(
+        count_result.scalar_one()
+    )
+
+    if used_accounts >= current_user.account_limit:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"{current_user.plan.value} allows "
+                f"up to {current_user.account_limit} "
+                "MT5 account(s)."
+            ),
+        )
+
+    try:
+        snapshot = (
+            await verify_mt5_connection(
+                broker_name=payload.broker_name,
+                server_name=payload.server_name,
+                account_number=payload.account_number,
+                trading_password=(
+                    payload.trading_password
+                ),
+            )
+        )
+    except MT5ConnectionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    account = MT5Account(
+        user_id=current_user.id,
+        account_name=payload.account_name.strip(),
+        broker_name=payload.broker_name.strip(),
+        server_name=payload.server_name.strip(),
+        encrypted_account_number=encrypt_text(
+            payload.account_number.strip()
+        ),
+        account_fingerprint=(
+            fingerprint_mt5_account(
+                server_name=payload.server_name,
+                account_number=(
+                    payload.account_number
+                ),
+            )
+        ),
+        trading_mode=payload.trading_mode,
+        maximum_open_trades=(
+            payload.maximum_open_trades
+        ),
+        connection_status=(
+            ConnectionStatus.CONNECTED
+        ),
+        last_connected_at=snapshot.connected_at,
+    )
+
+    apply_mt5_snapshot(
+        account,
+        snapshot,
+    )
+
+    db.add(account)
+
+    try:
+        await db.flush()
+
+        await sync_mt5_position_snapshots(
+            db,
+            account=account,
+            user_id=current_user.id,
+            positions=snapshot.positions,
+        )
+
+        await sync_mt5_deals(
+            db,
+            account=account,
+            user_id=current_user.id,
+            deals=snapshot.deals,
+        )
+
+        await db.commit()
+        await db.refresh(account)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This MT5 account is already saved "
+                "for the current user."
+            ),
+        ) from exc
+
+    account_number = decrypt_text(
+        account.encrypted_account_number
+    )
+
+    return MT5AccountDetailResponse(
+        **account_response(account).model_dump(),
+        account_number=account_number,
+    )
+
+
+@router.get(
+    "/{account_id}",
+    response_model=MT5AccountDetailResponse,
+)
+async def get_mt5_account(
+    account_id: UUID,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MT5AccountDetailResponse:
+    account = await owned_account(
+        db,
+        user_id=current_user.id,
+        account_id=account_id,
+    )
+
+    account_number = decrypt_text(
+        account.encrypted_account_number
+    )
+
+    return MT5AccountDetailResponse(
+        **account_response(account).model_dump(),
+        account_number=account_number,
+    )
+
+
+@router.get(
+    "/{account_id}/positions",
+    response_model=MT5PositionListResponse,
+)
+async def list_mt5_positions(
+    account_id: UUID,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MT5PositionListResponse:
+
+    account = await owned_account(
+        db,
+        user_id=current_user.id,
+        account_id=account_id,
+    )
+
+    result = await db.execute(
+        select(MT5PositionSnapshot)
+        .where(
+            MT5PositionSnapshot.user_id
+            == current_user.id,
+            MT5PositionSnapshot.account_id
+            == account.id,
+        )
+        .order_by(
+            MT5PositionSnapshot.opened_at.desc()
+        )
+    )
+
+    positions = list(
+        result.scalars().all()
+    )
+
+    return MT5PositionListResponse(
+        account_id=account.id,
+        connection_status=(
+            account.connection_status
+        ),
+        last_synced_at=(
+            account.last_synced_at
+        ),
+        positions=[
+            position_response(position)
+            for position in positions
+        ],
+        count=len(positions),
+    )
+
+
+@router.get(
+    "/{account_id}/history/deals",
+    response_model=MT5DealListResponse,
+)
+async def list_mt5_deals(
+    account_id: UUID,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MT5DealListResponse:
+
+    account = await owned_account(
+        db,
+        user_id=current_user.id,
+        account_id=account_id,
+    )
+
+    result = await db.execute(
+        select(MT5Deal)
+        .where(
+            MT5Deal.user_id
+            == current_user.id,
+
+            MT5Deal.account_id
+            == account.id,
+        )
+        .order_by(
+            MT5Deal.executed_at.desc(),
+            MT5Deal.deal_ticket.desc(),
+        )
+    )
+
+    deals = list(
+        result.scalars().all()
+    )
+
+    return MT5DealListResponse(
+        account_id=account.id,
+
+        connection_status=(
+            account.connection_status
+        ),
+
+        last_synced_at=(
+            account.last_synced_at
+        ),
+
+        deals=[
+            deal_response(deal)
+            for deal in deals
+        ],
+
+        count=len(deals),
+    )
+
+
+@router.get(
+    "/{account_id}/history/trades",
+    response_model=MT5ClosedTradeListResponse,
+)
+async def list_mt5_closed_trades(
+    account_id: UUID,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MT5ClosedTradeListResponse:
+
+    account = await owned_account(
+        db,
+        user_id=current_user.id,
+        account_id=account_id,
+    )
+
+    result = await db.execute(
+        select(MT5Deal)
+        .where(
+            MT5Deal.user_id
+            == current_user.id,
+
+            MT5Deal.account_id
+            == account.id,
+        )
+        .order_by(
+            MT5Deal.executed_at.asc(),
+            MT5Deal.deal_ticket.asc(),
+        )
+    )
+
+    deals = list(
+        result.scalars().all()
+    )
+
+    trades = reconstruct_closed_trades(
+        deals
+    )
+
+    return MT5ClosedTradeListResponse(
+        account_id=account.id,
+
+        connection_status=(
+            account.connection_status
+        ),
+
+        last_synced_at=(
+            account.last_synced_at
+        ),
+
+        trades=[
+            closed_trade_response(trade)
+            for trade in trades
+        ],
+
+        count=len(trades),
+    )
+
+
+@router.get(
+    "/{account_id}/analytics/trades",
+    response_model=MT5TradeAnalyticsResponse,
+)
+async def get_mt5_trade_analytics(
+    account_id: UUID,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MT5TradeAnalyticsResponse:
+
+    account = await owned_account(
+        db,
+        user_id=current_user.id,
+        account_id=account_id,
+    )
+
+    result = await db.execute(
+        select(MT5Deal)
+        .where(
+            MT5Deal.user_id
+            == current_user.id,
+
+            MT5Deal.account_id
+            == account.id,
+        )
+        .order_by(
+            MT5Deal.executed_at.asc(),
+            MT5Deal.deal_ticket.asc(),
+        )
+    )
+
+    deals = list(
+        result.scalars().all()
+    )
+
+    closed_trades = reconstruct_closed_trades(
+        deals
+    )
+
+    analytics = calculate_trade_analytics(
+        closed_trades
+    )
+
+    return MT5TradeAnalyticsResponse(
+        account_id=account.id,
+
+        connection_status=(
+            account.connection_status
+        ),
+
+        last_synced_at=(
+            account.last_synced_at
+        ),
+
+        total_trades=(
+            analytics.total_trades
+        ),
+
+        wins=analytics.wins,
+        losses=analytics.losses,
+
+        break_even=(
+            analytics.break_even
+        ),
+
+        win_rate=(
+            analytics.win_rate
+        ),
+
+        net_profit=(
+            analytics.net_profit
+        ),
+
+        winning_profit=(
+            analytics.winning_profit
+        ),
+
+        losing_profit=(
+            analytics.losing_profit
+        ),
+
+        average_win=(
+            analytics.average_win
+        ),
+
+        average_loss=(
+            analytics.average_loss
+        ),
+
+        profit_factor=(
+            analytics.profit_factor
+        ),
+
+        commission=(
+            analytics.commission
+        ),
+
+        swap=analytics.swap,
+        fee=analytics.fee,
+
+        trading_costs=(
+            analytics.trading_costs
+        ),
+    )
+
+
+@router.patch(
+    "/{account_id}",
+    response_model=MT5AccountResponse,
+)
+async def update_mt5_account(
+    account_id: UUID,
+    payload: MT5AccountUpdate,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MT5AccountResponse:
+    account = await owned_account(
+        db,
+        user_id=current_user.id,
+        account_id=account_id,
+    )
+
+    values = payload.model_dump(
+        exclude_unset=True
+    )
+
+    requested_maximum = values.get("maximum_open_trades")
+    if requested_maximum is not None:
+        plan_maximum = entitlements_for(current_user.plan).maximum_open_trades
+        if int(requested_maximum) > plan_maximum:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"{current_user.plan.value} allows at most "
+                    f"{plan_maximum} open trade(s)."
+                ),
+            )
+
+    for field_name, value in values.items():
+        if isinstance(value, str):
+            value = value.strip()
+        setattr(account, field_name, value)
+
+    await db.commit()
+    await db.refresh(account)
+
+    return account_response(account)
+
+
+@router.post(
+    "/{account_id}/connect",
+    response_model=MT5AccountResponse,
+)
+async def connect_mt5_account(
+    account_id: UUID,
+    payload: MT5ConnectRequest,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MT5AccountResponse:
+    account = await owned_account(
+        db,
+        user_id=current_user.id,
+        account_id=account_id,
+    )
+
+    account_number = (
+        payload.account_number
+        or decrypt_text(
+            account.encrypted_account_number
+        )
+    )
+
+    try:
+        snapshot = (
+            await verify_mt5_connection(
+                broker_name=account.broker_name,
+                server_name=account.server_name,
+                account_number=account_number,
+                trading_password=(
+                    payload.trading_password
+                ),
+            )
+        )
+    except MT5ConnectionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    if payload.account_number:
+        account.encrypted_account_number = (
+            encrypt_text(account_number)
+        )
+        account.account_fingerprint = (
+            fingerprint_mt5_account(
+                server_name=account.server_name,
+                account_number=account_number,
+            )
+        )
+
+    apply_mt5_snapshot(
+        account,
+        snapshot,
+    )
+
+    try:
+        await sync_mt5_position_snapshots(
+            db,
+            account=account,
+            user_id=current_user.id,
+            positions=snapshot.positions,
+        )
+
+        await sync_mt5_deals(
+            db,
+            account=account,
+            user_id=current_user.id,
+            deals=snapshot.deals,
+        )
+
+        await db.commit()
+        await db.refresh(account)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This MT5 account is already saved."
+            ),
+        ) from exc
+
+    return account_response(account)
+
+
+@router.post(
+    "/{account_id}/disconnect",
+    response_model=MT5AccountResponse,
+)
+async def disconnect_mt5_account(
+    account_id: UUID,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MT5AccountResponse:
+    account = await owned_account(
+        db,
+        user_id=current_user.id,
+        account_id=account_id,
+    )
+
+    account.connection_status = (
+        ConnectionStatus.DISCONNECTED
+    )
+
+    await db.commit()
+    await db.refresh(account)
+
+    return account_response(account)
+
+
+@router.delete(
+    "/{account_id}",
+    response_model=MessageResponse,
+)
+async def delete_mt5_account(
+    account_id: UUID,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+) -> MessageResponse:
+    account = await owned_account(
+        db,
+        user_id=current_user.id,
+        account_id=account_id,
+    )
+
+    await db.delete(account)
+    await db.commit()
+
+    return MessageResponse(
+        message="MT5 account removed."
+    )

@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: forexai-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: forexai
+      POSTGRES_USER: forexai
+      POSTGRES_PASSWORD: forexai_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - forexai_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U forexai -d forexai"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  forexai_postgres_data:

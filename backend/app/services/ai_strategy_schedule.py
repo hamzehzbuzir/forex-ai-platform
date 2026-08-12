@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Literal
+
+from ai_trading_engine.strategies import STRATEGY_REGISTRY
+
+SUPPORTED_RUNNER_TIMEFRAMES = (
+    "M5",
+    "M15",
+    "H1",
+)
+
+TriggerKind = Literal[
+    "closed_candle",
+    "zone_confirmation",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class StrategySchedule:
+    """Closed-candle cadence used by the DEMO execution runner."""
+
+    strategy_name: str
+    primary_timeframe: str
+    context_timeframes: tuple[str, ...]
+    trigger_kind: TriggerKind = "closed_candle"
+    long_zone_indicator: str | None = None
+    short_zone_indicator: str | None = None
+    max_zone_distance_atr: float = 0.0
+
+
+# These schedules are intentionally explicit. A strategy is evaluated only
+# after its own primary candle closes; higher-timeframe candles are context,
+# never independent triggers for that strategy.
+STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
+    "ema_trend_following": StrategySchedule(
+        strategy_name="ema_trend_following",
+        primary_timeframe="H1",
+        context_timeframes=("H4",),
+    ),
+    "macd_momentum": StrategySchedule(
+        strategy_name="macd_momentum",
+        primary_timeframe="M15",
+        context_timeframes=("H1",),
+    ),
+    "rsi_bollinger_mean_reversion": StrategySchedule(
+        strategy_name="rsi_bollinger_mean_reversion",
+        primary_timeframe="M5",
+        context_timeframes=("M15",),
+        trigger_kind="zone_confirmation",
+        long_zone_indicator="bb_lower",
+        short_zone_indicator="bb_upper",
+        max_zone_distance_atr=0.35,
+    ),
+    "support_resistance_rejection": StrategySchedule(
+        strategy_name="support_resistance_rejection",
+        primary_timeframe="M5",
+        context_timeframes=("H1",),
+        trigger_kind="zone_confirmation",
+        long_zone_indicator="level",
+        short_zone_indicator="level",
+        max_zone_distance_atr=0.35,
+    ),
+    "volatility_squeeze_breakout": StrategySchedule(
+        strategy_name="volatility_squeeze_breakout",
+        primary_timeframe="M15",
+        context_timeframes=("H1",),
+    ),
+    # The dedicated 10,000-candle backtest for this strategy is H1 with H4
+    # confirmation. Keep the live runner on the exact same cadence.
+    "adaptive_multi_timeframe_breakout": StrategySchedule(
+        strategy_name="adaptive_multi_timeframe_breakout",
+        primary_timeframe="H1",
+        context_timeframes=("H4",),
+    ),
+}
+
+
+def validate_strategy_schedules(
+    registry_names: Iterable[str] | None = None,
+) -> None:
+    names = set(registry_names or STRATEGY_REGISTRY)
+    configured = set(STRATEGY_SCHEDULES)
+
+    if configured != names:
+        missing = sorted(names - configured)
+        extra = sorted(configured - names)
+        raise RuntimeError(
+            "Strategy schedule registry mismatch: "
+            f"missing={missing}, extra={extra}."
+        )
+
+    for name, schedule in STRATEGY_SCHEDULES.items():
+        if schedule.strategy_name != name:
+            raise RuntimeError(f"Strategy schedule key/name mismatch: {name}.")
+        if schedule.primary_timeframe not in SUPPORTED_RUNNER_TIMEFRAMES:
+            raise RuntimeError(
+                f"Unsupported runner trigger timeframe for {name}: "
+                f"{schedule.primary_timeframe}."
+            )
+        if not schedule.context_timeframes:
+            raise RuntimeError(f"No context timeframe configured for {name}.")
+        if schedule.primary_timeframe in schedule.context_timeframes:
+            raise RuntimeError(f"Primary timeframe repeated as context for {name}.")
+        if schedule.trigger_kind not in {"closed_candle", "zone_confirmation"}:
+            raise RuntimeError(f"Unsupported trigger kind for {name}.")
+        if schedule.trigger_kind == "zone_confirmation":
+            if not schedule.long_zone_indicator or not schedule.short_zone_indicator:
+                raise RuntimeError(f"Zone indicators are incomplete for {name}.")
+            if schedule.max_zone_distance_atr <= 0.0:
+                raise RuntimeError(f"Invalid zone distance for {name}.")
+
+
+def watcher_timeframes() -> tuple[str, ...]:
+    validate_strategy_schedules()
+    return tuple(
+        timeframe
+        for timeframe in SUPPORTED_RUNNER_TIMEFRAMES
+        if any(
+            schedule.primary_timeframe == timeframe
+            for schedule in STRATEGY_SCHEDULES.values()
+        )
+    )
+
+
+def strategies_due_for(timeframe: str) -> tuple[StrategySchedule, ...]:
+    normalized = str(timeframe).strip().upper()
+    return tuple(
+        schedule
+        for schedule in STRATEGY_SCHEDULES.values()
+        if schedule.primary_timeframe == normalized
+    )
+
+
+def select_required_context(
+    context_candles: Mapping[str, object] | None,
+    schedule: StrategySchedule,
+) -> dict[str, object]:
+    if not context_candles:
+        return {}
+
+    normalized = {
+        str(timeframe).strip().upper(): candles
+        for timeframe, candles in context_candles.items()
+    }
+
+    def has_candles(value: object) -> bool:
+        if value is None:
+            return False
+        try:
+            return len(value) > 0  # type: ignore[arg-type]
+        except TypeError:
+            return True
+
+    return {
+        timeframe: normalized[timeframe]
+        for timeframe in schedule.context_timeframes
+        if timeframe in normalized and has_candles(normalized[timeframe])
+    }
+
+
+def validate_live_zone_entry(
+    *,
+    schedule: StrategySchedule,
+    direction: str,
+    indicators: Mapping[str, object] | None,
+    live_entry: float,
+    spread_price: float,
+) -> tuple[bool, str | None, float | None, float | None]:
+    """Recheck that a zone signal is still executable at the live quote."""
+
+    if schedule.trigger_kind != "zone_confirmation":
+        return True, None, None, None
+
+    normalized_direction = str(direction).strip().lower()
+    indicator_name = (
+        schedule.long_zone_indicator
+        if normalized_direction == "long"
+        else schedule.short_zone_indicator
+    )
+    values = indicators or {}
+
+    try:
+        zone_price = float(values[indicator_name])  # type: ignore[index]
+        atr_value = abs(float(values["atr"]))
+    except (KeyError, TypeError, ValueError):
+        return False, indicator_name, None, None
+
+    maximum_distance = max(
+        atr_value * schedule.max_zone_distance_atr,
+        max(0.0, float(spread_price)) * 2.0,
+    )
+    if zone_price <= 0.0 or atr_value <= 0.0 or maximum_distance <= 0.0:
+        return False, indicator_name, zone_price, maximum_distance
+
+    accepted = abs(float(live_entry) - zone_price) <= maximum_distance
+    return accepted, indicator_name, zone_price, maximum_distance
+
+
+validate_strategy_schedules()

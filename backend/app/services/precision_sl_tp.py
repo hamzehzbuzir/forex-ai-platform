@@ -1,0 +1,1611 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from statistics import median
+from typing import Any, Iterable
+
+
+SUPPORTED_STRATEGIES = {
+    "ema_trend_following",
+    "macd_momentum",
+    "rsi_bollinger_mean_reversion",
+    "support_resistance_rejection",
+    "volatility_squeeze_breakout",
+    "adaptive_multi_timeframe_breakout",
+}
+
+
+BREAKOUT_STRATEGIES = {
+    "volatility_squeeze_breakout",
+    "adaptive_multi_timeframe_breakout",
+}
+
+
+MEAN_REVERSION_STRATEGIES = {
+    "rsi_bollinger_mean_reversion",
+}
+
+
+SUPPORT_RESISTANCE_STRATEGIES = {
+    "support_resistance_rejection",
+}
+
+
+TREND_MOMENTUM_STRATEGIES = {
+    "ema_trend_following",
+    "macd_momentum",
+}
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+)
+class PrecisionSLTPPlan:
+
+    accepted: bool
+    reason: str
+
+    strategy: str
+    direction: str
+
+    entry: float
+
+    stop_loss: float | None = None
+    take_profit: float | None = None
+
+    risk_reward: float | None = None
+
+    invalidation: float | None = None
+
+    target_basis: str | None = None
+    trap_state: str = "CLEAR"
+
+    entry_quality: str | None = None
+
+    stop_distance: float | None = None
+    target_distance: float | None = None
+
+    safety_buffer: float | None = None
+
+    median_candle_range: float | None = None
+
+
+def _value(
+    candle: Any,
+    field: str,
+) -> float:
+
+    if isinstance(
+        candle,
+        dict,
+    ):
+        return float(
+            candle[
+                field
+            ]
+        )
+
+    return float(
+        getattr(
+            candle,
+            field,
+        )
+    )
+
+
+def _normalize_direction(
+    direction: str,
+) -> str:
+
+    value = (
+        str(
+            direction
+        )
+        .strip()
+        .lower()
+    )
+
+    if value in {
+        "long",
+        "buy",
+    }:
+        return "long"
+
+    if value in {
+        "short",
+        "sell",
+    }:
+        return "short"
+
+    raise ValueError(
+        "Direction must be long/buy or short/sell."
+    )
+
+
+def _median_range(
+    candles: list[Any],
+) -> float:
+
+    ranges: list[float] = []
+
+    for candle in candles[-40:]:
+
+        value = max(
+            0.0,
+            (
+                _value(
+                    candle,
+                    "high",
+                )
+                -
+                _value(
+                    candle,
+                    "low",
+                )
+            ),
+        )
+
+        if value > 0.0:
+            ranges.append(
+                value
+            )
+
+    if not ranges:
+        return 0.0
+
+    return float(
+        median(
+            ranges
+        )
+    )
+
+
+def _pivot_prices(
+    candles: list[Any],
+    *,
+    field: str,
+    strength: int = 2,
+) -> list[
+    tuple[
+        int,
+        float,
+    ]
+]:
+
+    if field not in {
+        "high",
+        "low",
+    }:
+        raise ValueError(
+            "Pivot field must be high or low."
+        )
+
+    values = [
+        _value(
+            candle,
+            field,
+        )
+        for candle
+        in candles
+    ]
+
+    output: list[
+        tuple[
+            int,
+            float,
+        ]
+    ] = []
+
+    for index in range(
+        strength,
+        len(
+            values
+        )
+        - strength,
+    ):
+
+        current = (
+            values[
+                index
+            ]
+        )
+
+        window = (
+            values[
+                index
+                - strength:
+                index
+                + strength
+                + 1
+            ]
+        )
+
+        if field == "low":
+
+            if (
+                current
+                == min(
+                    window
+                )
+            ):
+
+                output.append(
+                    (
+                        index,
+                        current,
+                    )
+                )
+
+        else:
+
+            if (
+                current
+                == max(
+                    window
+                )
+            ):
+
+                output.append(
+                    (
+                        index,
+                        current,
+                    )
+                )
+
+    return output
+
+
+def _latest_pivot_below(
+    candles: list[Any],
+    entry: float,
+) -> float | None:
+
+    candidates = [
+        price
+        for _,
+        price
+        in _pivot_prices(
+            candles,
+            field="low",
+        )
+        if price < entry
+    ]
+
+    if not candidates:
+        return None
+
+    return candidates[-1]
+
+
+def _latest_pivot_above(
+    candles: list[Any],
+    entry: float,
+) -> float | None:
+
+    candidates = [
+        price
+        for _,
+        price
+        in _pivot_prices(
+            candles,
+            field="high",
+        )
+        if price > entry
+    ]
+
+    if not candidates:
+        return None
+
+    return candidates[-1]
+
+
+def _nearest_structure_above(
+    primary: list[Any],
+    context: list[Any],
+    entry: float,
+) -> float | None:
+
+    candidates: list[float] = []
+
+    for candles in (
+        primary,
+        context,
+    ):
+
+        candidates.extend(
+            price
+            for _,
+            price
+            in _pivot_prices(
+                candles,
+                field="high",
+            )
+            if price > entry
+        )
+
+    if not candidates:
+        return None
+
+    return min(
+        candidates
+    )
+
+
+def _nearest_structure_below(
+    primary: list[Any],
+    context: list[Any],
+    entry: float,
+) -> float | None:
+
+    candidates: list[float] = []
+
+    for candles in (
+        primary,
+        context,
+    ):
+
+        candidates.extend(
+            price
+            for _,
+            price
+            in _pivot_prices(
+                candles,
+                field="low",
+            )
+            if price < entry
+        )
+
+    if not candidates:
+        return None
+
+    return max(
+        candidates
+    )
+
+
+def detect_liquidity_sweep(
+    *,
+    candles: Iterable[Any],
+    direction: str,
+) -> bool:
+
+    candles = list(
+        candles
+    )
+
+    direction = (
+        _normalize_direction(
+            direction
+        )
+    )
+
+    if len(
+        candles
+    ) < 20:
+
+        return False
+
+
+    base = (
+        candles[
+            -20:-4
+        ]
+    )
+
+    recent = (
+        candles[
+            -4:
+        ]
+    )
+
+
+    if direction == "long":
+
+        support = min(
+            _value(
+                candle,
+                "low",
+            )
+            for candle
+            in base
+        )
+
+        return any(
+            (
+                _value(
+                    candle,
+                    "low",
+                )
+                < support
+            )
+            and
+            (
+                _value(
+                    candle,
+                    "close",
+                )
+                > support
+            )
+            for candle
+            in recent
+        )
+
+
+    resistance = max(
+        _value(
+            candle,
+            "high",
+        )
+        for candle
+        in base
+    )
+
+    return any(
+        (
+            _value(
+                candle,
+                "high",
+            )
+            > resistance
+        )
+        and
+        (
+            _value(
+                candle,
+                "close",
+            )
+            < resistance
+        )
+        for candle
+        in recent
+    )
+
+
+def _entry_quality(
+    stop_range_ratio: float,
+) -> str:
+
+    if stop_range_ratio <= 0.75:
+        return "A"
+
+    if stop_range_ratio <= 1.25:
+        return "B"
+
+    return "C"
+
+
+def _reject(
+    *,
+    reason: str,
+    strategy: str,
+    direction: str,
+    entry: float,
+    invalidation: float | None = None,
+    target_basis: str | None = None,
+    trap_state: str = "CLEAR",
+    stop_distance: float | None = None,
+    target_distance: float | None = None,
+    safety_buffer: float | None = None,
+    median_candle_range: float | None = None,
+) -> PrecisionSLTPPlan:
+
+    return PrecisionSLTPPlan(
+        accepted=False,
+        reason=reason,
+        strategy=strategy,
+        direction=direction,
+        entry=entry,
+        invalidation=invalidation,
+        target_basis=target_basis,
+        trap_state=trap_state,
+        stop_distance=stop_distance,
+        target_distance=target_distance,
+        safety_buffer=safety_buffer,
+        median_candle_range=(
+            median_candle_range
+        ),
+    )
+
+
+def build_precision_sl_tp_plan(
+    *,
+    strategy: str,
+    direction: str,
+    entry: float,
+    primary_candles: Iterable[Any],
+    context_candles: Iterable[Any] | None = None,
+    spread_price: float = 0.0,
+
+    # IMPORTANT:
+    # This is NOT an ATR stop.
+    #
+    # Market range is used only to REJECT a stop
+    # that is too far away.
+    #
+    # It NEVER widens the SL.
+    max_stop_median_range: float = 1.75,
+) -> PrecisionSLTPPlan:
+
+    strategy = (
+        str(
+            strategy
+        )
+        .strip()
+        .lower()
+    )
+
+    direction = (
+        _normalize_direction(
+            direction
+        )
+    )
+
+    entry = float(
+        entry
+    )
+
+    candles = list(
+        primary_candles
+    )
+
+    context = list(
+        context_candles
+        or []
+    )
+
+
+    if strategy not in SUPPORTED_STRATEGIES:
+
+        return _reject(
+            reason="UNSUPPORTED_STRATEGY",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+        )
+
+
+    if entry <= 0.0:
+
+        return _reject(
+            reason="INVALID_ENTRY",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+        )
+
+
+    if len(
+        candles
+    ) < 20:
+
+        return _reject(
+            reason="NOT_ENOUGH_CANDLES",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+        )
+
+
+    market_range = (
+        _median_range(
+            candles
+        )
+    )
+
+
+    if market_range <= 0.0:
+
+        return _reject(
+            reason="INVALID_MARKET_RANGE",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+        )
+
+
+    spread = max(
+        0.0,
+        float(
+            spread_price
+        ),
+    )
+
+
+    # If spread itself is already huge relative
+    # to normal candle movement, reject.
+    #
+    # We DO NOT widen the stop to compensate.
+
+    if (
+        spread
+        / market_range
+        > 0.20
+    ):
+
+        return _reject(
+            reason="SPREAD_TOO_LARGE",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+            median_candle_range=(
+                market_range
+            ),
+        )
+
+
+    # Very small structural safety buffer.
+    #
+    # Never greater than 15% of the recent
+    # median candle range.
+
+    safety_buffer = min(
+        max(
+            (
+                spread
+                * 1.5
+            ),
+            (
+                market_range
+                * 0.05
+            ),
+        ),
+        (
+            market_range
+            * 0.15
+        ),
+    )
+
+
+    recent = (
+        candles[
+            -5:
+        ]
+    )
+
+
+    trap_state = "CLEAR"
+
+    invalidation: float | None = None
+
+    target: float | None = None
+
+    target_basis: str | None = None
+
+
+    # ==================================================
+    # BREAKOUT STRATEGIES
+    #
+    # Breakout is NOT immediate entry.
+    #
+    # Need:
+    # - confirmed close outside
+    # - retest
+    # - no fake-breakout return
+    # ==================================================
+
+    if strategy in BREAKOUT_STRATEGIES:
+
+        if len(
+            candles
+        ) < 30:
+
+            return _reject(
+                reason=(
+                    "NOT_ENOUGH_BREAKOUT_HISTORY"
+                ),
+                strategy=strategy,
+                direction=direction,
+                entry=entry,
+                median_candle_range=(
+                    market_range
+                ),
+            )
+
+
+        base = (
+            candles[
+                -30:-4
+            ]
+        )
+
+        recent_breakout = (
+            candles[
+                -4:
+            ]
+        )
+
+        tolerance = (
+            market_range
+            * 0.15
+        )
+
+
+        if direction == "long":
+
+            breakout_level = max(
+                _value(
+                    candle,
+                    "high",
+                )
+                for candle
+                in base
+            )
+
+
+            fake_breakout = any(
+                (
+                    _value(
+                        candle,
+                        "high",
+                    )
+                    >
+                    (
+                        breakout_level
+                        + tolerance
+                    )
+                )
+                and
+                (
+                    _value(
+                        candle,
+                        "close",
+                    )
+                    <= breakout_level
+                )
+                for candle
+                in recent_breakout
+            )
+
+
+            if fake_breakout:
+
+                return _reject(
+                    reason="FAKE_BREAKOUT",
+                    strategy=strategy,
+                    direction=direction,
+                    entry=entry,
+                    trap_state=(
+                        "FAKE_BREAKOUT"
+                    ),
+                    median_candle_range=(
+                        market_range
+                    ),
+                )
+
+
+            confirmed_breakout = any(
+                _value(
+                    candle,
+                    "close",
+                )
+                > breakout_level
+
+                for candle
+                in recent_breakout
+            )
+
+
+            if not confirmed_breakout:
+
+                return _reject(
+                    reason=(
+                        "NO_CONFIRMED_BREAKOUT"
+                    ),
+                    strategy=strategy,
+                    direction=direction,
+                    entry=entry,
+                    median_candle_range=(
+                        market_range
+                    ),
+                )
+
+
+            retest = any(
+                (
+                    _value(
+                        candle,
+                        "low",
+                    )
+                    <=
+                    (
+                        breakout_level
+                        + tolerance
+                    )
+                )
+                and
+                (
+                    _value(
+                        candle,
+                        "close",
+                    )
+                    > breakout_level
+                )
+
+                for candle
+                in recent_breakout
+            )
+
+
+            if not retest:
+
+                return _reject(
+                    reason="WAIT_FOR_RETEST",
+                    strategy=strategy,
+                    direction=direction,
+                    entry=entry,
+                    median_candle_range=(
+                        market_range
+                    ),
+                )
+
+
+            invalidation = min(
+                _value(
+                    candle,
+                    "low",
+                )
+                for candle
+                in recent_breakout
+            )
+
+
+            next_structure = (
+                _nearest_structure_above(
+                    candles,
+                    context,
+                    entry,
+                )
+            )
+
+
+            base_low = min(
+                _value(
+                    candle,
+                    "low",
+                )
+                for candle
+                in base
+            )
+
+
+            measured_target = (
+                breakout_level
+                +
+                (
+                    breakout_level
+                    - base_low
+                )
+            )
+
+
+            target_candidates = [
+                value
+                for value
+                in (
+                    next_structure,
+                    measured_target,
+                )
+                if (
+                    value is not None
+                    and value > entry
+                )
+            ]
+
+
+            if target_candidates:
+
+                target = min(
+                    target_candidates
+                )
+
+
+            target_basis = (
+                "NEXT_STRUCTURE_OR_"
+                "MEASURED_BREAKOUT"
+            )
+
+
+        else:
+
+            breakout_level = min(
+                _value(
+                    candle,
+                    "low",
+                )
+                for candle
+                in base
+            )
+
+
+            fake_breakout = any(
+                (
+                    _value(
+                        candle,
+                        "low",
+                    )
+                    <
+                    (
+                        breakout_level
+                        - tolerance
+                    )
+                )
+                and
+                (
+                    _value(
+                        candle,
+                        "close",
+                    )
+                    >= breakout_level
+                )
+                for candle
+                in recent_breakout
+            )
+
+
+            if fake_breakout:
+
+                return _reject(
+                    reason="FAKE_BREAKOUT",
+                    strategy=strategy,
+                    direction=direction,
+                    entry=entry,
+                    trap_state=(
+                        "FAKE_BREAKOUT"
+                    ),
+                    median_candle_range=(
+                        market_range
+                    ),
+                )
+
+
+            confirmed_breakout = any(
+                _value(
+                    candle,
+                    "close",
+                )
+                < breakout_level
+
+                for candle
+                in recent_breakout
+            )
+
+
+            if not confirmed_breakout:
+
+                return _reject(
+                    reason=(
+                        "NO_CONFIRMED_BREAKOUT"
+                    ),
+                    strategy=strategy,
+                    direction=direction,
+                    entry=entry,
+                    median_candle_range=(
+                        market_range
+                    ),
+                )
+
+
+            retest = any(
+                (
+                    _value(
+                        candle,
+                        "high",
+                    )
+                    >=
+                    (
+                        breakout_level
+                        - tolerance
+                    )
+                )
+                and
+                (
+                    _value(
+                        candle,
+                        "close",
+                    )
+                    < breakout_level
+                )
+
+                for candle
+                in recent_breakout
+            )
+
+
+            if not retest:
+
+                return _reject(
+                    reason="WAIT_FOR_RETEST",
+                    strategy=strategy,
+                    direction=direction,
+                    entry=entry,
+                    median_candle_range=(
+                        market_range
+                    ),
+                )
+
+
+            invalidation = max(
+                _value(
+                    candle,
+                    "high",
+                )
+                for candle
+                in recent_breakout
+            )
+
+
+            next_structure = (
+                _nearest_structure_below(
+                    candles,
+                    context,
+                    entry,
+                )
+            )
+
+
+            base_high = max(
+                _value(
+                    candle,
+                    "high",
+                )
+                for candle
+                in base
+            )
+
+
+            measured_target = (
+                breakout_level
+                -
+                (
+                    base_high
+                    - breakout_level
+                )
+            )
+
+
+            target_candidates = [
+                value
+                for value
+                in (
+                    next_structure,
+                    measured_target,
+                )
+                if (
+                    value is not None
+                    and value < entry
+                )
+            ]
+
+
+            if target_candidates:
+
+                target = max(
+                    target_candidates
+                )
+
+
+            target_basis = (
+                "NEXT_STRUCTURE_OR_"
+                "MEASURED_BREAKOUT"
+            )
+
+
+    # ==================================================
+    # MEAN REVERSION
+    #
+    # SL:
+    # recent structural extreme
+    #
+    # TP:
+    # recent price mean first
+    # opposing structure fallback
+    # ==================================================
+
+    elif (
+        strategy
+        in MEAN_REVERSION_STRATEGIES
+    ):
+
+        if direction == "long":
+
+            invalidation = min(
+                _value(
+                    candle,
+                    "low",
+                )
+                for candle
+                in recent
+            )
+
+        else:
+
+            invalidation = max(
+                _value(
+                    candle,
+                    "high",
+                )
+                for candle
+                in recent
+            )
+
+
+        recent_mean = float(
+            median(
+                [
+                    _value(
+                        candle,
+                        "close",
+                    )
+                    for candle
+                    in candles[-20:]
+                ]
+            )
+        )
+
+
+        if (
+            direction == "long"
+            and recent_mean > entry
+        ):
+
+            target = (
+                recent_mean
+            )
+
+            target_basis = (
+                "RECENT_PRICE_MEAN"
+            )
+
+
+        elif (
+            direction == "short"
+            and recent_mean < entry
+        ):
+
+            target = (
+                recent_mean
+            )
+
+            target_basis = (
+                "RECENT_PRICE_MEAN"
+            )
+
+
+        else:
+
+            if direction == "long":
+
+                target = (
+                    _nearest_structure_above(
+                        candles,
+                        context,
+                        entry,
+                    )
+                )
+
+            else:
+
+                target = (
+                    _nearest_structure_below(
+                        candles,
+                        context,
+                        entry,
+                    )
+                )
+
+
+            target_basis = (
+                "OPPOSING_STRUCTURE"
+            )
+
+
+    # ==================================================
+    # SUPPORT / RESISTANCE REJECTION
+    # ==================================================
+
+    elif (
+        strategy
+        in SUPPORT_RESISTANCE_STRATEGIES
+    ):
+
+        sweep = (
+            detect_liquidity_sweep(
+                candles=candles,
+                direction=direction,
+            )
+        )
+
+
+        if sweep:
+
+            trap_state = (
+                "LIQUIDITY_SWEEP_CONFIRMED"
+            )
+
+
+        if direction == "long":
+
+            invalidation = min(
+                _value(
+                    candle,
+                    "low",
+                )
+                for candle
+                in recent
+            )
+
+            target = (
+                _nearest_structure_above(
+                    candles,
+                    context,
+                    entry,
+                )
+            )
+
+        else:
+
+            invalidation = max(
+                _value(
+                    candle,
+                    "high",
+                )
+                for candle
+                in recent
+            )
+
+            target = (
+                _nearest_structure_below(
+                    candles,
+                    context,
+                    entry,
+                )
+            )
+
+
+        target_basis = (
+            "OPPOSING_STRUCTURE"
+        )
+
+
+    # ==================================================
+    # EMA TREND / MACD MOMENTUM
+    #
+    # SL:
+    # latest confirmed pullback swing
+    #
+    # TP:
+    # next confirmed market structure
+    # ==================================================
+
+    elif (
+        strategy
+        in TREND_MOMENTUM_STRATEGIES
+    ):
+
+        if direction == "long":
+
+            invalidation = (
+                _latest_pivot_below(
+                    candles,
+                    entry,
+                )
+            )
+
+            target = (
+                _nearest_structure_above(
+                    candles,
+                    context,
+                    entry,
+                )
+            )
+
+        else:
+
+            invalidation = (
+                _latest_pivot_above(
+                    candles,
+                    entry,
+                )
+            )
+
+            target = (
+                _nearest_structure_below(
+                    candles,
+                    context,
+                    entry,
+                )
+            )
+
+
+        target_basis = (
+            "NEXT_MARKET_STRUCTURE"
+        )
+
+
+    # ==================================================
+    # FINAL STRUCTURAL VALIDATION
+    # ==================================================
+
+    if invalidation is None:
+
+        return _reject(
+            reason=(
+                "NO_STRUCTURAL_INVALIDATION"
+            ),
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+            target_basis=(
+                target_basis
+            ),
+            trap_state=(
+                trap_state
+            ),
+            safety_buffer=(
+                safety_buffer
+            ),
+            median_candle_range=(
+                market_range
+            ),
+        )
+
+
+    if target is None:
+
+        return _reject(
+            reason=(
+                "NO_REAL_MARKET_TARGET"
+            ),
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+            invalidation=(
+                invalidation
+            ),
+            target_basis=(
+                target_basis
+            ),
+            trap_state=(
+                trap_state
+            ),
+            safety_buffer=(
+                safety_buffer
+            ),
+            median_candle_range=(
+                market_range
+            ),
+        )
+
+
+    if direction == "long":
+
+        stop_loss = (
+            invalidation
+            - safety_buffer
+        )
+
+        take_profit = (
+            target
+        )
+
+        valid_geometry = (
+            stop_loss
+            < entry
+            < take_profit
+        )
+
+    else:
+
+        stop_loss = (
+            invalidation
+            + safety_buffer
+        )
+
+        take_profit = (
+            target
+        )
+
+        valid_geometry = (
+            take_profit
+            < entry
+            < stop_loss
+        )
+
+
+    if not valid_geometry:
+
+        return _reject(
+            reason="INVALID_GEOMETRY",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+            invalidation=(
+                invalidation
+            ),
+            target_basis=(
+                target_basis
+            ),
+            trap_state=(
+                trap_state
+            ),
+            safety_buffer=(
+                safety_buffer
+            ),
+            median_candle_range=(
+                market_range
+            ),
+        )
+
+
+    stop_distance = abs(
+        entry
+        - stop_loss
+    )
+
+    target_distance = abs(
+        take_profit
+        - entry
+    )
+
+
+    if (
+        stop_distance <= 0.0
+        or target_distance <= 0.0
+    ):
+
+        return _reject(
+            reason="INVALID_DISTANCE",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+        )
+
+
+    # ==================================================
+    # ZERO-REFLECTION / LOW-MAE GOAL
+    #
+    # IMPORTANT:
+    #
+    # If structural stop is far:
+    # REJECT / WAIT.
+    #
+    # NEVER widen SL.
+    # ==================================================
+
+    stop_range_ratio = (
+        stop_distance
+        / market_range
+    )
+
+
+    if (
+        stop_range_ratio
+        > max_stop_median_range
+    ):
+
+        return _reject(
+            reason=(
+                "STOP_TOO_FAR_WAIT_OR_REJECT"
+            ),
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+            invalidation=(
+                invalidation
+            ),
+            target_basis=(
+                target_basis
+            ),
+            trap_state=(
+                trap_state
+            ),
+            stop_distance=(
+                stop_distance
+            ),
+            target_distance=(
+                target_distance
+            ),
+            safety_buffer=(
+                safety_buffer
+            ),
+            median_candle_range=(
+                market_range
+            ),
+        )
+
+
+    # Existing execution uses a 15% maximum
+    # spread-vs-stop fraction.
+    #
+    # Keep the same safety idea here.
+
+    if (
+        spread > 0.0
+        and
+        (
+            spread
+            / stop_distance
+        )
+        > 0.15
+    ):
+
+        return _reject(
+            reason=(
+                "SPREAD_TOO_LARGE_VS_STOP"
+            ),
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+            invalidation=(
+                invalidation
+            ),
+            target_basis=(
+                target_basis
+            ),
+            trap_state=(
+                trap_state
+            ),
+            stop_distance=(
+                stop_distance
+            ),
+            target_distance=(
+                target_distance
+            ),
+            safety_buffer=(
+                safety_buffer
+            ),
+            median_candle_range=(
+                market_range
+            ),
+        )
+
+
+    actual_rr = (
+        target_distance
+        / stop_distance
+    )
+
+
+    return PrecisionSLTPPlan(
+        accepted=True,
+        reason="PRECISION_PLAN_OK",
+        strategy=strategy,
+        direction=direction,
+        entry=entry,
+        stop_loss=(
+            stop_loss
+        ),
+        take_profit=(
+            take_profit
+        ),
+        risk_reward=(
+            actual_rr
+        ),
+        invalidation=(
+            invalidation
+        ),
+        target_basis=(
+            target_basis
+        ),
+        trap_state=(
+            trap_state
+        ),
+        entry_quality=(
+            _entry_quality(
+                stop_range_ratio
+            )
+        ),
+        stop_distance=(
+            stop_distance
+        ),
+        target_distance=(
+            target_distance
+        ),
+        safety_buffer=(
+            safety_buffer
+        ),
+        median_candle_range=(
+            market_range
+        ),
+    )

@@ -1,0 +1,1 @@
+"""ForexAI analysis engine package."""

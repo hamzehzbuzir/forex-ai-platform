@@ -1,0 +1,1444 @@
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import MetaTrader5 as mt5
+
+
+MAGIC = 560011
+MAX_MANAGED_VOLUME = 0.01
+
+BREAK_EVEN_TRIGGER = 50.0
+
+LEVEL_70_PEAK = 70.0
+LEVEL_70_EXIT = 60.0
+
+LEVEL_80_PEAK = 80.0
+LEVEL_80_EXIT = 60.0
+
+LEVEL_90_PEAK = 90.0
+LEVEL_90_EXIT = 70.0
+
+
+STATE_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "data"
+    / "learning"
+    / "trade_management_state.json"
+)
+
+
+class MT5DemoTradeManagementError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class TradeManagementResult:
+    position_open: bool
+    ticket: int
+    symbol: str | None
+
+    progress_percent: float | None
+    peak_progress_percent: float | None
+
+    break_even_active: bool
+
+    event: str | None = None
+    close_reason: str | None = None
+
+    # Executable market observation used by the
+    # post-trade MAE/MFE tracker.
+    #
+    # BUY  -> BID
+    # SELL -> ASK
+    current_price: float | None = None
+
+    # Actual MT5 position geometry.
+    entry_price: float | None = None
+    take_profit: float | None = None
+
+
+# ==========================================================
+# PURE CALCULATION
+# ==========================================================
+
+def calculate_progress_percent(
+    *,
+    side: str,
+    entry_price: float,
+    current_price: float,
+    take_profit: float,
+) -> float:
+
+    side = side.strip().upper()
+
+    if side == "BUY":
+
+        distance = (
+            take_profit
+            - entry_price
+        )
+
+        if distance <= 0.0:
+            raise MT5DemoTradeManagementError(
+                "Invalid BUY TP geometry."
+            )
+
+        return (
+            (
+                current_price
+                - entry_price
+            )
+            / distance
+            * 100.0
+        )
+
+
+    if side == "SELL":
+
+        distance = (
+            entry_price
+            - take_profit
+        )
+
+        if distance <= 0.0:
+            raise MT5DemoTradeManagementError(
+                "Invalid SELL TP geometry."
+            )
+
+        return (
+            (
+                entry_price
+                - current_price
+            )
+            / distance
+            * 100.0
+        )
+
+
+    raise MT5DemoTradeManagementError(
+        f"Unsupported side: {side}"
+    )
+
+
+def profit_protection_reason(
+    *,
+    peak_progress_percent: float,
+    current_progress_percent: float,
+    floating_profit: float,
+) -> str | None:
+
+    # User rule:
+    # close only while trade is still profitable.
+
+    if floating_profit <= 0.0:
+        return None
+
+
+    # Highest protection level first.
+
+    if (
+        peak_progress_percent >= 90.0
+        and current_progress_percent <= 70.0
+        and current_progress_percent > 0.0
+    ):
+        return (
+            "PROFIT_PROTECTION_90_TO_70"
+        )
+
+
+    if (
+        peak_progress_percent >= 80.0
+        and current_progress_percent <= 60.0
+        and current_progress_percent > 0.0
+    ):
+        return (
+            "PROFIT_PROTECTION_80_TO_60"
+        )
+
+
+    if (
+        peak_progress_percent >= 70.0
+        and current_progress_percent <= 60.0
+        and current_progress_percent > 0.0
+    ):
+        return (
+            "PROFIT_PROTECTION_70_TO_60"
+        )
+
+
+    return None
+
+
+# ==========================================================
+# STATE
+#
+# Peak progress is persisted so runner restart does not
+# immediately forget the highest profit level seen.
+# ==========================================================
+
+def _utc_iso() -> str:
+
+    return datetime.now(
+        timezone.utc
+    ).isoformat()
+
+
+def _load_state() -> dict[str, dict[str, Any]]:
+
+    try:
+
+        raw = STATE_PATH.read_text(
+            encoding="utf-8"
+        )
+
+    except FileNotFoundError:
+
+        return {}
+
+
+    if not raw.strip():
+
+        return {}
+
+
+    data = json.loads(
+        raw
+    )
+
+
+    if not isinstance(
+        data,
+        dict,
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "Invalid trade-management state."
+        )
+
+
+    return data
+
+
+def _save_state(
+    state: dict[str, dict[str, Any]],
+) -> None:
+
+    STATE_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+
+    temp = STATE_PATH.with_suffix(
+        ".tmp"
+    )
+
+
+    temp.write_text(
+        json.dumps(
+            state,
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+
+
+    temp.replace(
+        STATE_PATH
+    )
+
+
+# ==========================================================
+# SAFETY
+# ==========================================================
+
+def _require_demo_switch() -> None:
+
+    enabled = (
+        os.getenv(
+            "ALLOW_DEMO_ORDERS",
+            "",
+        )
+        .strip()
+        .lower()
+        in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+    )
+
+
+    if not enabled:
+
+        raise MT5DemoTradeManagementError(
+            "Trade management blocked: "
+            "ALLOW_DEMO_ORDERS is OFF."
+        )
+
+
+def _accepted_retcode(
+    retcode: int,
+) -> bool:
+
+    accepted = {
+        int(
+            mt5.TRADE_RETCODE_DONE
+        ),
+        int(
+            mt5.TRADE_RETCODE_DONE_PARTIAL
+        ),
+        int(
+            mt5.TRADE_RETCODE_PLACED
+        ),
+    }
+
+
+    no_changes = getattr(
+        mt5,
+        "TRADE_RETCODE_NO_CHANGES",
+        None,
+    )
+
+
+    if no_changes is not None:
+
+        accepted.add(
+            int(
+                no_changes
+            )
+        )
+
+
+    return (
+        int(
+            retcode
+        )
+        in accepted
+    )
+
+
+def _validate_identity(
+    *,
+    expected_login: int,
+    expected_server: str,
+):
+
+    terminal = (
+        mt5.terminal_info()
+    )
+
+
+    if terminal is None:
+
+        raise MT5DemoTradeManagementError(
+            "terminal_info unavailable."
+        )
+
+
+    if not bool(
+        getattr(
+            terminal,
+            "connected",
+            False,
+        )
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "MT5 terminal not connected."
+        )
+
+
+    if not bool(
+        getattr(
+            terminal,
+            "trade_allowed",
+            False,
+        )
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "MT5 Algo Trading is OFF."
+        )
+
+
+    if bool(
+        getattr(
+            terminal,
+            "tradeapi_disabled",
+            False,
+        )
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "Python trading API disabled."
+        )
+
+
+    account = (
+        mt5.account_info()
+    )
+
+
+    if account is None:
+
+        raise MT5DemoTradeManagementError(
+            "account_info unavailable."
+        )
+
+
+    if (
+        int(
+            account.login
+        )
+        != int(
+            expected_login
+        )
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "HARD BLOCK: MT5 login mismatch."
+        )
+
+
+    if (
+        str(
+            account.server
+        )
+        != str(
+            expected_server
+        )
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "HARD BLOCK: MT5 server mismatch."
+        )
+
+
+    if (
+        int(
+            account.trade_mode
+        )
+        != int(
+            mt5.ACCOUNT_TRADE_MODE_DEMO
+        )
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "HARD BLOCK: account is not DEMO."
+        )
+
+
+    if not bool(
+        account.trade_allowed
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "Account trading not allowed."
+        )
+
+
+    if not bool(
+        account.trade_expert
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "Expert trading not allowed."
+        )
+
+
+    return account
+
+
+def _position_side(
+    position,
+) -> str:
+
+    value = int(
+        position.type
+    )
+
+
+    if value == int(
+        mt5.POSITION_TYPE_BUY
+    ):
+
+        return "BUY"
+
+
+    if value == int(
+        mt5.POSITION_TYPE_SELL
+    ):
+
+        return "SELL"
+
+
+    raise MT5DemoTradeManagementError(
+        "Unsupported MT5 position type."
+    )
+
+
+# ==========================================================
+# BREAK EVEN
+# ==========================================================
+
+def _break_even_or_better(
+    *,
+    side: str,
+    stop_loss: float,
+    entry_price: float,
+    point: float,
+) -> bool:
+
+    if stop_loss <= 0.0:
+
+        return False
+
+
+    tolerance = max(
+        point * 0.5,
+        1e-12,
+    )
+
+
+    if side == "BUY":
+
+        return (
+            stop_loss
+            >= entry_price
+            - tolerance
+        )
+
+
+    return (
+        stop_loss
+        <= entry_price
+        + tolerance
+    )
+
+
+def _can_move_to_entry(
+    *,
+    current_price: float,
+    entry_price: float,
+    point: float,
+    info,
+) -> bool:
+
+    distance_points = (
+        abs(
+            current_price
+            - entry_price
+        )
+        / point
+    )
+
+
+    minimum_stop = float(
+        getattr(
+            info,
+            "trade_stops_level",
+            0,
+        )
+        or 0
+    )
+
+
+    freeze_level = float(
+        getattr(
+            info,
+            "trade_freeze_level",
+            0,
+        )
+        or 0
+    )
+
+
+    required = max(
+        minimum_stop,
+        freeze_level,
+    )
+
+
+    if required <= 0.0:
+
+        return True
+
+
+    return (
+        distance_points
+        >= required
+        + 1.0
+    )
+
+
+def _move_sl_to_entry(
+    *,
+    position,
+    side: str,
+    current_price: float,
+    info,
+) -> bool:
+
+    entry = round(
+        float(
+            position.price_open
+        ),
+        int(
+            info.digits
+        ),
+    )
+
+
+    tp = round(
+        float(
+            position.tp
+        ),
+        int(
+            info.digits
+        ),
+    )
+
+
+    point = float(
+        info.point
+    )
+
+
+    if not _can_move_to_entry(
+        current_price=(
+            current_price
+        ),
+        entry_price=(
+            entry
+        ),
+        point=point,
+        info=info,
+    ):
+
+        # Broker stop/freeze distance.
+        # Try again on the next management cycle.
+
+        return False
+
+
+    request = {
+        "action": (
+            mt5.TRADE_ACTION_SLTP
+        ),
+
+        "position": int(
+            position.ticket
+        ),
+
+        "symbol": str(
+            position.symbol
+        ),
+
+        "sl": entry,
+
+        "tp": tp,
+    }
+
+
+    result = (
+        mt5.order_send(
+            request
+        )
+    )
+
+
+    if result is None:
+
+        raise MT5DemoTradeManagementError(
+            "Break-even SL update failed: "
+            f"{mt5.last_error()}"
+        )
+
+
+    if not _accepted_retcode(
+        int(
+            result.retcode
+        )
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "Break-even rejected: "
+            f"retcode={int(result.retcode)}, "
+            f"comment={str(result.comment or '')}"
+        )
+
+
+    return True
+
+
+# ==========================================================
+# PROFIT PROTECTION CLOSE
+# ==========================================================
+
+def _filling_modes() -> list[int]:
+
+    result: list[int] = []
+
+
+    for name in (
+        "ORDER_FILLING_FOK",
+        "ORDER_FILLING_IOC",
+        "ORDER_FILLING_RETURN",
+    ):
+
+        value = getattr(
+            mt5,
+            name,
+            None,
+        )
+
+
+        if value is None:
+
+            continue
+
+
+        value = int(
+            value
+        )
+
+
+        if value not in result:
+
+            result.append(
+                value
+            )
+
+
+    return result
+
+
+def _close_request(
+    *,
+    position,
+    side: str,
+    current_price: float,
+    info,
+    filling_mode: int,
+    reason: str,
+) -> dict[str, Any]:
+
+    order_type = (
+        mt5.ORDER_TYPE_SELL
+        if side == "BUY"
+        else mt5.ORDER_TYPE_BUY
+    )
+
+
+    request: dict[str, Any] = {
+
+        "action": (
+            mt5.TRADE_ACTION_DEAL
+        ),
+
+        "position": int(
+            position.ticket
+        ),
+
+        "symbol": str(
+            position.symbol
+        ),
+
+        "volume": float(
+            position.volume
+        ),
+
+        "type": int(
+            order_type
+        ),
+
+        "deviation": 20,
+
+        "magic": MAGIC,
+
+        "comment": (
+            reason[:31]
+        ),
+
+        "type_time": (
+            mt5.ORDER_TIME_GTC
+        ),
+
+        "type_filling": int(
+            filling_mode
+        ),
+    }
+
+
+    market_execution = int(
+        getattr(
+            mt5,
+            "SYMBOL_TRADE_EXECUTION_MARKET",
+            2,
+        )
+    )
+
+
+    if (
+        int(
+            info.trade_exemode
+        )
+        != market_execution
+    ):
+
+        request[
+            "price"
+        ] = float(
+            current_price
+        )
+
+
+    return request
+
+
+def _close_in_profit(
+    *,
+    position,
+    side: str,
+    current_price: float,
+    info,
+    reason: str,
+):
+
+    selected = None
+    errors: list[str] = []
+
+
+    for filling_mode in (
+        _filling_modes()
+    ):
+
+        request = (
+            _close_request(
+                position=position,
+                side=side,
+                current_price=(
+                    current_price
+                ),
+                info=info,
+                filling_mode=(
+                    filling_mode
+                ),
+                reason=reason,
+            )
+        )
+
+
+        check = (
+            mt5.order_check(
+                request
+            )
+        )
+
+
+        if check is None:
+
+            errors.append(
+                f"fill={filling_mode}: "
+                f"check=None"
+            )
+
+            continue
+
+
+        if int(
+            check.retcode
+        ) == 0:
+
+            selected = request
+
+            break
+
+
+        errors.append(
+            f"fill={filling_mode}: "
+            f"retcode={int(check.retcode)} "
+            f"{str(check.comment or '')}"
+        )
+
+
+    if selected is None:
+
+        raise MT5DemoTradeManagementError(
+            "Profit close order_check failed: "
+            + " | ".join(
+                errors
+            )
+        )
+
+
+    result = (
+        mt5.order_send(
+            selected
+        )
+    )
+
+
+    if result is None:
+
+        raise MT5DemoTradeManagementError(
+            "Profit close order_send failed: "
+            f"{mt5.last_error()}"
+        )
+
+
+    if not _accepted_retcode(
+        int(
+            result.retcode
+        )
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "Profit close rejected: "
+            f"retcode={int(result.retcode)}, "
+            f"comment={str(result.comment or '')}"
+        )
+
+
+    return result
+
+
+# ==========================================================
+# MAIN POSITION MANAGER
+# ==========================================================
+
+def manage_demo_position(
+    *,
+    terminal_path: str,
+    position_ticket: int,
+    expected_login: int,
+    expected_server: str,
+) -> TradeManagementResult:
+
+    if not mt5.initialize(
+        path=str(
+            terminal_path
+        )
+    ):
+
+        raise MT5DemoTradeManagementError(
+            "MT5 initialize failed: "
+            f"{mt5.last_error()}"
+        )
+
+
+    try:
+
+        _validate_identity(
+            expected_login=(
+                expected_login
+            ),
+            expected_server=(
+                expected_server
+            ),
+        )
+
+
+        positions = (
+            mt5.positions_get(
+                ticket=int(
+                    position_ticket
+                )
+            )
+        )
+
+
+        if positions is None:
+
+            raise MT5DemoTradeManagementError(
+                "positions_get failed: "
+                f"{mt5.last_error()}"
+            )
+
+
+        if not positions:
+
+            return TradeManagementResult(
+                position_open=False,
+                ticket=int(
+                    position_ticket
+                ),
+                symbol=None,
+                progress_percent=None,
+                peak_progress_percent=None,
+                break_even_active=False,
+            )
+
+
+        if len(
+            positions
+        ) != 1:
+
+            raise MT5DemoTradeManagementError(
+                "Expected one MT5 position."
+            )
+
+
+        position = (
+            positions[0]
+        )
+
+
+        # --------------------------------------------------
+        # HARD AI OWNERSHIP
+        # --------------------------------------------------
+
+        if (
+            int(
+                getattr(
+                    position,
+                    "magic",
+                    0,
+                )
+            )
+            != MAGIC
+        ):
+
+            raise MT5DemoTradeManagementError(
+                "HARD BLOCK: position magic "
+                "is not AI owned."
+            )
+
+
+        comment = str(
+            getattr(
+                position,
+                "comment",
+                "",
+            )
+            or ""
+        )
+
+
+        if not comment.startswith(
+            "AI_DEMO_"
+        ):
+
+            raise MT5DemoTradeManagementError(
+                "HARD BLOCK: not an "
+                "AI_DEMO position."
+            )
+
+
+        volume = float(
+            position.volume
+        )
+
+
+        if (
+            volume <= 0.0
+            or volume
+            > MAX_MANAGED_VOLUME
+            + 1e-9
+        ):
+
+            raise MT5DemoTradeManagementError(
+                "HARD BLOCK: position volume "
+                "exceeds 0.01 lot safety cap."
+            )
+
+
+        symbol = str(
+            position.symbol
+        ).upper()
+
+
+        info = (
+            mt5.symbol_info(
+                symbol
+            )
+        )
+
+
+        if info is None:
+
+            raise MT5DemoTradeManagementError(
+                f"No symbol_info for {symbol}."
+            )
+
+
+        point = float(
+            info.point
+        )
+
+
+        if point <= 0.0:
+
+            raise MT5DemoTradeManagementError(
+                "Invalid symbol point size."
+            )
+
+
+        tick = (
+            mt5.symbol_info_tick(
+                symbol
+            )
+        )
+
+
+        if tick is None:
+
+            raise MT5DemoTradeManagementError(
+                f"No live tick for {symbol}."
+            )
+
+
+        bid = float(
+            tick.bid
+        )
+
+
+        ask = float(
+            tick.ask
+        )
+
+
+        if (
+            bid <= 0.0
+            or ask <= 0.0
+            or bid > ask
+        ):
+
+            raise MT5DemoTradeManagementError(
+                "Invalid live bid/ask."
+            )
+
+
+        side = (
+            _position_side(
+                position
+            )
+        )
+
+
+        # IMPORTANT:
+        # BUY closes on BID.
+        # SELL closes on ASK.
+
+        current_price = (
+            bid
+            if side == "BUY"
+            else ask
+        )
+
+
+        entry = float(
+            position.price_open
+        )
+
+
+        tp = float(
+            position.tp
+        )
+
+
+        sl = float(
+            position.sl
+        )
+
+
+        if (
+            entry <= 0.0
+            or tp <= 0.0
+        ):
+
+            raise MT5DemoTradeManagementError(
+                "Entry and TP are required."
+            )
+
+
+        progress = (
+            calculate_progress_percent(
+                side=side,
+                entry_price=entry,
+                current_price=(
+                    current_price
+                ),
+                take_profit=tp,
+            )
+        )
+
+
+        existing_be = (
+            _break_even_or_better(
+                side=side,
+                stop_loss=sl,
+                entry_price=entry,
+                point=point,
+            )
+        )
+
+
+        all_state = (
+            _load_state()
+        )
+
+
+        key = str(
+            int(
+                position_ticket
+            )
+        )
+
+
+        state = dict(
+            all_state.get(
+                key,
+                {},
+            )
+        )
+
+
+        old_peak = float(
+            state.get(
+                "peak_progress_percent",
+                progress,
+            )
+        )
+
+
+        peak = max(
+            old_peak,
+            progress,
+        )
+
+
+        state[
+            "peak_progress_percent"
+        ] = peak
+
+
+        state[
+            "break_even_active"
+        ] = bool(
+            state.get(
+                "break_even_active",
+                False,
+            )
+            or existing_be
+        )
+
+
+        state[
+            "symbol"
+        ] = symbol
+
+
+        state[
+            "updated_at"
+        ] = _utc_iso()
+
+
+        event = None
+
+
+        # --------------------------------------------------
+        # RULE 1:
+        # 50% → SL TO ENTRY
+        # --------------------------------------------------
+
+        if (
+            progress
+            >= BREAK_EVEN_TRIGGER
+            and not bool(
+                state[
+                    "break_even_active"
+                ]
+            )
+        ):
+
+            _require_demo_switch()
+
+
+            moved = (
+                _move_sl_to_entry(
+                    position=position,
+                    side=side,
+                    current_price=(
+                        current_price
+                    ),
+                    info=info,
+                )
+            )
+
+
+            if moved:
+
+                state[
+                    "break_even_active"
+                ] = True
+
+                state[
+                    "last_action"
+                ] = "BREAK_EVEN_50"
+
+                state[
+                    "updated_at"
+                ] = _utc_iso()
+
+                event = (
+                    "BREAK_EVEN_50"
+                )
+
+
+        # --------------------------------------------------
+        # RULE 2/3/4:
+        # Peak retracement profit protection
+        # --------------------------------------------------
+
+        close_reason = (
+            profit_protection_reason(
+                peak_progress_percent=(
+                    peak
+                ),
+                current_progress_percent=(
+                    progress
+                ),
+                floating_profit=float(
+                    position.profit
+                ),
+            )
+        )
+
+
+        if close_reason is not None:
+
+            _require_demo_switch()
+
+
+            _close_in_profit(
+                position=position,
+                side=side,
+                current_price=(
+                    current_price
+                ),
+                info=info,
+                reason=(
+                    close_reason
+                ),
+            )
+
+
+            state[
+                "last_action"
+            ] = close_reason
+
+
+            state[
+                "closed_by_manager"
+            ] = True
+
+
+            state[
+                "updated_at"
+            ] = _utc_iso()
+
+
+            all_state[
+                key
+            ] = state
+
+
+            _save_state(
+                all_state
+            )
+
+
+            return TradeManagementResult(
+                position_open=False,
+                ticket=int(
+                    position_ticket
+                ),
+                symbol=symbol,
+                progress_percent=(
+                    progress
+                ),
+                peak_progress_percent=(
+                    peak
+                ),
+                break_even_active=bool(
+                    state[
+                        "break_even_active"
+                    ]
+                ),
+                event=(
+                    close_reason
+                ),
+                close_reason=(
+                    close_reason
+                ),
+
+                current_price=float(
+                    current_price
+                ),
+
+                entry_price=float(
+                    entry
+                ),
+
+                take_profit=float(
+                    tp
+                ),
+            )
+
+
+        all_state[
+            key
+        ] = state
+
+
+        _save_state(
+            all_state
+        )
+
+
+        return TradeManagementResult(
+            position_open=True,
+            ticket=int(
+                position_ticket
+            ),
+            symbol=symbol,
+            progress_percent=(
+                progress
+            ),
+            peak_progress_percent=(
+                peak
+            ),
+            break_even_active=bool(
+                state[
+                    "break_even_active"
+                ]
+            ),
+            event=event,
+
+            current_price=float(
+                current_price
+            ),
+
+            entry_price=float(
+                entry
+            ),
+
+            take_profit=float(
+                tp
+            ),
+        )
+
+
+    finally:
+
+        mt5.shutdown()

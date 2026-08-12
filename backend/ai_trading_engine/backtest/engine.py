@@ -1,0 +1,132 @@
+"""Bar-by-bar no-lookahead backtester with execution-cost simulation."""
+from __future__ import annotations
+from dataclasses import dataclass
+import pandas as pd
+
+from ai_trading_engine.strategies.base import Strategy, Direction
+
+
+@dataclass
+class BacktestConfig:
+    initial_balance: float = 10_000.0
+    spread_pips: float = 1.2
+    slippage_pips: float = 0.3
+    pip_size: float = 0.0001
+    pip_value_per_lot: float = 10.0
+    risk_per_trade_pct: float = 1.0
+    lot_step: float = 0.01
+    volume_min: float = 0.01
+    volume_max: float = 100.0
+    allow_multiple_open: bool = False
+    close_open_trade_at_end: bool = True
+
+
+class BacktestEngine:
+    def __init__(self, config: BacktestConfig):
+        self.cfg = config
+
+    def run(
+        self,
+        df: pd.DataFrame,
+        strategy: Strategy,
+        symbol: str,
+        trade_start_time: pd.Timestamp | None = None,
+    ) -> dict:
+        cfg = self.cfg
+        balance = cfg.initial_balance
+        equity_points: list[tuple] = []
+        trades: list[dict] = []
+        open_trade = None
+        spread = cfg.spread_pips * cfg.pip_size
+        slippage = cfg.slippage_pips * cfg.pip_size
+        min_bars = strategy.min_bars_required
+
+        for i in range(min_bars, len(df)):
+            window = df.iloc[: i + 1]
+            bar = df.iloc[i]
+
+            if open_trade is not None:
+                exit_price, exit_reason = self._check_exit(open_trade, bar)
+                if exit_price is not None:
+                    pnl = self._close_trade(open_trade, exit_price, cfg)
+                    balance += pnl
+                    trades.append({
+                        **open_trade, "exit_price": exit_price, "exit_reason": exit_reason,
+                        "exit_time": bar.name, "pnl": pnl, "balance_after": balance,
+                    })
+                    open_trade = None
+
+            equity_points.append((window.index[-1], balance))
+            if open_trade is not None and not cfg.allow_multiple_open:
+                continue
+            if trade_start_time is not None and pd.Timestamp(bar.name) < pd.Timestamp(trade_start_time):
+                continue
+
+            signal = strategy.generate_signal(window, symbol)
+            if signal is None:
+                continue
+
+            entry_price = signal.entry_price + (slippage if signal.direction == Direction.LONG else -slippage)
+            entry_price += spread / 2 if signal.direction == Direction.LONG else -spread / 2
+            risk_amount = balance * (cfg.risk_per_trade_pct / 100.0)
+            stop_distance = abs(entry_price - signal.stop_loss)
+            if stop_distance <= 0:
+                continue
+            stop_pips = stop_distance / cfg.pip_size
+            raw_lots = risk_amount / (stop_pips * cfg.pip_value_per_lot) if stop_pips > 0 else 0.0
+            lots = max(cfg.volume_min, round(raw_lots / cfg.lot_step) * cfg.lot_step)
+            lots = min(lots, cfg.volume_max)
+
+            open_trade = {
+                "symbol": symbol, "strategy": signal.strategy_name,
+                "direction": signal.direction.value, "entry_price": entry_price,
+                "stop_loss": signal.stop_loss, "take_profit": signal.take_profit,
+                "entry_time": bar.name, "lots": lots, "risk_reward": signal.risk_reward,
+                "setup_reason": signal.setup_reason, "ai_confidence": signal.raw_score,
+                "meta": signal.meta,
+            }
+
+        # Don't silently discard the final open position. This exit is clearly
+        # tagged so promotion reports can distinguish it from SL/TP exits.
+        if open_trade is not None and cfg.close_open_trade_at_end and len(df):
+            last_bar = df.iloc[-1]
+            exit_price = float(last_bar["close"])
+            pnl = self._close_trade(open_trade, exit_price, cfg)
+            balance += pnl
+            trades.append({
+                **open_trade, "exit_price": exit_price, "exit_reason": "end_of_test",
+                "exit_time": last_bar.name, "pnl": pnl, "balance_after": balance,
+            })
+            if equity_points:
+                equity_points[-1] = (equity_points[-1][0], balance)
+
+        equity_curve = pd.Series(
+            [p[1] for p in equity_points], index=[p[0] for p in equity_points], name="equity", dtype=float
+        )
+        trades_df = pd.DataFrame(trades)
+        if len(trades_df):
+            trades_df = trades_df.set_index("entry_time")
+        return {"trades": trades_df, "equity_curve": equity_curve, "final_balance": balance}
+
+    @staticmethod
+    def _check_exit(trade: dict, bar: pd.Series):
+        # If both SL and TP occur in one OHLC bar, choose SL first. This is a
+        # conservative convention when tick sequencing is unavailable.
+        if trade["direction"] == "long":
+            if bar["low"] <= trade["stop_loss"]:
+                return trade["stop_loss"], "stop_loss"
+            if bar["high"] >= trade["take_profit"]:
+                return trade["take_profit"], "take_profit"
+        else:
+            if bar["high"] >= trade["stop_loss"]:
+                return trade["stop_loss"], "stop_loss"
+            if bar["low"] <= trade["take_profit"]:
+                return trade["take_profit"], "take_profit"
+        return None, None
+
+    @staticmethod
+    def _close_trade(trade: dict, exit_price: float, cfg: BacktestConfig) -> float:
+        direction_mult = 1 if trade["direction"] == "long" else -1
+        price_diff = (exit_price - trade["entry_price"]) * direction_mult
+        pips = price_diff / cfg.pip_size
+        return float(pips * cfg.pip_value_per_lot * trade["lots"])

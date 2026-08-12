@@ -19,6 +19,9 @@
 
 # production
 /build
+/dist/
+/.vinext/
+/.wrangler/
 
 # misc
 .DS_Store
@@ -39,3 +42,20 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local Python/runtime artifacts
+**/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+backend/.venv/
+backend/tests/test_forexai.db
+*.log
+
+# local safety backups and generated review snapshots
+backups/
+backend/backups/
+*.before-*
+*.before_*
+*.backup*
+*.bak*
+*_precheck.txt
