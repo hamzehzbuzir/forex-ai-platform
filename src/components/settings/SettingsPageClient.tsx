@@ -8,7 +8,6 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { useRouter } from "next/navigation";
 import {
   Bot,
   BrainCircuit,
@@ -32,6 +31,7 @@ import {
   WalletCards,
   X,
 } from "lucide-react";
+import { navigateTo, replaceWith } from "@/lib/hard-navigation";
 
 import { useAuth } from "@/lib/auth-context";
 import { useLocalization } from "@/components/providers/localization-provider";
@@ -62,7 +62,6 @@ const defaultSettings: StoredSettings = {
 const MAXIMUM_OPEN_TRADES_PER_ACCOUNT = 10;
 
 export default function SettingsPageClient() {
-  const router = useRouter();
   const { user, signOut } = useAuth();
   const { t } = useLocalization();
 
@@ -619,7 +618,7 @@ export default function SettingsPageClient() {
             </div>
             <button
               type="button"
-              onClick={() => router.push("/profile/subscription")}
+              onClick={() => navigateTo("/profile/subscription")}
               className="mt-4 flex h-10 w-full items-center justify-center gap-1 border-t border-[#1d2c45] pt-4 text-xs font-semibold text-[#4f8cff]"
             >
               {t("settings.viewSubscription")} <ChevronRight size={14} />
@@ -631,12 +630,12 @@ export default function SettingsPageClient() {
           <AccountButton
             icon={<UserRound size={18} className="text-[#4f8cff]" />}
             label={t("settings.profileInfo")}
-            onClick={() => router.push("/profile")}
+            onClick={() => navigateTo("/profile")}
           />
           <AccountButton
             icon={<LockKeyhole size={18} className="text-[#00d9b5]" />}
             label={t("settings.passwordSecurity")}
-            onClick={() => router.push("/profile/security")}
+            onClick={() => navigateTo("/profile/security")}
           />
           <AccountButton
             icon={<LogOut size={18} />}
@@ -644,8 +643,7 @@ export default function SettingsPageClient() {
             danger
             onClick={async () => {
               await signOut();
-              router.replace("/login");
-              router.refresh();
+              replaceWith("/login");
             }}
           />
         </section>

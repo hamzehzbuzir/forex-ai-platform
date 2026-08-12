@@ -6,6 +6,7 @@ import AuthGate from "@/components/auth/AuthGate";
 import GlobalBottomNavigation from "@/components/layout/GlobalBottomNavigation";
 import PwaRegistration from "@/components/pwa/PwaRegistration";
 import { LocalizationProvider } from "@/components/providers/localization-provider";
+import { RealtimeProvider } from "@/components/providers/realtime-provider";
 import { SelectedAccountProvider } from "@/components/providers/selected-account-provider";
 import { AuthProvider } from "@/lib/auth-context";
 
@@ -57,13 +58,15 @@ export default function RootLayout({
       <body className="h-full">
         <LocalizationProvider>
           <AuthProvider>
-            <SelectedAccountProvider>
-              <AuthGate>
-                {children}
-                <GlobalBottomNavigation />
-                <PwaRegistration />
-              </AuthGate>
-            </SelectedAccountProvider>
+            <RealtimeProvider>
+              <SelectedAccountProvider>
+                <AuthGate>
+                  {children}
+                  <GlobalBottomNavigation />
+                  <PwaRegistration />
+                </AuthGate>
+              </SelectedAccountProvider>
+            </RealtimeProvider>
           </AuthProvider>
         </LocalizationProvider>
       </body>

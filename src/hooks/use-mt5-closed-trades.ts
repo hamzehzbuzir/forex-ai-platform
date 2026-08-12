@@ -10,6 +10,7 @@ import {
   getMt5ClosedTrades,
   type MT5ClosedTrade,
 } from "@/lib/forex-api";
+import { subscribeToRealtime } from "@/lib/realtime";
 
 export function useMt5ClosedTrades(
   accountId: string | null | undefined,
@@ -71,51 +72,12 @@ export function useMt5ClosedTrades(
   }, [accountId]);
 
   useEffect(() => {
-    // GLOBAL LIVE 1S - loadTrades
-    //
-    // First load shows the normal loading state.
-    // Background refreshes are silent so the UI
-    // never flashes or returns to a skeleton every
-    // second.
+    void loadTrades();
 
-    let active = true;
-    let timer: number | undefined;
-
-    const poll = async () => {
-      await loadTrades(true);
-
-      if (!active) {
-        return;
-      }
-
-      timer = window.setTimeout(
-        () => {
-          void poll();
-        },
-        1000,
-      );
-    };
-
-    void loadTrades().finally(() => {
-      if (!active) {
-        return;
-      }
-
-      timer = window.setTimeout(
-        () => {
-          void poll();
-        },
-        1000,
-      );
-    });
-
-    return () => {
-      active = false;
-
-      if (timer !== undefined) {
-        window.clearTimeout(timer);
-      }
-    };
+    return subscribeToRealtime(
+      ["trades"],
+      () => void loadTrades(true),
+    );
   }, [loadTrades]);
 
   return {

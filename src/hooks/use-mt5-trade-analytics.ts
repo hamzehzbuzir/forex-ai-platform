@@ -10,6 +10,7 @@ import {
   getMt5TradeAnalytics,
   type MT5TradeAnalytics,
 } from "@/lib/forex-api";
+import { subscribeToRealtime } from "@/lib/realtime";
 
 
 export function useMt5TradeAnalytics(
@@ -62,51 +63,12 @@ export function useMt5TradeAnalytics(
   );
 
   useEffect(() => {
-    // GLOBAL LIVE 1S - loadAnalytics
-    //
-    // First load shows the normal loading state.
-    // Background refreshes are silent so the UI
-    // never flashes or returns to a skeleton every
-    // second.
+    void loadAnalytics();
 
-    let active = true;
-    let timer: number | undefined;
-
-    const poll = async () => {
-      await loadAnalytics(true);
-
-      if (!active) {
-        return;
-      }
-
-      timer = window.setTimeout(
-        () => {
-          void poll();
-        },
-        1000,
-      );
-    };
-
-    void loadAnalytics().finally(() => {
-      if (!active) {
-        return;
-      }
-
-      timer = window.setTimeout(
-        () => {
-          void poll();
-        },
-        1000,
-      );
-    });
-
-    return () => {
-      active = false;
-
-      if (timer !== undefined) {
-        window.clearTimeout(timer);
-      }
-    };
+    return subscribeToRealtime(
+      ["analytics"],
+      () => void loadAnalytics(true),
+    );
   }, [loadAnalytics]);
 
   return {

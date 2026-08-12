@@ -7,7 +7,6 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { useRouter } from "next/navigation";
 import {
   Check,
   ChevronRight,
@@ -29,6 +28,7 @@ import {
 } from "lucide-react";
 
 import ProfilePageHeader from "@/components/profile/ProfilePageHeader";
+import { navigateTo } from "@/lib/hard-navigation";
 import { useAuth } from "@/lib/auth-context";
 import { useLocalization } from "@/components/providers/localization-provider";
 import {
@@ -49,7 +49,6 @@ function getInitials(fullName: string) {
 }
 
 export default function ProfilePageClient() {
-  const router = useRouter();
   const { user, refreshUser } = useAuth();
   const { t, setLanguagePreference } = useLocalization();
 
@@ -301,25 +300,25 @@ export default function ProfilePageClient() {
           icon={<KeyRound size={18} />}
           title={t("profile.passwordSecurity")}
           subtitle={t("profile.passwordSecuritySubtitle")}
-          onClick={() => router.push("/profile/security")}
+          onClick={() => navigateTo("/profile/security")}
         />
         <NavigationItem
           icon={<WalletCards size={18} />}
           title={t("profile.subscription")}
           subtitle={`${planLabel} · Up to ${user.account_limit} MT5 accounts.`}
-          onClick={() => router.push("/profile/subscription")}
+          onClick={() => navigateTo("/profile/subscription")}
         />
         <NavigationItem
           icon={<Link2 size={18} />}
           title={t("profile.mt5Accounts")}
           subtitle={`${connectedAccounts} ${t("profile.connectedOf")} ${accounts.used} ${t("profile.savedAccounts")}.`}
-          onClick={() => router.push("/profile/mt5-accounts")}
+          onClick={() => navigateTo("/profile/mt5-accounts")}
         />
         <NavigationItem
           icon={<SlidersHorizontal size={18} />}
           title={t("profile.preferences")}
           subtitle={t("profile.preferencesSubtitle")}
-          onClick={() => router.push("/profile/preferences")}
+          onClick={() => navigateTo("/profile/preferences")}
         />
       </section>
 
@@ -328,25 +327,25 @@ export default function ProfilePageClient() {
           icon={<Download size={18} />}
           title={t("profile.installApp")}
           subtitle={t("profile.installAppSubtitle")}
-          onClick={() => router.push("/install")}
+          onClick={() => navigateTo("/install")}
         />
         <NavigationItem
           icon={<Headphones size={18} />}
           title={t("profile.supportCenter")}
           subtitle={t("profile.supportSubtitle")}
-          onClick={() => router.push("/profile/support")}
+          onClick={() => navigateTo("/profile/support")}
         />
         <NavigationItem
           icon={<FileText size={18} />}
           title={t("profile.legalRisk")}
           subtitle={t("profile.legalRiskSubtitle")}
-          onClick={() => router.push("/profile/legal")}
+          onClick={() => navigateTo("/profile/legal")}
         />
         <NavigationItem
           icon={<Trash2 size={18} />}
           title={t("profile.deleteAccount")}
           subtitle={t("profile.deleteSubtitle")}
-          onClick={() => router.push("/profile/delete-account")}
+          onClick={() => navigateTo("/profile/delete-account")}
           danger
         />
       </section>

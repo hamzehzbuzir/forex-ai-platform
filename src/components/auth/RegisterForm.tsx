@@ -1,8 +1,6 @@
 "use client";
 
 import { useState, type FormEvent, type ReactNode } from "react";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   CheckCircle2,
@@ -21,7 +19,6 @@ import {
 } from "@/lib/forex-api";
 
 export default function RegisterForm() {
-  const router = useRouter();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -75,8 +72,7 @@ export default function RegisterForm() {
       });
 
       saveAuthResponse(response);
-      router.replace("/");
-      router.refresh();
+      window.location.replace("/dashboard");
     } catch (error) {
       setErrorMessage(
         error instanceof ForexApiError
@@ -224,9 +220,9 @@ export default function RegisterForm() {
 
       <p className="mt-6 text-center text-xs text-[#8294af]">
         Already registered?{" "}
-        <Link href="/login" className="font-bold text-[#00d9b5]">
+        <a href="/login" className="font-bold text-[#00d9b5]">
           Sign in
-        </Link>
+        </a>
       </p>
     </div>
   );

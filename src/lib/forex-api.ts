@@ -187,7 +187,7 @@ async function publicRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return parseResponse<T>(response);
 }
 
-async function refreshApiSession(): Promise<ApiSession> {
+export async function refreshApiSession(): Promise<ApiSession> {
   const session = readApiSession();
   if (!session) throw new ForexApiError(401, "Your session has expired.");
 

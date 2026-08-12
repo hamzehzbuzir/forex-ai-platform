@@ -5,7 +5,6 @@ import {
   CircleDollarSign,
   RefreshCw,
 } from "lucide-react";
-import Link from "next/link";
 
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { useMt5Positions } from "@/hooks/use-mt5-positions";
@@ -82,13 +81,13 @@ export default function OpenPositions() {
             />
           </button>
 
-          <Link
+          <a
             href="/trades"
             className="flex items-center gap-1 text-xs text-[#4f8cff]"
           >
             View all
             <ChevronRight size={14} />
-          </Link>
+          </a>
         </div>
       </div>
 

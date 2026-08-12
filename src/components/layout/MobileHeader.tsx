@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import {
   Bell,
   ChartCandlestick,
@@ -11,6 +10,7 @@ import {
 } from "lucide-react";
 
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
+import { useRealtimeStatus } from "@/components/providers/realtime-provider";
 import type { MT5Account } from "@/lib/forex-api";
 
 function formatMoney(
@@ -114,6 +114,7 @@ function AccountOption({
 }
 
 export default function MobileHeader() {
+  const realtimeStatus = useRealtimeStatus();
   const {
     accounts,
     selectedAccount,
@@ -163,8 +164,10 @@ export default function MobileHeader() {
                 {isLoading
                   ? "Loading MT5 account..."
                   : selectedAccount
-                    ? connected
-                      ? "Selected MT5 account connected"
+                    ? connected && realtimeStatus === "live"
+                      ? "Live · Demo MT5 connected"
+                      : connected
+                        ? "Connecting live stream..."
                       : "Selected MT5 account disconnected"
                     : "No MT5 account selected"}
               </span>
@@ -199,14 +202,14 @@ export default function MobileHeader() {
             <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#ffad32]" />
           </button>
 
-          <Link
+          <a
             href="/profile"
             aria-label="User profile"
             title="Profile"
             className="flex h-10 w-10 items-center justify-center rounded-full border border-[#1d2c45] bg-[#111e34] text-white transition hover:border-[#00d9b5]/50 active:scale-95"
           >
             <UserRound size={18} />
-          </Link>
+          </a>
         </div>
       </div>
 

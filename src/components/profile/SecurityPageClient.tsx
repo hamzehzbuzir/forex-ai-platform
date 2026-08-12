@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import {
   Check,
   Eye,
@@ -15,6 +14,7 @@ import {
 } from "lucide-react";
 
 import ProfilePageHeader from "@/components/profile/ProfilePageHeader";
+import { replaceWith } from "@/lib/hard-navigation";
 import { useAuth } from "@/lib/auth-context";
 import {
   ForexApiError,
@@ -24,7 +24,6 @@ import {
 } from "@/lib/forex-api";
 
 export default function SecurityPageClient() {
-  const router = useRouter();
   const { user, signOut } = useAuth();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -78,8 +77,7 @@ export default function SecurityPageClient() {
 
       window.setTimeout(() => {
         clearApiSession();
-        router.replace("/login");
-        router.refresh();
+        replaceWith("/login");
       }, 1500);
     } catch (error) {
       setErrorMessage(
@@ -219,8 +217,7 @@ export default function SecurityPageClient() {
           type="button"
           onClick={async () => {
             await signOut();
-            router.replace("/login");
-            router.refresh();
+            replaceWith("/login");
           }}
           className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5263]/30 bg-[#ff5263]/10 text-sm font-semibold text-[#ff5263]"
         >

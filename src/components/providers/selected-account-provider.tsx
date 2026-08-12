@@ -17,6 +17,7 @@ import {
   type MT5Account,
   type MT5AccountListResponse,
 } from "@/lib/forex-api";
+import { subscribeToRealtime } from "@/lib/realtime";
 
 type SelectedAccountContextValue = {
   accounts: MT5Account[];
@@ -155,50 +156,12 @@ export function SelectedAccountProvider({
   }, [isAuthenticated, user]);
 
   useEffect(() => {
-    // GLOBAL LIVE 1S - refreshAccounts
-    //
-    // Balance, equity, margin, account profit,
-    // leverage and broker/account state refresh
-    // silently once per second.
+    void refreshAccounts();
 
-    let active = true;
-    let timer: number | undefined;
-
-    const poll = async () => {
-      await refreshAccounts(true);
-
-      if (!active) {
-        return;
-      }
-
-      timer = window.setTimeout(
-        () => {
-          void poll();
-        },
-        1000,
-      );
-    };
-
-    void refreshAccounts().finally(() => {
-      if (!active) {
-        return;
-      }
-
-      timer = window.setTimeout(
-        () => {
-          void poll();
-        },
-        1000,
-      );
-    });
-
-    return () => {
-      active = false;
-
-      if (timer !== undefined) {
-        window.clearTimeout(timer);
-      }
-    };
+    return subscribeToRealtime(
+      ["accounts"],
+      () => void refreshAccounts(true),
+    );
   }, [refreshAccounts]);
 
   useEffect(() => {

@@ -19,6 +19,7 @@ import {
 
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { apiRequest } from "@/lib/forex-api";
+import { subscribeToRealtime } from "@/lib/realtime";
 
 
 type DecisionExplanation = {
@@ -295,19 +296,10 @@ export default function SignalsPageClient() {
   useEffect(() => {
     void loadSignals();
 
-    const timer =
-      window.setInterval(
-        () => {
-          void loadSignals();
-        },
-        1000,
-      );
-
-    return () => {
-      window.clearInterval(
-        timer,
-      );
-    };
+    return subscribeToRealtime(
+      ["signals"],
+      () => void loadSignals(),
+    );
   }, [loadSignals]);
 
 

@@ -1,7 +1,7 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
+import { navigateBack } from "@/lib/hard-navigation";
 
 export default function ProfilePageHeader({
   title,
@@ -10,14 +10,12 @@ export default function ProfilePageHeader({
   title: string;
   subtitle: string;
 }) {
-  const router = useRouter();
-
   return (
     <div className="flex items-center gap-3">
       <button
         type="button"
         aria-label="Go back"
-        onClick={() => router.back()}
+        onClick={() => navigateBack()}
         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#1d2c45] bg-[#0c1628] text-[#8294af] transition hover:border-[#4f8cff]/50 hover:text-white"
       >
         <ArrowLeft size={19} />

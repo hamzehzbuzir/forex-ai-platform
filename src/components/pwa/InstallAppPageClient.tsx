@@ -1,7 +1,6 @@
 "use client";
 
 import Image from "next/image";
-import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
@@ -110,13 +109,13 @@ export default function InstallAppPageClient() {
       className="min-h-screen bg-[#060d1a] px-4 py-6 text-white"
     >
       <div className="mx-auto w-full max-w-[520px]">
-        <Link
+        <a
           href="/"
           className="inline-flex items-center gap-2 rounded-xl px-2 py-2 text-xs font-bold text-[#8294af]"
         >
           <ArrowLeft size={16} className={direction === "rtl" ? "rotate-180" : ""} />
           {text.back}
-        </Link>
+        </a>
 
         <section className="mt-3 overflow-hidden rounded-[30px] border border-[#1d2c45] bg-[#0c1628] p-5 shadow-2xl shadow-black/30">
           <div className="flex items-center gap-4">

@@ -5,7 +5,7 @@ import asyncio
 import inspect
 import os
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -78,10 +78,7 @@ from app.services.economic_news_guard import (
 from app.services.mt5_closed_candle_watcher import (
     NewClosedCandleWatcher,
 )
-from app.services.mt5_demo_execution import (
-    MT5DemoExecutionError,
-    send_demo_market_order,
-)
+from app.services.mt5_demo_execution import send_demo_market_order
 from app.services.mt5_demo_trade_management import (
     manage_demo_position,
 )
@@ -201,7 +198,7 @@ async def mt5_to_thread(
 def utc_now() -> datetime:
 
     return datetime.now(
-        timezone.utc
+        UTC
     )
 
 
@@ -2066,7 +2063,7 @@ def read_open_positions_state(
 # The web app reads PostgreSQL snapshots.
 # ==================================================
 
-APP_SYNC_SECONDS = 5
+APP_SYNC_SECONDS = 0.5
 
 
 def _runtime_optional_price(
@@ -2206,7 +2203,7 @@ def read_runtime_mt5_snapshot(
                         position.time
                     ),
 
-                    tz=timezone.utc,
+                    tz=UTC,
                 )
             )
 
@@ -2225,7 +2222,7 @@ def read_runtime_mt5_snapshot(
                 datetime.fromtimestamp(
                     update_raw,
 
-                    tz=timezone.utc,
+                    tz=UTC,
                 )
 
                 if update_raw > 0
@@ -2552,6 +2549,7 @@ async def app_live_snapshot_loop(
 ):
 
     last_signature = None
+    last_report_signature = None
 
 
     while True:
@@ -2577,34 +2575,22 @@ async def app_live_snapshot_loop(
             )
 
 
-            await persist_runtime_mt5_snapshot(
-                account_info=(
-                    account_info
-                ),
-
-                snapshot=(
-                    snapshot
-                ),
-            )
-
-
             signature = (
+                round(float(snapshot.balance or 0.0), 2),
+                round(float(snapshot.equity or 0.0), 2),
+                round(float(snapshot.profit or 0.0), 2),
+                round(float(snapshot.margin or 0.0), 2),
+                round(float(snapshot.margin_free or 0.0), 2),
                 snapshot.positions_count,
-
-                round(
-                    float(
-                        snapshot.equity
-                        or 0.0
-                    ),
-                    2,
-                ),
-
-                round(
-                    float(
-                        snapshot.profit
-                        or 0.0
-                    ),
-                    2,
+                tuple(
+                    (
+                        position.ticket,
+                        round(position.current_price, 6),
+                        round(position.profit, 2),
+                        position.stop_loss,
+                        position.take_profit,
+                    )
+                    for position in snapshot.positions
                 ),
             )
 
@@ -2614,17 +2600,33 @@ async def app_live_snapshot_loop(
                 != last_signature
             ):
 
-                print(
-                    "APP LIVE SYNC ? | "
-                    f"positions={snapshot.positions_count} | "
-                    f"equity={snapshot.equity:.2f} | "
-                    f"pnl={snapshot.profit:.2f}"
+                await persist_runtime_mt5_snapshot(
+                    account_info=(
+                        account_info
+                    ),
+
+                    snapshot=(
+                        snapshot
+                    ),
                 )
 
+                last_signature = signature
 
-                last_signature = (
-                    signature
+                report_signature = (
+                    snapshot.positions_count,
+                    round(float(snapshot.equity or 0.0), 2),
+                    round(float(snapshot.profit or 0.0), 2),
                 )
+
+                if report_signature != last_report_signature:
+                    print(
+                        "APP LIVE PUSH | "
+                        f"positions={snapshot.positions_count} | "
+                        f"equity={snapshot.equity:.2f} | "
+                        f"pnl={snapshot.profit:.2f}"
+                    )
+
+                    last_report_signature = report_signature
 
 
         except asyncio.CancelledError:
@@ -5014,7 +5016,7 @@ async def run_live(
     )
 
 
-    baseline = await mt5_to_thread(
+    await mt5_to_thread(
         watcher.prime
     )
 
@@ -5168,7 +5170,7 @@ async def run_live(
     # fresh for the web/mobile app.
     # ----------------------------------------------
 
-    app_sync_task = (
+    _app_sync_task = (
         asyncio.create_task(
             app_live_snapshot_loop(
                 account_info=(
@@ -5180,7 +5182,7 @@ async def run_live(
 
 
     print(
-        "App live sync    : EVERY 5 SEC ?"
+        "App live sync    : CHANGE-DRIVEN STREAM"
     )
 
 

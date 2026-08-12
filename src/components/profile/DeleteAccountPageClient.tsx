@@ -1,10 +1,10 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { Eye, EyeOff, KeyRound, ShieldAlert, Trash2 } from "lucide-react";
 
 import ProfilePageHeader from "@/components/profile/ProfilePageHeader";
+import { replaceWith } from "@/lib/hard-navigation";
 import { useAuth } from "@/lib/auth-context";
 import {
   ForexApiError,
@@ -14,7 +14,6 @@ import {
 } from "@/lib/forex-api";
 
 export default function DeleteAccountPageClient() {
-  const router = useRouter();
   const { user } = useAuth();
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -42,8 +41,7 @@ export default function DeleteAccountPageClient() {
         body: JSON.stringify({ password, confirmation: "DELETE" }),
       });
       clearApiSession();
-      router.replace("/register");
-      router.refresh();
+      replaceWith("/register");
     } catch (error) {
       setErrorMessage(
         error instanceof ForexApiError

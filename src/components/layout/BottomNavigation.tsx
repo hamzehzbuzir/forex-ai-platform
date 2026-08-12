@@ -1,6 +1,5 @@
 ﻿"use client";
 
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useLocalization } from "@/components/providers/localization-provider";
 
@@ -57,7 +56,7 @@ export default function BottomNavigation() {
                    pathname.startsWith(`${item.href}/`);
 
         return (
-          <Link
+          <a
             key={item.href}
             href={item.href}
             aria-current={isActive ? "page" : undefined}
@@ -76,7 +75,7 @@ export default function BottomNavigation() {
             </span>
 
             <span>{t(item.label)}</span>
-          </Link>
+          </a>
         );
       })}
     </nav>

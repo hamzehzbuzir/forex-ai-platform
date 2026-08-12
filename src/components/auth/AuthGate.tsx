@@ -7,12 +7,12 @@ import {
 
 import {
   usePathname,
-  useRouter,
 } from "next/navigation";
 
 import { ShieldCheck } from "lucide-react";
 
 import { useAuth } from "@/lib/auth-context";
+import { replaceWith } from "@/lib/hard-navigation";
 
 const AUTH_ROUTES = new Set([
   "/login",
@@ -31,7 +31,6 @@ function AuthGateContent({
   children: ReactNode;
 }) {
   const pathname = usePathname();
-  const router = useRouter();
 
   const {
     isLoading,
@@ -47,19 +46,18 @@ function AuthGateContent({
     }
 
     if (!isAuthenticated && !isPublicRoute) {
-      router.replace("/login");
+      replaceWith("/login");
       return;
     }
 
     if (isAuthenticated && isAuthRoute) {
-      router.replace("/");
+      replaceWith("/dashboard");
     }
   }, [
     isAuthenticated,
     isLoading,
     isAuthRoute,
     isPublicRoute,
-    router,
   ]);
 
   if (isLoading) {

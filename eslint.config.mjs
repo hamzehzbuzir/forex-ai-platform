@@ -9,6 +9,10 @@ const eslintConfig = defineConfig([
     rules: {
       // Client effects intentionally hydrate state from APIs and browser storage.
       "react-hooks/set-state-in-effect": "off",
+      // Sites/Vinext currently fails client-side route transitions. Internal
+      // anchors intentionally use full document navigation until that runtime
+      // incompatibility is resolved.
+      "@next/next/no-html-link-for-pages": "off",
     },
   },
   // Override default ignores of eslint-config-next.

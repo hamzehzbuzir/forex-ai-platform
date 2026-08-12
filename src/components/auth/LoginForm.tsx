@@ -1,8 +1,6 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   Download,
@@ -21,7 +19,6 @@ import {
 } from "@/lib/forex-api";
 
 export default function LoginForm() {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -40,8 +37,7 @@ export default function LoginForm() {
       });
 
       saveAuthResponse(response);
-      router.replace("/");
-      router.refresh();
+      window.location.replace("/dashboard");
     } catch (error) {
       setErrorMessage(
         error instanceof ForexApiError
@@ -95,12 +91,12 @@ export default function LoginForm() {
             <span className="text-xs font-semibold text-[#b7c3d4]">
               Password
             </span>
-            <Link
+            <a
               href="/forgot-password"
               className="text-[10px] font-semibold text-[#4f8cff]"
             >
               Forgot password?
-            </Link>
+            </a>
           </div>
 
           <div className="relative mt-2">
@@ -164,18 +160,18 @@ export default function LoginForm() {
 
       <p className="mt-6 text-center text-xs text-[#8294af]">
         New to ForexAI?{" "}
-        <Link href="/register" className="font-bold text-[#00d9b5]">
+        <a href="/register" className="font-bold text-[#00d9b5]">
           Create an account
-        </Link>
+        </a>
       </p>
 
-      <Link
+      <a
         href="/install"
         className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#4f8cff]/30 bg-[#4f8cff]/5 text-xs font-bold text-[#8eb4ff] transition hover:bg-[#4f8cff]/10"
       >
         <Download size={16} />
         Install ForexAI on your phone
-      </Link>
+      </a>
     </div>
   );
 }

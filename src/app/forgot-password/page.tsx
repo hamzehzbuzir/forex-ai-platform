@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { ArrowLeft, MailWarning, ShieldCheck } from "lucide-react";
 
 export default function ForgotPasswordPage() {
@@ -32,13 +31,13 @@ export default function ForgotPasswordPage() {
             </p>
           </div>
 
-          <Link
+          <a
             href="/login"
             className="mt-7 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] transition hover:bg-[#18e7c5]"
           >
             <ArrowLeft size={17} />
             Return to sign in
-          </Link>
+          </a>
         </section>
       </div>
     </main>

@@ -1,10 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import { ChevronRight, Link2, Server, ShieldCheck, Unplug } from "lucide-react";
 
 import ProfilePageHeader from "@/components/profile/ProfilePageHeader";
+import { navigateTo } from "@/lib/hard-navigation";
 import {
   ForexApiError,
   apiRequest,
@@ -12,7 +12,6 @@ import {
 } from "@/lib/forex-api";
 
 export default function Mt5AccountsPageClient() {
-  const router = useRouter();
   const [data, setData] = useState<MT5AccountListResponse>({
     accounts: [],
     used: 0,
@@ -81,7 +80,7 @@ export default function Mt5AccountsPageClient() {
               <button
                 key={account.id}
                 type="button"
-                onClick={() => router.push("/settings")}
+                onClick={() => navigateTo("/settings")}
                 className="flex w-full items-center gap-3 rounded-2xl border border-[#1d2c45] bg-[#091323] p-3 text-left transition hover:border-[#00d9b5]/40"
               >
                 <span
@@ -131,7 +130,7 @@ export default function Mt5AccountsPageClient() {
 
         <button
           type="button"
-          onClick={() => router.push("/settings")}
+          onClick={() => navigateTo("/settings")}
           className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f]"
         >
           <Server size={17} /> Manage MT5 Accounts
