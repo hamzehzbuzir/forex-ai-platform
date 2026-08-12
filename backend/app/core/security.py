@@ -1,7 +1,8 @@
 ﻿from __future__ import annotations
 
+import base64
 import hashlib
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -37,7 +38,7 @@ def _create_token(
     expires_delta: timedelta,
     extra_claims: dict[str, Any] | None = None,
 ) -> str:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload: dict[str, Any] = {
         "sub": subject,
         "type": token_type,
@@ -128,14 +129,17 @@ def fingerprint_mt5_account(
 
 
 def _fernet() -> Fernet:
+    configured_key = settings.app_encryption_key.encode("utf-8")
     try:
-        return Fernet(
-            settings.app_encryption_key.encode("utf-8")
+        return Fernet(configured_key)
+    except (ValueError, TypeError):
+        # Generated hosting secrets retain their entropy after deterministic
+        # conversion to the byte format Fernet requires. Existing Fernet keys
+        # continue to use their original value for backward compatibility.
+        derived_key = base64.urlsafe_b64encode(
+            hashlib.sha256(configured_key).digest()
         )
-    except (ValueError, TypeError) as exc:
-        raise EncryptionError(
-            "APP_ENCRYPTION_KEY is not a valid Fernet key."
-        ) from exc
+        return Fernet(derived_key)
 
 
 def encrypt_text(value: str) -> str:

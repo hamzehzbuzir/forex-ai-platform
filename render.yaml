@@ -40,18 +40,11 @@ services:
       - key: EXPOSE_REFRESH_TOKEN
         value: "false"
       - key: APP_ENCRYPTION_KEY
-        sync: false
+        generateValue: true
       - key: FRONTEND_ORIGINS
-        sync: false
+        value: https://forex-ai-demo-hamzeh.hamzehahmadabuzir.chatgpt.site
       - key: MT5_CONNECTOR_MODE
         value: disabled
-      - key: FIRST_ADMIN_EMAIL
-        sync: false
-      - key: FIRST_ADMIN_PASSWORD
-        sync: false
-      - key: FIRST_ADMIN_FULL_NAME
-        value: ForexAI Administrator
-
 databases:
   - name: forex-ai-postgres
     plan: free

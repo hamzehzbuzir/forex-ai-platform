@@ -18,6 +18,15 @@ from app.services.auth_service import (
 
 
 async def create_admin() -> None:
+    if settings.is_production and (
+        settings.first_admin_password == "ChangeMe123!"
+        or settings.first_admin_email.endswith(".local")
+    ):
+        raise RuntimeError(
+            "Set a real FIRST_ADMIN_EMAIL and unique FIRST_ADMIN_PASSWORD "
+            "before running the production admin creation script."
+        )
+
     validate_password_strength(
         settings.first_admin_password
     )

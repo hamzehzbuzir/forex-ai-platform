@@ -109,11 +109,6 @@ class Settings(BaseSettings):
             problems.append("EXPOSE_REFRESH_TOKEN must be false")
         if self.mt5_connector_mode == "mock":
             problems.append("MT5_CONNECTOR_MODE must not be mock")
-        if self.first_admin_password == "ChangeMe123!":
-            problems.append("FIRST_ADMIN_PASSWORD must be changed")
-        if self.first_admin_email.endswith(".local"):
-            problems.append("FIRST_ADMIN_EMAIL must be a real deployment address")
-
         if problems:
             raise ValueError(
                 "Unsafe production configuration: " + "; ".join(problems)
