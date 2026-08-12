@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime, time
 from threading import Lock
 from uuid import UUID
 
@@ -134,6 +135,106 @@ def _direction(
     )
 
 
+def _daily_realized_loss_percent(
+    *,
+    current_balance: float,
+    now: datetime | None = None,
+) -> float:
+    """Calculate today's realized trading loss from fresh MT5 deal history."""
+    if current_balance <= 0.0:
+        raise MT5DemoExecutionError(
+            "Daily loss could not be verified because account balance is invalid."
+        )
+
+    checked_at = now or datetime.now(UTC)
+    day_start = datetime.combine(
+        checked_at.date(),
+        time.min,
+        tzinfo=UTC,
+    )
+    deals = mt5.history_deals_get(day_start, checked_at)
+
+    if deals is None:
+        raise MT5DemoExecutionError(
+            "Daily loss could not be verified from MT5 deal history."
+        )
+
+    trading_deal_types = {
+        int(getattr(mt5, "DEAL_TYPE_BUY", 0)),
+        int(getattr(mt5, "DEAL_TYPE_SELL", 1)),
+    }
+    realized_net = sum(
+        float(getattr(deal, "profit", 0.0) or 0.0)
+        + float(getattr(deal, "commission", 0.0) or 0.0)
+        + float(getattr(deal, "swap", 0.0) or 0.0)
+        + float(getattr(deal, "fee", 0.0) or 0.0)
+        for deal in deals
+        if int(getattr(deal, "type", -1)) in trading_deal_types
+    )
+
+    if realized_net >= 0.0:
+        return 0.0
+
+    start_of_day_balance = current_balance - realized_net
+    if start_of_day_balance <= 0.0:
+        raise MT5DemoExecutionError(
+            "Daily loss could not be verified from the start-of-day balance."
+        )
+
+    return -realized_net / start_of_day_balance * 100.0
+
+
+def _existing_open_risk_percent(
+    *,
+    positions: list,
+    equity: float,
+) -> float:
+    """Estimate stop-loss risk for every existing AI position."""
+    if not positions:
+        return 0.0
+    if equity <= 0.0:
+        raise MT5DemoExecutionError(
+            "Open portfolio risk could not be verified because equity is invalid."
+        )
+
+    risk_amount = 0.0
+    for position in positions:
+        symbol = str(getattr(position, "symbol", "") or "")
+        entry = float(getattr(position, "price_open", 0.0) or 0.0)
+        stop_loss = float(getattr(position, "sl", 0.0) or 0.0)
+        volume = float(getattr(position, "volume", 0.0) or 0.0)
+
+        if not symbol or entry <= 0.0 or stop_loss <= 0.0 or volume <= 0.0:
+            raise MT5DemoExecutionError(
+                "Existing position risk is unverifiable; every AI position must have a stop-loss."
+            )
+
+        info = mt5.symbol_info(symbol)
+        if info is None:
+            raise MT5DemoExecutionError(
+                f"Existing position risk is unverifiable for {symbol}."
+            )
+
+        tick_size = float(
+            getattr(info, "trade_tick_size", 0.0)
+            or getattr(info, "point", 0.0)
+            or 0.0
+        )
+        tick_value = float(
+            getattr(info, "trade_tick_value_loss", 0.0)
+            or getattr(info, "trade_tick_value", 0.0)
+            or 0.0
+        )
+        if tick_size <= 0.0 or tick_value <= 0.0:
+            raise MT5DemoExecutionError(
+                f"Existing position tick risk is unverifiable for {symbol}."
+            )
+
+        risk_amount += abs(entry - stop_loss) / tick_size * tick_value * volume
+
+    return risk_amount / equity * 100.0
+
+
 def send_demo_market_order(
     *,
     decision_id: UUID,
@@ -159,6 +260,8 @@ def send_demo_market_order(
     # executable MT5 quote.
     min_risk_reward: float = 1.50,
     max_risk_percent: float = 0.25,
+    maximum_daily_loss_percent: float = 2.0,
+    maximum_total_open_risk_percent: float = 1.0,
 
     deviation_points: int = 20,
 
@@ -265,6 +368,14 @@ def send_demo_market_order(
         max_risk_percent
     )
 
+    maximum_daily_loss_percent = float(
+        maximum_daily_loss_percent
+    )
+
+    maximum_total_open_risk_percent = float(
+        maximum_total_open_risk_percent
+    )
+
 
     if min_risk_reward <= 0.0:
 
@@ -273,10 +384,24 @@ def send_demo_market_order(
         )
 
 
-    if max_risk_percent <= 0.0:
+    if not 0.25 <= max_risk_percent <= 1.0:
 
         raise MT5DemoExecutionError(
-            "Invalid maximum risk percent."
+            "Maximum risk per trade must be between 0.25% and 1.00%."
+        )
+
+
+    if not 1.0 <= maximum_daily_loss_percent <= 10.0:
+
+        raise MT5DemoExecutionError(
+            "Maximum daily loss must be between 1.00% and 10.00%."
+        )
+
+
+    if not 0.25 <= maximum_total_open_risk_percent <= 10.0:
+
+        raise MT5DemoExecutionError(
+            "Maximum total open risk must be between 0.25% and 10.00%."
         )
 
 
@@ -434,6 +559,22 @@ def send_demo_market_order(
                 )
 
 
+            daily_loss_percent = _daily_realized_loss_percent(
+                current_balance=float(
+                    getattr(account, "balance", 0.0) or 0.0
+                )
+            )
+
+
+            if daily_loss_percent >= maximum_daily_loss_percent:
+
+                raise MT5DemoExecutionError(
+                    "HARD BLOCK: DAILY_LOSS_LIMIT_REACHED. "
+                    f"Today's realized loss is {daily_loss_percent:.4f}% "
+                    f"and the account limit is {maximum_daily_loss_percent:.4f}%."
+                )
+
+
             # ========================================
             # EXISTING EXPOSURE
             # ========================================
@@ -504,6 +645,12 @@ def send_demo_market_order(
                     "Maximum simultaneous "
                     "AI position limit reached."
                 )
+
+
+            existing_open_risk_percent = _existing_open_risk_percent(
+                positions=positions_before,
+                equity=float(getattr(account, "equity", 0.0) or 0.0),
+            )
 
 
             active_orders = (
@@ -897,6 +1044,25 @@ def send_demo_market_order(
                     f"the DEMO hard limit: "
                     f"{live_risk_percent:.4f}% > "
                     f"{max_risk_percent:.4f}%."
+                )
+
+
+            total_open_risk_percent = (
+                existing_open_risk_percent
+                + live_risk_percent
+            )
+
+
+            if (
+                total_open_risk_percent
+                > maximum_total_open_risk_percent
+                + 1e-12
+            ):
+
+                raise MT5DemoExecutionError(
+                    "Total open stop-loss risk exceeds the DEMO portfolio limit: "
+                    f"{total_open_risk_percent:.4f}% > "
+                    f"{maximum_total_open_risk_percent:.4f}%."
                 )
 
 

@@ -147,6 +147,7 @@ def test_demo_order_runs_checks_and_returns_trade_tickets(monkeypatch):
         ),
     )
     monkeypatch.setattr(execution.mt5, "positions_get", lambda: next(position_reads))
+    monkeypatch.setattr(execution.mt5, "history_deals_get", lambda *args: [])
     monkeypatch.setattr(execution.mt5, "orders_get", lambda: [])
     monkeypatch.setattr(execution.mt5, "symbol_select", lambda *args: True)
     monkeypatch.setattr(execution.mt5, "symbol_info", lambda symbol: symbol_info)
@@ -178,6 +179,75 @@ def test_demo_order_runs_checks_and_returns_trade_tickets(monkeypatch):
     assert sent_requests[0]["magic"] == 560011
     assert sent_requests[0]["sl"] == 1.099
     assert sent_requests[0]["tp"] == 1.102
+
+
+def test_daily_loss_limit_blocks_before_order_send(monkeypatch):
+    order_sent = False
+
+    def order_send(request):
+        nonlocal order_sent
+        order_sent = True
+        raise AssertionError("order_send must not run after the daily loss limit")
+
+    monkeypatch.setenv("ALLOW_DEMO_ORDERS", "true")
+    monkeypatch.setattr(execution.mt5, "initialize", lambda **kwargs: True)
+    monkeypatch.setattr(execution.mt5, "terminal_info", _terminal)
+    monkeypatch.setattr(
+        execution.mt5,
+        "account_info",
+        lambda: _account(
+            trade_mode=execution.mt5.ACCOUNT_TRADE_MODE_DEMO,
+            balance=9_750.0,
+            equity=9_750.0,
+        ),
+    )
+    monkeypatch.setattr(
+        execution.mt5,
+        "history_deals_get",
+        lambda *args: [
+            SimpleNamespace(
+                type=getattr(execution.mt5, "DEAL_TYPE_SELL", 1),
+                profit=-245.0,
+                commission=-5.0,
+                swap=0.0,
+                fee=0.0,
+            )
+        ],
+    )
+    monkeypatch.setattr(execution.mt5, "order_send", order_send)
+    monkeypatch.setattr(execution.mt5, "shutdown", lambda: None)
+
+    with pytest.raises(
+        execution.MT5DemoExecutionError,
+        match="DAILY_LOSS_LIMIT_REACHED",
+    ):
+        execution.send_demo_market_order(
+            **_order_kwargs(),
+            maximum_daily_loss_percent=2.0,
+        )
+
+    assert order_sent is False
+
+
+def test_unavailable_daily_history_fails_closed(monkeypatch):
+    monkeypatch.setenv("ALLOW_DEMO_ORDERS", "true")
+    monkeypatch.setattr(execution.mt5, "initialize", lambda **kwargs: True)
+    monkeypatch.setattr(execution.mt5, "terminal_info", _terminal)
+    monkeypatch.setattr(
+        execution.mt5,
+        "account_info",
+        lambda: _account(
+            trade_mode=execution.mt5.ACCOUNT_TRADE_MODE_DEMO,
+        ),
+    )
+    monkeypatch.setattr(execution.mt5, "history_deals_get", lambda *args: None)
+    monkeypatch.setattr(execution.mt5, "shutdown", lambda: None)
+
+    with pytest.raises(
+        execution.MT5DemoExecutionError,
+        match="Daily loss could not be verified",
+    ):
+        execution.send_demo_market_order(**_order_kwargs())
 
 
 @pytest.mark.parametrize("symbol", ["XAUUSD", "XAUUSD.a", "GOLD"])

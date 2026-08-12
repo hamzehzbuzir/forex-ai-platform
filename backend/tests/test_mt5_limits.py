@@ -39,6 +39,9 @@ def add_mt5_account(
     number: str,
     *,
     maximum_open_trades: int = 1,
+    risk_per_trade_percent: float = 0.25,
+    maximum_daily_loss_percent: float = 2.0,
+    ai_trading_enabled: bool = False,
 ):
     return client.post(
         "/api/v1/mt5-accounts",
@@ -52,6 +55,9 @@ def add_mt5_account(
             "account_number": number,
             "trading_mode": "DEMO",
             "maximum_open_trades": maximum_open_trades,
+            "risk_per_trade_percent": risk_per_trade_percent,
+            "maximum_daily_loss_percent": maximum_daily_loss_percent,
+            "ai_trading_enabled": ai_trading_enabled,
             "trading_password": "not-stored",
         },
     )
@@ -154,6 +160,50 @@ def test_open_trade_limit_above_ten_is_rejected_for_every_plan(client):
         maximum_open_trades=11,
     )
 
+    assert rejected.status_code == 422
+
+
+def test_risk_limits_are_durable_and_validated(client):
+    token = create_user_and_token(
+        client,
+        email="durable-risk@example.com",
+        plan="STARTER",
+    )
+    created = add_mt5_account(
+        client,
+        token,
+        "225001",
+        risk_per_trade_percent=0.5,
+        maximum_daily_loss_percent=3.5,
+        ai_trading_enabled=True,
+    )
+
+    assert created.status_code == 201
+    assert created.json()["risk_per_trade_percent"] == 0.5
+    assert created.json()["maximum_daily_loss_percent"] == 3.5
+    assert created.json()["ai_trading_enabled"] is True
+
+    account_id = created.json()["id"]
+    updated = client.patch(
+        f"/api/v1/mt5-accounts/{account_id}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "risk_per_trade_percent": 0.75,
+            "maximum_daily_loss_percent": 4.0,
+            "ai_trading_enabled": False,
+        },
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["risk_per_trade_percent"] == 0.75
+    assert updated.json()["maximum_daily_loss_percent"] == 4.0
+    assert updated.json()["ai_trading_enabled"] is False
+
+    rejected = client.patch(
+        f"/api/v1/mt5-accounts/{account_id}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"risk_per_trade_percent": 1.25},
+    )
     assert rejected.status_code == 422
 
 

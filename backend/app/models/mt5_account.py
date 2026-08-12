@@ -48,6 +48,16 @@ class MT5Account(
             "AND maximum_open_trades <= 10",
             name="ck_mt5_accounts_maximum_open_trades",
         ),
+        CheckConstraint(
+            "risk_per_trade_percent >= 0.25 "
+            "AND risk_per_trade_percent <= 1.00",
+            name="ck_mt5_accounts_risk_per_trade_percent",
+        ),
+        CheckConstraint(
+            "maximum_daily_loss_percent >= 1.00 "
+            "AND maximum_daily_loss_percent <= 10.00",
+            name="ck_mt5_accounts_maximum_daily_loss_percent",
+        ),
     )
 
     user_id: Mapped[UUID] = mapped_column(
@@ -190,6 +200,29 @@ class MT5Account(
         Integer,
         default=10,
         server_default="10",
+        nullable=False,
+    )
+
+    # User-selected safety ceilings. The runner reads these values directly
+    # from PostgreSQL before analysis and immediately before order execution.
+    risk_per_trade_percent: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2),
+        default=Decimal("0.25"),
+        server_default="0.25",
+        nullable=False,
+    )
+
+    maximum_daily_loss_percent: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2),
+        default=Decimal("2.00"),
+        server_default="2.00",
+        nullable=False,
+    )
+
+    ai_trading_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="false",
         nullable=False,
     )
 

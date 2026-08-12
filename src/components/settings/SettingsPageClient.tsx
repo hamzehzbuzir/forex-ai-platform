@@ -10,7 +10,6 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Bell,
   Bot,
   BrainCircuit,
   Check,
@@ -48,8 +47,6 @@ import {
 
 type StoredSettings = {
   aiTradingEnabled: boolean;
-  notificationsEnabled: boolean;
-  confidenceThreshold: number;
   riskPerTrade: number;
   dailyLossLimit: number;
   maximumOpenTrades: number;
@@ -57,10 +54,8 @@ type StoredSettings = {
 
 const defaultSettings: StoredSettings = {
   aiTradingEnabled: false,
-  notificationsEnabled: true,
-  confidenceThreshold: 70,
-  riskPerTrade: 1,
-  dailyLossLimit: 4,
+  riskPerTrade: 0.25,
+  dailyLossLimit: 2,
   maximumOpenTrades: 1,
 };
 
@@ -129,15 +124,17 @@ export default function SettingsPageClient() {
       // maximumOpenTrades is safety-critical.
       // PostgreSQL is the source of truth.
       if (response.accounts.length > 0) {
-        const backendLimit =
-          response.accounts[0].maximum_open_trades;
+        const backendAccount = response.accounts[0];
 
         setSettings((current) => ({
           ...current,
           maximumOpenTrades: Math.min(
-            backendLimit,
+            backendAccount.maximum_open_trades,
             MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
           ),
+          riskPerTrade: backendAccount.risk_per_trade_percent,
+          dailyLossLimit: backendAccount.maximum_daily_loss_percent,
+          aiTradingEnabled: backendAccount.ai_trading_enabled,
         }));
       }
     } catch (error) {
@@ -232,6 +229,12 @@ export default function SettingsPageClient() {
               body: JSON.stringify({
                 maximum_open_trades:
                   maximumOpenTrades,
+                risk_per_trade_percent:
+                  settings.riskPerTrade,
+                maximum_daily_loss_percent:
+                  settings.dailyLossLimit,
+                ai_trading_enabled:
+                  settings.aiTradingEnabled,
               }),
             },
           ),
@@ -288,6 +291,12 @@ export default function SettingsPageClient() {
           trading_mode: tradingMode,
           maximum_open_trades:
             settings.maximumOpenTrades,
+          risk_per_trade_percent:
+            settings.riskPerTrade,
+          maximum_daily_loss_percent:
+            settings.dailyLossLimit,
+          ai_trading_enabled:
+            settings.aiTradingEnabled,
           trading_password: accountPassword,
         }),
       });
@@ -534,15 +543,6 @@ export default function SettingsPageClient() {
               updateSetting("aiTradingEnabled", !settings.aiTradingEnabled)
             }
           />
-          <RangeSetting
-            title={t("settings.minimumConfidence")}
-            value={`${settings.confidenceThreshold}%`}
-            min={70}
-            max={95}
-            step={1}
-            numberValue={settings.confidenceThreshold}
-            onChange={(value) => updateSetting("confidenceThreshold", value)}
-          />
           <button
             type="button"
             onClick={() => updateSetting("aiTradingEnabled", false)}
@@ -563,7 +563,7 @@ export default function SettingsPageClient() {
             title={t("settings.riskPerTrade")}
             value={`${settings.riskPerTrade.toFixed(2)}%`}
             min={0.25}
-            max={3}
+            max={1}
             step={0.25}
             numberValue={settings.riskPerTrade}
             onChange={(value) => updateSetting("riskPerTrade", value)}
@@ -594,21 +594,12 @@ export default function SettingsPageClient() {
           <p className="mt-1 text-[10px] leading-5 text-[#8294af]">
             {t("settings.concurrentTradeRule")}
           </p>
+          <p className="mt-1 text-[10px] leading-5 text-[#4f8cff]">
+            {t("settings.riskLimitsEnforced")}
+          </p>
           <p className="mt-1 text-[10px] leading-5 text-[#ffad32]">
             {t("settings.goldMinimumRule")}
           </p>
-        </section>
-
-        <section className="rounded-[22px] border border-[#1d2c45] bg-[#0c1628] p-4">
-          <SettingToggle
-            icon={<Bell size={18} />}
-            title={t("settings.notifications")}
-            subtitle={t("settings.notificationsSubtitle")}
-            enabled={settings.notificationsEnabled}
-            onToggle={() =>
-              updateSetting("notificationsEnabled", !settings.notificationsEnabled)
-            }
-          />
         </section>
 
         <section className="rounded-[22px] border border-[#1d2c45] bg-[#0c1628] p-4">

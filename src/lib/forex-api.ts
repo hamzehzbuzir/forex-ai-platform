@@ -42,6 +42,9 @@ export type MT5Account = {
   trading_mode: TradingMode;
   connection_status: ConnectionStatus;
   maximum_open_trades: number;
+  risk_per_trade_percent: number;
+  maximum_daily_loss_percent: number;
+  ai_trading_enabled: boolean;
 
   broker_company: string | null;
   currency: string | null;

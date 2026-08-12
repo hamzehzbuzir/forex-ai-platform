@@ -43,6 +43,22 @@ class MT5AccountCreate(BaseModel):
         le=MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
     )
 
+    risk_per_trade_percent: float = Field(
+        default=0.25,
+        ge=0.25,
+        le=1.0,
+        multiple_of=0.25,
+    )
+
+    maximum_daily_loss_percent: float = Field(
+        default=2.0,
+        ge=1.0,
+        le=10.0,
+        multiple_of=0.5,
+    )
+
+    ai_trading_enabled: bool = False
+
     trading_password: str = Field(
         min_length=1,
         max_length=256,
@@ -73,6 +89,22 @@ class MT5AccountUpdate(BaseModel):
         le=MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
     )
 
+    risk_per_trade_percent: float | None = Field(
+        default=None,
+        ge=0.25,
+        le=1.0,
+        multiple_of=0.25,
+    )
+
+    maximum_daily_loss_percent: float | None = Field(
+        default=None,
+        ge=1.0,
+        le=10.0,
+        multiple_of=0.5,
+    )
+
+    ai_trading_enabled: bool | None = None
+
 
 class MT5ConnectRequest(BaseModel):
     trading_password: str = Field(
@@ -98,6 +130,9 @@ class MT5AccountResponse(BaseModel):
     trading_mode: TradingMode
     connection_status: ConnectionStatus
     maximum_open_trades: int
+    risk_per_trade_percent: float
+    maximum_daily_loss_percent: float
+    ai_trading_enabled: bool
     created_at: datetime
     updated_at: datetime
     last_connected_at: datetime | None

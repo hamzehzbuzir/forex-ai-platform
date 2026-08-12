@@ -81,6 +81,13 @@ def account_response(
         maximum_open_trades=(
             account.maximum_open_trades
         ),
+        risk_per_trade_percent=float(
+            account.risk_per_trade_percent
+        ),
+        maximum_daily_loss_percent=float(
+            account.maximum_daily_loss_percent
+        ),
+        ai_trading_enabled=account.ai_trading_enabled,
         created_at=account.created_at,
         updated_at=account.updated_at,
         last_connected_at=(
@@ -636,6 +643,13 @@ async def create_mt5_account(
         maximum_open_trades=(
             payload.maximum_open_trades
         ),
+        risk_per_trade_percent=_decimal(
+            payload.risk_per_trade_percent
+        ),
+        maximum_daily_loss_percent=_decimal(
+            payload.maximum_daily_loss_percent
+        ),
+        ai_trading_enabled=payload.ai_trading_enabled,
         connection_status=(
             ConnectionStatus.CONNECTED
         ),
@@ -1005,6 +1019,11 @@ async def update_mt5_account(
     for field_name, value in values.items():
         if isinstance(value, str):
             value = value.strip()
+        if field_name in {
+            "risk_per_trade_percent",
+            "maximum_daily_loss_percent",
+        } and value is not None:
+            value = _decimal(value)
         setattr(account, field_name, value)
 
     await db.commit()

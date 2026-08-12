@@ -2,55 +2,54 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import datetime, timezone
-from decimal import Decimal
 import inspect
 import os
 import time
+from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
 import MetaTrader5 as mt5
-
 from sqlalchemy import select
-
-from app.core.security import decrypt_text
-
-from app.database.session import (
-    AsyncSessionLocal,
-)
-
 
 from app.api.routes.mt5_accounts import (
     apply_mt5_snapshot,
     sync_mt5_position_snapshots,
 )
-
-from app.services.mt5_service import (
-    MT5AccountSnapshot,
-    MT5PositionData,
+from app.core.security import decrypt_text
+from app.database.session import (
+    AsyncSessionLocal,
 )
-
 from app.models.ai_learning_sample import (
     AILearningSample,
 )
-
 from app.models.ai_trade_decision import (
     AITradeDecision,
 )
-
 from app.models.mt5_account import (
     MT5Account,
 )
-
 from app.models.user import (
     User,
 )
-
+from app.services.ai_decision_explanation import (
+    DecisionExplanation,
+)
 from app.services.ai_engine_adapter import (
     AIEngineAdapter,
 )
-
+from app.services.ai_learning_service import (
+    attach_mt5_trade_ticket,
+    mark_decision_status,
+    save_ai_trade_decision,
+)
+from app.services.ai_model_training import (
+    maybe_train_candidate,
+)
+from app.services.ai_post_trade_diagnosis import (
+    diagnose_closed_trade,
+)
 from app.services.ai_strategy_schedule import (
     STRATEGY_SCHEDULES,
     StrategySchedule,
@@ -60,27 +59,42 @@ from app.services.ai_strategy_schedule import (
     validate_strategy_schedules,
     watcher_timeframes,
 )
-
-from app.services.ai_learning_service import (
-    attach_mt5_trade_ticket,
-    mark_decision_status,
-    save_ai_trade_decision,
+from app.services.ai_trade_excursion_recovery import (
+    PARTIAL_RECOVERED_TRADE,
+    apply_excursion_recovery_policy,
+    classify_excursion_recovery,
 )
-
-from app.services.ai_post_trade_diagnosis import (
-    diagnose_closed_trade,
+from app.services.ai_trade_excursion_state import (
+    clear_trade_excursion_state,
+    load_trade_excursion_state,
+    save_trade_excursion_state,
 )
-
-from app.services.ai_decision_explanation import (
-    DecisionExplanation,
+from app.services.ai_trade_excursion_tracker import (
+    TradeExcursionTracker,
 )
-
+from app.services.economic_news_guard import (
+    EconomicNewsGuard,
+)
+from app.services.mt5_closed_candle_watcher import (
+    NewClosedCandleWatcher,
+)
+from app.services.mt5_demo_execution import (
+    MT5DemoExecutionError,
+    send_demo_market_order,
+)
+from app.services.mt5_demo_trade_management import (
+    manage_demo_position,
+)
+from app.services.mt5_multi_timeframe import (
+    MT5MultiTimeframeError,
+    read_multi_timeframe_candles,
+)
+from app.services.mt5_service import (
+    MT5AccountSnapshot,
+    MT5PositionData,
+)
 from app.services.precision_sl_tp import (
     build_precision_sl_tp_plan,
-)
-
-from app.services.ai_model_training import (
-    maybe_train_candidate,
 )
 from app.services.subscription_entitlements import (
     entitlements_for,
@@ -89,44 +103,6 @@ from app.services.subscription_entitlements import (
 from app.services.windows_named_mutex import (
     WindowsNamedMutex,
 )
-
-from app.services.ai_trade_excursion_recovery import (
-    PARTIAL_RECOVERED_TRADE,
-    apply_excursion_recovery_policy,
-    classify_excursion_recovery,
-)
-
-from app.services.ai_trade_excursion_tracker import (
-    TradeExcursionTracker,
-)
-
-from app.services.ai_trade_excursion_state import (
-    clear_trade_excursion_state,
-    load_trade_excursion_state,
-    save_trade_excursion_state,
-)
-
-from app.services.economic_news_guard import (
-    EconomicNewsGuard,
-)
-
-from app.services.mt5_closed_candle_watcher import (
-    NewClosedCandleWatcher,
-)
-
-from app.services.mt5_demo_execution import (
-    MT5DemoExecutionError,
-    send_demo_market_order,
-)
-from app.services.mt5_demo_trade_management import (
-    manage_demo_position,
-)
-
-from app.services.mt5_multi_timeframe import (
-    MT5MultiTimeframeError,
-    read_multi_timeframe_candles,
-)
-
 
 # ==================================================
 # FIRST-NIGHT CONTROL
@@ -173,7 +149,9 @@ MAX_LOT = 0.01
 
 MAX_OPEN_POSITIONS = 10
 
-MAX_RISK_PERCENT = 0.25
+DEFAULT_RISK_PER_TRADE_PERCENT = 0.25
+
+MAX_RISK_PERCENT = 1.00
 
 MAX_TOTAL_RISK_PERCENT = 1.00
 
@@ -309,6 +287,57 @@ async def load_dynamic_max_open_positions() -> int:
                 value,
             ),
         )
+
+
+async def load_dynamic_risk_limits() -> dict[str, float]:
+    """Load durable account risk limits from PostgreSQL."""
+    async with AsyncSessionLocal() as db:
+        account = await db.get(
+            MT5Account,
+            account_id_from_env(),
+        )
+
+        if account is None:
+            raise RuntimeError(
+                "Configured MT5 account does not exist in PostgreSQL."
+            )
+
+        risk_per_trade = float(
+            getattr(
+                account,
+                "risk_per_trade_percent",
+                DEFAULT_RISK_PER_TRADE_PERCENT,
+            )
+        )
+        maximum_daily_loss = float(
+            getattr(
+                account,
+                "maximum_daily_loss_percent",
+                2.0,
+            )
+        )
+        ai_trading_enabled = bool(
+            getattr(
+                account,
+                "ai_trading_enabled",
+                False,
+            )
+        )
+
+        if not 0.25 <= risk_per_trade <= MAX_RISK_PERCENT:
+            raise RuntimeError(
+                "Stored risk per trade is outside the enforced 0.25%-1.00% range."
+            )
+        if not 1.0 <= maximum_daily_loss <= 10.0:
+            raise RuntimeError(
+                "Stored daily loss limit is outside the enforced 1.00%-10.00% range."
+            )
+
+        return {
+            "risk_per_trade_percent": risk_per_trade,
+            "maximum_daily_loss_percent": maximum_daily_loss,
+            "ai_trading_enabled": ai_trading_enabled,
+        }
 
 
 async def load_demo_account():
@@ -666,6 +695,7 @@ def build_candidate(
     batch,
     analysis_data: dict[str, Any],
     schedule: StrategySchedule,
+    max_risk_percent: float,
 ) -> dict[str, Any] | None:
 
     strategy_name = schedule.strategy_name
@@ -1029,7 +1059,7 @@ def build_candidate(
 
     if (
         risk_percent
-        > MAX_RISK_PERCENT
+        > max_risk_percent
     ):
 
         print(
@@ -1282,6 +1312,10 @@ def build_candidate(
             risk_percent
         ),
 
+        "risk_limit_percent": (
+            max_risk_percent
+        ),
+
         "equity": (
             equity
         ),
@@ -1415,6 +1449,15 @@ async def scan_symbol(
         dict[str, Any]
     ] = []
 
+    risk_limits = await load_dynamic_risk_limits()
+
+    if not risk_limits["ai_trading_enabled"]:
+        print(
+            f"[{symbol}] AI PAUSED | "
+            "PostgreSQL account safety switch is off."
+        )
+        return None
+
 
     for schedule in schedules:
 
@@ -1447,6 +1490,12 @@ async def scan_symbol(
                     analysis_data=data,
 
                     schedule=schedule,
+
+                    max_risk_percent=(
+                        risk_limits[
+                            "risk_per_trade_percent"
+                        ]
+                    ),
                 )
             )
 
@@ -1755,7 +1804,9 @@ async def persist_decision(
                     ),
 
                     "max_risk_percent": (
-                        MAX_RISK_PERCENT
+                        candidate[
+                            "risk_limit_percent"
+                        ]
                     ),
 
                     "max_lot": (
@@ -4298,6 +4349,15 @@ async def execute_candidate(
 
         return
 
+    risk_limits = await load_dynamic_risk_limits()
+
+    if not risk_limits["ai_trading_enabled"]:
+        print(
+            f"[{symbol}] AI PAUSED | "
+            "Execution blocked by the PostgreSQL account safety switch."
+        )
+        return
+
     # ------------------------------------------------
     # DECISION MUST BE DURABLE BEFORE EXECUTION.
     # ------------------------------------------------
@@ -4431,7 +4491,19 @@ async def execute_candidate(
                 ),
 
                 max_risk_percent=(
-                    MAX_RISK_PERCENT
+                    risk_limits[
+                        "risk_per_trade_percent"
+                    ]
+                ),
+
+                maximum_daily_loss_percent=(
+                    risk_limits[
+                        "maximum_daily_loss_percent"
+                    ]
+                ),
+
+                maximum_total_open_risk_percent=(
+                    MAX_TOTAL_RISK_PERCENT
                 ),
             )
         )
@@ -5008,7 +5080,7 @@ async def run_live(
 
     print(
         "Max risk      :",
-        f"{MAX_RISK_PERCENT}%"
+        "TRADER CHOICE (0.25%-1.00%)"
     )
 
     print(
