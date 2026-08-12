@@ -1,12 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
 from threading import Lock
 from uuid import UUID
 
 import MetaTrader5 as mt5
 
+from app.core.trading_limits import (
+    MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
+    MINIMUM_OPEN_TRADES_PER_ACCOUNT,
+)
+from app.services.instrument_access_policy import (
+    gold_account_access_decision,
+)
 from app.services.mt5_demo_order_check import (
     _select_filling_mode,
     _validate_volume,
@@ -232,14 +239,15 @@ def send_demo_market_order(
     )
 
     if not (
-        1
+        MINIMUM_OPEN_TRADES_PER_ACCOUNT
         <= max_open_positions
-        <= 4
+        <= MAXIMUM_OPEN_TRADES_PER_ACCOUNT
     ):
 
         raise MT5DemoExecutionError(
-            "DEMO learning runner allows "
-            "between 1 and 4 open positions."
+            "DEMO learning runner allows between "
+            f"{MINIMUM_OPEN_TRADES_PER_ACCOUNT} and "
+            f"{MAXIMUM_OPEN_TRADES_PER_ACCOUNT} open positions."
         )
 
 
@@ -407,6 +415,23 @@ def send_demo_market_order(
 
                 raise MT5DemoExecutionError(
                     "Expert/API trading disabled."
+                )
+
+
+            instrument_access = gold_account_access_decision(
+                symbol=symbol,
+                balance=getattr(account, "balance", None),
+                equity=getattr(account, "equity", None),
+                currency=getattr(account, "currency", None),
+            )
+
+
+            if not instrument_access.allowed:
+
+                raise MT5DemoExecutionError(
+                    "HARD BLOCK: "
+                    f"{instrument_access.reason_code}. "
+                    f"{instrument_access.message}"
                 )
 
 

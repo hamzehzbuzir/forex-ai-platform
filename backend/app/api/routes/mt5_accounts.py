@@ -52,9 +52,6 @@ from app.services.mt5_trade_analytics import (
 from app.services.mt5_trade_reconstruction import (
     reconstruct_closed_trades,
 )
-from app.services.subscription_entitlements import (
-    entitlements_for,
-)
 
 router = APIRouter(
     prefix="/mt5-accounts",
@@ -582,17 +579,6 @@ async def create_mt5_account(
     current_user: CurrentUser,
     db: DatabaseSession,
 ) -> MT5AccountDetailResponse:
-    plan_entitlements = entitlements_for(current_user.plan)
-
-    if payload.maximum_open_trades > plan_entitlements.maximum_open_trades:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                f"{current_user.plan.value} allows at most "
-                f"{plan_entitlements.maximum_open_trades} open trade(s)."
-            ),
-        )
-
     count_result = await db.execute(
         select(func.count(MT5Account.id)).where(
             MT5Account.user_id
@@ -1015,18 +1001,6 @@ async def update_mt5_account(
     values = payload.model_dump(
         exclude_unset=True
     )
-
-    requested_maximum = values.get("maximum_open_trades")
-    if requested_maximum is not None:
-        plan_maximum = entitlements_for(current_user.plan).maximum_open_trades
-        if int(requested_maximum) > plan_maximum:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    f"{current_user.plan.value} allows at most "
-                    f"{plan_maximum} open trade(s)."
-                ),
-            )
 
     for field_name, value in values.items():
         if isinstance(value, str):

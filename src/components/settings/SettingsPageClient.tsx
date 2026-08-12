@@ -64,11 +64,7 @@ const defaultSettings: StoredSettings = {
   maximumOpenTrades: 1,
 };
 
-const maximumOpenTradesByPlan = {
-  STARTER: 1,
-  PRO: 3,
-  ULTIMATE: 5,
-} as const;
+const MAXIMUM_OPEN_TRADES_PER_ACCOUNT = 10;
 
 export default function SettingsPageClient() {
   const router = useRouter();
@@ -102,10 +98,6 @@ export default function SettingsPageClient() {
   const [isWorking, setIsWorking] = useState(false);
 
   const settingsKey = user ? `forex-ai-trading-settings:${user.id}` : "";
-  const planMaximumOpenTrades = user
-    ? maximumOpenTradesByPlan[user.plan]
-    : 1;
-
   const connectedCount = useMemo(
     () =>
       accountsData.accounts.filter(
@@ -144,7 +136,7 @@ export default function SettingsPageClient() {
           ...current,
           maximumOpenTrades: Math.min(
             backendLimit,
-            planMaximumOpenTrades,
+            MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
           ),
         }));
       }
@@ -157,7 +149,7 @@ export default function SettingsPageClient() {
     } finally {
       setIsLoading(false);
     }
-  }, [planMaximumOpenTrades, syncLegacyConnectionIndicator]);
+  }, [syncLegacyConnectionIndicator]);
 
   useEffect(() => {
     if (!user) return;
@@ -176,7 +168,7 @@ export default function SettingsPageClient() {
           ...parsed,
           maximumOpenTrades: Math.min(
             Math.max(1, Math.trunc(parsed.maximumOpenTrades)),
-            planMaximumOpenTrades,
+            MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
           ),
         });
       } catch {
@@ -185,7 +177,7 @@ export default function SettingsPageClient() {
     }
 
     void loadAccounts();
-  }, [loadAccounts, planMaximumOpenTrades, user]);
+  }, [loadAccounts, user]);
 
   function updateSetting<Key extends keyof StoredSettings>(
     key: Key,
@@ -208,10 +200,10 @@ export default function SettingsPageClient() {
 
     if (
       maximumOpenTrades < 1 ||
-      maximumOpenTrades > planMaximumOpenTrades
+      maximumOpenTrades > MAXIMUM_OPEN_TRADES_PER_ACCOUNT
     ) {
       setErrorMessage(
-        `Maximum open trades for ${user?.plan ?? "this plan"} must be between 1 and ${planMaximumOpenTrades}.`,
+        `Maximum simultaneous open trades must be between 1 and ${MAXIMUM_OPEN_TRADES_PER_ACCOUNT}.`,
       );
       return;
     }
@@ -580,7 +572,7 @@ export default function SettingsPageClient() {
             title={t("settings.dailyLossLimit")}
             value={`${settings.dailyLossLimit.toFixed(1)}%`}
             min={1}
-            max={planMaximumOpenTrades}
+            max={10}
             step={0.5}
             numberValue={settings.dailyLossLimit}
             onChange={(value) => updateSetting("dailyLossLimit", value)}
@@ -595,14 +587,15 @@ export default function SettingsPageClient() {
             onChange={(value) =>
               updateSetting(
                 "maximumOpenTrades",
-                Math.min(value, planMaximumOpenTrades),
+                Math.min(value, MAXIMUM_OPEN_TRADES_PER_ACCOUNT),
               )
             }
           />
           <p className="mt-1 text-[10px] leading-5 text-[#8294af]">
-            {user.plan} allows up to {planMaximumOpenTrades} concurrent open
-            trade{planMaximumOpenTrades === 1 ? "" : "s"}. Profit is never
-            guaranteed by a higher limit.
+            {t("settings.concurrentTradeRule")}
+          </p>
+          <p className="mt-1 text-[10px] leading-5 text-[#ffad32]">
+            {t("settings.goldMinimumRule")}
           </p>
         </section>
 
@@ -776,6 +769,39 @@ export default function SettingsPageClient() {
                 selectedAccount.last_connected_at
                   ? new Date(selectedAccount.last_connected_at).toLocaleString()
                   : "Never"
+              }
+            />
+            <Detail
+              label="Balance"
+              value={
+                selectedAccount.balance == null
+                  ? "Unavailable"
+                  : `${selectedAccount.balance.toFixed(2)} ${selectedAccount.currency ?? ""}`.trim()
+              }
+            />
+            <Detail
+              label="Equity"
+              value={
+                selectedAccount.equity == null
+                  ? "Unavailable"
+                  : `${selectedAccount.equity.toFixed(2)} ${selectedAccount.currency ?? ""}`.trim()
+              }
+            />
+            <Detail
+              label="Simultaneous AI trades"
+              value={`${selectedAccount.maximum_open_trades} / ${MAXIMUM_OPEN_TRADES_PER_ACCOUNT}`}
+            />
+            <Detail
+              label="Gold access"
+              value={
+                selectedAccount.currency !== "USD"
+                  ? "USD verification required"
+                  : selectedAccount.balance != null &&
+                      selectedAccount.equity != null &&
+                      selectedAccount.balance >= 200 &&
+                      selectedAccount.equity >= 200
+                    ? "Eligible"
+                    : "Blocked below $200"
               }
             />
           </div>

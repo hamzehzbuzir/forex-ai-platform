@@ -25,9 +25,10 @@ const plans: Array<{
     accounts: 1,
     features: [
       "1 MT5 account",
-      "2 research strategies",
-      "Manual research signals",
-      "Maximum 1 open trade",
+      "3 research strategies",
+      "Flagship Gold Scalp candidate access",
+      "Demo AI after strategy validation",
+      "Choose 1–10 simultaneous trades per account",
     ],
   },
   {
@@ -37,10 +38,11 @@ const plans: Array<{
     popular: true,
     features: [
       "2 MT5 accounts",
-      "4 research strategies",
+      "5 research strategies",
+      "Flagship Gold Scalp candidate access",
       "Demo automation after validation",
       "Advanced analytics",
-      "Maximum 3 open trades",
+      "Choose 1–10 simultaneous trades per account",
     ],
   },
   {
@@ -49,10 +51,11 @@ const plans: Array<{
     accounts: 5,
     features: [
       "5 MT5 accounts",
-      "All 6 research strategies",
+      "All 7 research strategies",
+      "Flagship Gold Scalp candidate access",
       "Multi-timeframe and zone analysis",
       "Advanced learning insights",
-      "Maximum 5 open trades",
+      "Choose 1–10 simultaneous trades per account",
     ],
   },
 ];
@@ -65,7 +68,7 @@ export default function SubscriptionPageClient() {
     <div className="pb-10">
       <ProfilePageHeader
         title="Subscription"
-        subtitle="Review your database subscription and MT5 account limit."
+        subtitle="Your plan controls how many MT5 accounts can run AI."
       />
 
       <section className="mt-5 rounded-[24px] border border-[#00d9b5]/25 bg-[#00d9b5]/5 p-5">
@@ -152,8 +155,9 @@ export default function SubscriptionPageClient() {
       <div className="mt-5 flex items-start gap-3 rounded-[20px] border border-[#4f8cff]/20 bg-[#4f8cff]/5 p-4">
         <ShieldCheck size={19} className="mt-0.5 shrink-0 text-[#4f8cff]" />
         <p className="text-[10px] leading-5 text-[#8294af]">
-          Higher plans unlock more validated tools and capacity; they never
-          guarantee higher profit. Automated execution remains blocked for any
+          Every plan can choose up to 10 simultaneous AI trades per account.
+          Plans change the number of AI account slots and may unlock additional
+          validated tools; they never guarantee higher profit. Automated execution remains blocked for any
           strategy that has not passed backtest, walk-forward/OOS, and isolated
           demo validation. Plan changes stay disabled until verified billing
           webhooks are connected.

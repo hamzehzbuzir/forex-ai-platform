@@ -14,7 +14,6 @@ PLAN_RANK = {
 @dataclass(frozen=True)
 class PlanEntitlements:
     account_limit: int
-    maximum_open_trades: int
     automated_demo_trading: bool
     advanced_learning_insights: bool
 
@@ -22,19 +21,16 @@ class PlanEntitlements:
 PLAN_ENTITLEMENTS = {
     SubscriptionPlan.STARTER: PlanEntitlements(
         account_limit=1,
-        maximum_open_trades=1,
-        automated_demo_trading=False,
+        automated_demo_trading=True,
         advanced_learning_insights=False,
     ),
     SubscriptionPlan.PRO: PlanEntitlements(
         account_limit=2,
-        maximum_open_trades=3,
         automated_demo_trading=True,
         advanced_learning_insights=False,
     ),
     SubscriptionPlan.ULTIMATE: PlanEntitlements(
         account_limit=5,
-        maximum_open_trades=5,
         automated_demo_trading=True,
         advanced_learning_insights=True,
     ),
@@ -52,8 +48,11 @@ class StrategyEntitlement:
 
 
 # Access is cumulative by plan, but validation is a separate mandatory gate.
-# None of the current six strategies has enough evidence for paid auto-trading.
+# None of the current strategies has enough evidence for paid auto-trading.
 STRATEGY_ENTITLEMENTS = {
+    # Flagship candidate: research access is intentionally available from
+    # Starter upward. Demo execution remains blocked by the validation gate.
+    "gold_scalp_video_strategy": StrategyEntitlement(SubscriptionPlan.STARTER),
     "rsi_bollinger_mean_reversion": StrategyEntitlement(SubscriptionPlan.STARTER),
     "macd_momentum": StrategyEntitlement(SubscriptionPlan.STARTER),
     "volatility_squeeze_breakout": StrategyEntitlement(SubscriptionPlan.PRO),

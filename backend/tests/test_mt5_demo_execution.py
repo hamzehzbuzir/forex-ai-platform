@@ -27,14 +27,22 @@ def _terminal() -> SimpleNamespace:
     )
 
 
-def _account(*, trade_mode: int) -> SimpleNamespace:
+def _account(
+    *,
+    trade_mode: int,
+    balance: float = 10_000.0,
+    equity: float = 10_000.0,
+    currency: str = "USD",
+) -> SimpleNamespace:
     return SimpleNamespace(
         login=123456,
         server="Demo-Server",
         trade_mode=trade_mode,
         trade_allowed=True,
         trade_expert=True,
-        equity=10_000.0,
+        balance=balance,
+        equity=equity,
+        currency=currency,
     )
 
 
@@ -155,7 +163,10 @@ def test_demo_order_runs_checks_and_returns_trade_tickets(monkeypatch):
     monkeypatch.setattr(execution.mt5, "order_send", order_send)
     monkeypatch.setattr(execution.mt5, "shutdown", lambda: None)
 
-    result = execution.send_demo_market_order(**_order_kwargs())
+    result = execution.send_demo_market_order(
+        **_order_kwargs(),
+        max_open_positions=10,
+    )
 
     assert result.accepted is True
     assert result.execution_state == "OPEN"
@@ -167,3 +178,76 @@ def test_demo_order_runs_checks_and_returns_trade_tickets(monkeypatch):
     assert sent_requests[0]["magic"] == 560011
     assert sent_requests[0]["sl"] == 1.099
     assert sent_requests[0]["tp"] == 1.102
+
+
+@pytest.mark.parametrize("symbol", ["XAUUSD", "XAUUSD.a", "GOLD"])
+def test_gold_is_blocked_below_two_hundred_dollars(monkeypatch, symbol):
+    order_sent = False
+
+    def order_send(request):
+        nonlocal order_sent
+        order_sent = True
+        raise AssertionError("order_send must not be called below the gold minimum")
+
+    kwargs = _order_kwargs()
+    kwargs["symbol"] = symbol
+
+    monkeypatch.setenv("ALLOW_DEMO_ORDERS", "true")
+    monkeypatch.setattr(execution.mt5, "initialize", lambda **kwargs: True)
+    monkeypatch.setattr(execution.mt5, "terminal_info", _terminal)
+    monkeypatch.setattr(
+        execution.mt5,
+        "account_info",
+        lambda: _account(
+            trade_mode=execution.mt5.ACCOUNT_TRADE_MODE_DEMO,
+            balance=199.99,
+            equity=205.0,
+        ),
+    )
+    monkeypatch.setattr(execution.mt5, "order_send", order_send)
+    monkeypatch.setattr(execution.mt5, "shutdown", lambda: None)
+
+    with pytest.raises(
+        execution.MT5DemoExecutionError,
+        match="GOLD_MINIMUM_ACCOUNT_VALUE",
+    ):
+        execution.send_demo_market_order(**kwargs)
+
+    assert order_sent is False
+
+
+def test_gold_is_blocked_when_usd_value_cannot_be_verified(monkeypatch):
+    monkeypatch.setenv("ALLOW_DEMO_ORDERS", "true")
+    monkeypatch.setattr(execution.mt5, "initialize", lambda **kwargs: True)
+    monkeypatch.setattr(execution.mt5, "terminal_info", _terminal)
+    monkeypatch.setattr(
+        execution.mt5,
+        "account_info",
+        lambda: _account(
+            trade_mode=execution.mt5.ACCOUNT_TRADE_MODE_DEMO,
+            currency="EUR",
+        ),
+    )
+    monkeypatch.setattr(execution.mt5, "shutdown", lambda: None)
+
+    kwargs = _order_kwargs()
+    kwargs["symbol"] = "XAUUSD"
+
+    with pytest.raises(
+        execution.MT5DemoExecutionError,
+        match="GOLD_USD_VALUE_UNVERIFIED",
+    ):
+        execution.send_demo_market_order(**kwargs)
+
+
+def test_more_than_ten_simultaneous_positions_is_rejected(monkeypatch):
+    monkeypatch.setenv("ALLOW_DEMO_ORDERS", "true")
+
+    with pytest.raises(
+        execution.MT5DemoExecutionError,
+        match="between 1 and 10",
+    ):
+        execution.send_demo_market_order(
+            **_order_kwargs(),
+            max_open_positions=11,
+        )

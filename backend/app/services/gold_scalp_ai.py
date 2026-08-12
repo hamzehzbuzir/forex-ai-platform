@@ -16,18 +16,21 @@ currently confirmed from the training material / explanations.
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum
-from typing import Optional
+from enum import StrEnum
+
+STRATEGY_ID = "gold_scalp_video_strategy"
+MINIMUM_PLAN = "STARTER"
+VALIDATION_STATUS = "RESEARCH"
 
 
-class ZoneState(str, Enum):
+class ZoneState(StrEnum):
     FRESH = "FRESH"
     TESTED = "TESTED"
     INVALIDATED = "INVALIDATED"
     TRADED = "TRADED"
 
 
-class GoldScalpDecision(str, Enum):
+class GoldScalpDecision(StrEnum):
     WATCH = "WATCH"
     READY = "READY"
     REJECTED = "REJECTED"
@@ -50,7 +53,7 @@ class GoldScalpZone:
 
     # First test tracking.
     test_count: int = 0
-    first_touch_at: Optional[datetime] = None
+    first_touch_at: datetime | None = None
 
     # Only one trade may be taken from a call/setup.
     trade_taken: bool = False

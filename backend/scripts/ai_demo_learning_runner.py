@@ -290,10 +290,6 @@ async def load_dynamic_max_open_positions() -> int:
                 "Configured MT5 account owner does not exist."
             )
 
-        plan_maximum = entitlements_for(
-            user.plan
-        ).maximum_open_trades
-
         raw_value = getattr(
             account,
             "maximum_open_trades",
@@ -310,7 +306,6 @@ async def load_dynamic_max_open_positions() -> int:
             1,
             min(
                 MAX_OPEN_POSITIONS,
-                plan_maximum,
                 value,
             ),
         )
@@ -5031,7 +5026,7 @@ async def run_live(
 
     print(
         "Max positions  :",
-        MAX_OPEN_POSITIONS,
+        "TRADER CHOICE (1-10)",
     )
 
     print(

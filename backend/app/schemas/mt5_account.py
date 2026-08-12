@@ -11,6 +11,10 @@ from app.core.enums import (
     ConnectionStatus,
     TradingMode,
 )
+from app.core.trading_limits import (
+    MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
+    MINIMUM_OPEN_TRADES_PER_ACCOUNT,
+)
 
 
 class MT5AccountCreate(BaseModel):
@@ -35,8 +39,8 @@ class MT5AccountCreate(BaseModel):
 
     maximum_open_trades: int = Field(
         default=1,
-        ge=1,
-        le=10,
+        ge=MINIMUM_OPEN_TRADES_PER_ACCOUNT,
+        le=MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
     )
 
     trading_password: str = Field(
@@ -65,8 +69,8 @@ class MT5AccountUpdate(BaseModel):
 
     maximum_open_trades: int | None = Field(
         default=None,
-        ge=1,
-        le=10,
+        ge=MINIMUM_OPEN_TRADES_PER_ACCOUNT,
+        le=MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
     )
 
 
