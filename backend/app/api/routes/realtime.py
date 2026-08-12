@@ -25,6 +25,7 @@ router = APIRouter(
 
 STREAM_CHECK_SECONDS = 0.75
 HEARTBEAT_SECONDS = 20.0
+STREAM_FLUSH_PADDING = b":" + (b" " * 2048) + b"\n\n"
 
 
 def _serialize_marker(value: object) -> str | int | None:
@@ -100,6 +101,8 @@ async def _event_stream(
     user_id: UUID,
 ) -> AsyncIterator[bytes]:
     previous = await _activity_markers(user_id)
+    # Force reverse proxies to flush the streaming response immediately.
+    yield STREAM_FLUSH_PADDING
     yield _sse(
         "ready",
         {
@@ -128,7 +131,7 @@ async def _event_stream(
             previous = current
             elapsed_since_heartbeat = 0.0
         elif elapsed_since_heartbeat >= HEARTBEAT_SECONDS:
-            yield b": heartbeat\n\n"
+            yield STREAM_FLUSH_PADDING
             elapsed_since_heartbeat = 0.0
 
 
@@ -144,5 +147,6 @@ async def realtime_stream(
             "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
+            "Content-Encoding": "identity",
         },
     )

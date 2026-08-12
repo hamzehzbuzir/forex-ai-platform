@@ -48,10 +48,7 @@ function parseEventBlock(block: string) {
     }
   }
 
-  if (
-    !dataLines.length ||
-    !["ready", "update"].includes(eventName)
-  ) {
+  if (!dataLines.length || eventName !== "update") {
     return;
   }
 

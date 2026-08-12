@@ -42,6 +42,9 @@ function proxyApi(
     "X-ForexAI-Proxy-Secret",
     appProxySecret,
   );
+  if (incoming.pathname === "/api/v1/realtime/stream") {
+    proxiedRequest.headers.set("Accept-Encoding", "identity");
+  }
   return fetch(proxiedRequest);
 }
 
