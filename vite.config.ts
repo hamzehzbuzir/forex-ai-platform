@@ -12,6 +12,7 @@ const localBindingConfig = {
   r2_buckets: r2 ? [] : [],
   vars: {
     BACKEND_ORIGIN: process.env.BACKEND_ORIGIN ?? "",
+    APP_PROXY_SECRET: process.env.APP_PROXY_SECRET ?? "",
   },
 };
 

@@ -12,6 +12,7 @@ interface AssetFetcher {
 interface Env {
   ASSETS: AssetFetcher;
   BACKEND_ORIGIN?: string;
+  APP_PROXY_SECRET?: string;
   IMAGES: {
     input(stream: ReadableStream): {
       transform(options: Record<string, unknown>): {
@@ -29,10 +30,19 @@ interface ExecutionContext {
   passThroughOnException(): void;
 }
 
-function proxyApi(request: Request, backendOrigin: string): Promise<Response> {
+function proxyApi(
+  request: Request,
+  backendOrigin: string,
+  appProxySecret: string,
+): Promise<Response> {
   const incoming = new URL(request.url);
   const target = new URL(incoming.pathname + incoming.search, backendOrigin);
-  return fetch(new Request(target, request));
+  const proxiedRequest = new Request(target, request);
+  proxiedRequest.headers.set(
+    "X-ForexAI-Proxy-Secret",
+    appProxySecret,
+  );
+  return fetch(proxiedRequest);
 }
 
 function withSecurityHeaders(response: Response): Response {
@@ -56,13 +66,17 @@ const worker = {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith("/api/")) {
-      if (!env.BACKEND_ORIGIN) {
+      if (!env.BACKEND_ORIGIN || !env.APP_PROXY_SECRET) {
         return Response.json(
           { detail: "The ForexAI backend is not configured." },
           { status: 503 },
         );
       }
-      return proxyApi(request, env.BACKEND_ORIGIN);
+      return proxyApi(
+        request,
+        env.BACKEND_ORIGIN,
+        env.APP_PROXY_SECRET,
+      );
     }
 
     if (url.pathname === "/sw.js") {

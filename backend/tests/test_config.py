@@ -15,6 +15,7 @@ def _safe_production_settings() -> dict:
         "jwt_secret_key": "j" * 64,
         "app_encryption_key": "e" * 44,
         "frontend_origins": "https://app.example.com",
+        "app_proxy_secret": "p" * 64,
         "mt5_connector_mode": "real",
         "refresh_cookie_secure": True,
         "refresh_cookie_samesite": "none",
@@ -69,6 +70,7 @@ def test_unsafe_production_configuration_fails_closed():
             "refresh_cookie_secure": False,
             "expose_refresh_token": True,
             "mt5_connector_mode": "mock",
+            "app_proxy_secret": "short",
         }
     )
 

@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     app_encryption_key: str = Field(min_length=32)
 
     frontend_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    app_proxy_secret: str | None = None
     mt5_connector_mode: str = "mock"
 
     first_admin_email: str = "admin@forexai.local"
@@ -103,6 +104,8 @@ class Settings(BaseSettings):
             for origin in self.cors_origins
         ):
             problems.append("FRONTEND_ORIGINS must contain only deployed HTTPS origins")
+        if not self.app_proxy_secret or len(self.app_proxy_secret) < 32:
+            problems.append("APP_PROXY_SECRET must contain at least 32 characters")
         if not self.refresh_cookie_secure:
             problems.append("REFRESH_COOKIE_SECURE must be true")
         if self.expose_refresh_token:

@@ -1,11 +1,12 @@
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from hmac import compare_digest
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 import app.models  # noqa: F401
 from app.api.router import api_router
@@ -38,6 +39,9 @@ app = FastAPI(
     ),
     debug=settings.debug,
     lifespan=lifespan,
+    docs_url=None if settings.is_production else "/docs",
+    redoc_url=None if settings.is_production else "/redoc",
+    openapi_url=None if settings.is_production else "/openapi.json",
 )
 
 app.add_middleware(
@@ -69,6 +73,40 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class AppProxyOnlyMiddleware(BaseHTTPMiddleware):
+    async def dispatch(
+        self,
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        if not settings.is_production:
+            return await call_next(request)
+
+        health_path = f"{settings.api_v1_prefix}/health"
+        if (
+            request.url.path.startswith(f"{settings.api_v1_prefix}/")
+            and request.url.path != health_path
+        ):
+            supplied_secret = request.headers.get(
+                "X-ForexAI-Proxy-Secret",
+                "",
+            )
+            expected_secret = settings.app_proxy_secret or ""
+            if not expected_secret or not compare_digest(
+                supplied_secret,
+                expected_secret,
+            ):
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": "Direct API access is not allowed."
+                    },
+                )
+
+        return await call_next(request)
+
+
+app.add_middleware(AppProxyOnlyMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(
