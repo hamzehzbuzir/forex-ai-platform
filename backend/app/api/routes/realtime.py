@@ -44,6 +44,9 @@ async def _activity_markers(user_id: UUID) -> tuple[object, ...]:
                 select(func.max(MT5Account.updated_at))
                 .where(MT5Account.user_id == user_id)
                 .scalar_subquery(),
+                select(func.max(MT5Account.last_synced_at))
+                .where(MT5Account.user_id == user_id)
+                .scalar_subquery(),
                 select(func.count(MT5PositionSnapshot.id))
                 .where(MT5PositionSnapshot.user_id == user_id)
                 .scalar_subquery(),
@@ -79,13 +82,13 @@ def _topics_for_change(
 ) -> list[str]:
     topics: list[str] = []
 
-    if previous[0] != current[0]:
+    if previous[0:2] != current[0:2]:
         topics.append("accounts")
-    if previous[1:3] != current[1:3]:
+    if previous[2:4] != current[2:4]:
         topics.extend(("accounts", "positions"))
-    if previous[3:5] != current[3:5]:
+    if previous[4:6] != current[4:6]:
         topics.extend(("trades", "analytics"))
-    if previous[5:9] != current[5:9]:
+    if previous[6:10] != current[6:10]:
         topics.extend(("signals", "analytics"))
 
     return list(dict.fromkeys(topics))
