@@ -15,10 +15,15 @@ export default function PwaRegistration() {
       return;
     }
 
-    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
-      // The app remains fully usable in a normal browser tab when a browser
-      // or managed device policy disables service workers.
-    });
+    navigator.serviceWorker
+      .register("/sw.js", {
+        scope: "/",
+        updateViaCache: "none",
+      })
+      .catch(() => {
+        // The app remains fully usable in a normal browser tab when a browser
+        // or managed device policy disables service workers.
+      });
   }, []);
 
   return null;

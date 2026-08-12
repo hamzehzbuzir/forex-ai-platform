@@ -33,6 +33,34 @@ def test_safe_production_configuration_is_accepted():
     assert settings.is_production is True
 
 
+def test_production_api_can_run_with_mt5_disabled():
+    values = _safe_production_settings()
+    values["mt5_connector_mode"] = "disabled"
+
+    settings = Settings(
+        _env_file=None,
+        **values,
+    )
+
+    assert settings.mt5_connector_mode == "disabled"
+
+
+@pytest.mark.parametrize(
+    "managed_url",
+    [
+        "postgres://forexai:secret@db.example.com/forexai",
+        "postgresql://forexai:secret@db.example.com/forexai",
+    ],
+)
+def test_managed_postgres_urls_use_asyncpg(managed_url: str):
+    values = _safe_production_settings()
+    values["database_url"] = managed_url
+
+    settings = Settings(_env_file=None, **values)
+
+    assert settings.database_url.startswith("postgresql+asyncpg://")
+
+
 def test_unsafe_production_configuration_fails_closed():
     values = _safe_production_settings()
     values.update(

@@ -1,15 +1,13 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import os
 from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import MetaTrader5 as mt5
-
+from app.integrations.mt5 import mt5
 from app.schemas.ai_analysis import Candle
-
 
 DEFAULT_TERMINAL_PATH = (
     r"C:\Program Files\MetaTrader 5\terminal64.exe"

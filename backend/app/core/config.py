@@ -48,6 +48,19 @@ class Settings(BaseSettings):
             value = f"/{value}"
         return value.rstrip("/")
 
+    @field_validator("database_url")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        """Convert managed PostgreSQL URLs to SQLAlchemy's async driver URL."""
+        normalized = value.strip()
+        if normalized.startswith("postgres://"):
+            return "postgresql+asyncpg://" + normalized.removeprefix("postgres://")
+        if normalized.startswith("postgresql://"):
+            return "postgresql+asyncpg://" + normalized.removeprefix(
+                "postgresql://"
+            )
+        return normalized
+
     @field_validator("refresh_cookie_samesite")
     @classmethod
     def validate_cookie_samesite(cls, value: str) -> str:
@@ -62,8 +75,10 @@ class Settings(BaseSettings):
     @classmethod
     def validate_mt5_connector_mode(cls, value: str) -> str:
         normalized = value.strip().lower()
-        if normalized not in {"mock", "real"}:
-            raise ValueError("MT5_CONNECTOR_MODE must be mock or real.")
+        if normalized not in {"mock", "real", "disabled"}:
+            raise ValueError(
+                "MT5_CONNECTOR_MODE must be mock, real, or disabled."
+            )
         return normalized
 
     @model_validator(mode="after")
@@ -92,8 +107,8 @@ class Settings(BaseSettings):
             problems.append("REFRESH_COOKIE_SECURE must be true")
         if self.expose_refresh_token:
             problems.append("EXPOSE_REFRESH_TOKEN must be false")
-        if self.mt5_connector_mode != "real":
-            problems.append("MT5_CONNECTOR_MODE must be real")
+        if self.mt5_connector_mode == "mock":
+            problems.append("MT5_CONNECTOR_MODE must not be mock")
         if self.first_admin_password == "ChangeMe123!":
             problems.append("FIRST_ADMIN_PASSWORD must be changed")
         if self.first_admin_email.endswith(".local"):

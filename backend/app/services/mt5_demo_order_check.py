@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
 from threading import Lock
 
-import MetaTrader5 as mt5
+from app.integrations.mt5 import mt5
 
 
 class MT5DemoOrderCheckError(RuntimeError):

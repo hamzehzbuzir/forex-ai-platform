@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
@@ -167,6 +168,14 @@ export default function LoginForm() {
           Create an account
         </Link>
       </p>
+
+      <Link
+        href="/install"
+        className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#4f8cff]/30 bg-[#4f8cff]/5 text-xs font-bold text-[#8eb4ff] transition hover:bg-[#4f8cff]/10"
+      >
+        <Download size={16} />
+        Install ForexAI on your phone
+      </Link>
     </div>
   );
 }

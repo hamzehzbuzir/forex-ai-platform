@@ -7,8 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import MetaTrader5 as mt5
-
+from app.integrations.mt5 import mt5
 
 MAGIC = 560011
 MAX_MANAGED_VOLUME = 0.01

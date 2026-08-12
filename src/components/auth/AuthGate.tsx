@@ -14,10 +14,15 @@ import { ShieldCheck } from "lucide-react";
 
 import { useAuth } from "@/lib/auth-context";
 
-const PUBLIC_ROUTES = new Set([
+const AUTH_ROUTES = new Set([
   "/login",
   "/register",
   "/forgot-password",
+]);
+
+const PUBLIC_ROUTES = new Set([
+  ...AUTH_ROUTES,
+  "/install",
 ]);
 
 function AuthGateContent({
@@ -34,6 +39,7 @@ function AuthGateContent({
   } = useAuth();
 
   const isPublicRoute = PUBLIC_ROUTES.has(pathname);
+  const isAuthRoute = AUTH_ROUTES.has(pathname);
 
   useEffect(() => {
     if (isLoading) {
@@ -45,12 +51,13 @@ function AuthGateContent({
       return;
     }
 
-    if (isAuthenticated && isPublicRoute) {
+    if (isAuthenticated && isAuthRoute) {
       router.replace("/");
     }
   }, [
     isAuthenticated,
     isLoading,
+    isAuthRoute,
     isPublicRoute,
     router,
   ]);
@@ -61,7 +68,7 @@ function AuthGateContent({
 
   if (
     (!isAuthenticated && !isPublicRoute) ||
-    (isAuthenticated && isPublicRoute)
+    (isAuthenticated && isAuthRoute)
   ) {
     return <AuthLoadingScreen />;
   }

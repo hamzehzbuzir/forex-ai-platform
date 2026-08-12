@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import ProfilePageHeader from "@/components/profile/ProfilePageHeader";
+import { useLocalization } from "@/components/providers/localization-provider";
 import { useAuth } from "@/lib/auth-context";
 import { ForexApiError, apiRequest, type ApiUser } from "@/lib/forex-api";
 
@@ -38,7 +39,9 @@ const defaults: LocalPreferences = {
 
 export default function PreferencesPageClient() {
   const { user, refreshUser } = useAuth();
-  const [language, setLanguage] = useState("English");
+  const { locale, direction, setLanguagePreference, t } = useLocalization();
+  const isArabic = locale.toLowerCase().startsWith("ar");
+  const [language, setLanguage] = useState("auto");
   const [timezone, setTimezone] = useState("UTC");
   const [preferences, setPreferences] = useState<LocalPreferences>(defaults);
   const [message, setMessage] = useState("");
@@ -47,7 +50,13 @@ export default function PreferencesPageClient() {
 
   useEffect(() => {
     if (!user) return;
-    setLanguage(user.language);
+    const savedLanguage =
+      user.language === "English"
+        ? "en-US"
+        : user.language === "Arabic"
+          ? "ar-JO"
+          : user.language || "auto";
+    setLanguage(savedLanguage);
     setTimezone(user.timezone);
 
     const key = `forex-ai-preferences:${user.id}`;
@@ -87,13 +96,16 @@ export default function PreferencesPageClient() {
         JSON.stringify(preferences),
       );
       await refreshUser();
-      setMessage("Preferences saved successfully");
+      setLanguagePreference(language);
+      setMessage(isArabic ? "تم حفظ التفضيلات بنجاح" : "Preferences saved successfully");
       window.setTimeout(() => setMessage(""), 2500);
     } catch (error) {
       setErrorMessage(
         error instanceof ForexApiError
           ? error.message
-          : "Could not save preferences.",
+          : isArabic
+            ? "تعذر حفظ التفضيلات."
+            : "Could not save preferences.",
       );
     } finally {
       setIsSaving(false);
@@ -103,20 +115,28 @@ export default function PreferencesPageClient() {
   if (!user) return null;
 
   return (
-    <div className="pb-10">
+    <div dir={direction} className="pb-10">
       <ProfilePageHeader
-        title="Preferences"
-        subtitle="Save regional preferences to the backend and interface preferences locally."
+        title={isArabic ? "التفضيلات" : "Preferences"}
+        subtitle={
+          isArabic
+            ? "احفظ اللغة والمنطقة الزمنية وتفضيلات واجهة التطبيق."
+            : "Save regional preferences to the backend and interface preferences locally."
+        }
       />
 
       <section className="mt-5 rounded-[24px] border border-[#1d2c45] bg-[#0c1628] p-5">
         <div className="flex items-center gap-2">
           <Globe2 size={19} className="text-[#00d9b5]" />
-          <h2 className="font-bold">Regional Preferences</h2>
+          <h2 className="font-bold">
+            {isArabic ? "التفضيلات الإقليمية" : "Regional Preferences"}
+          </h2>
         </div>
         <div className="mt-5 space-y-4">
           <label className="block">
-            <span className="text-xs font-semibold text-[#b7c3d4]">Language</span>
+            <span className="text-xs font-semibold text-[#b7c3d4]">
+              {isArabic ? "اللغة" : "Language"}
+            </span>
             <div className="relative mt-2">
               <Languages
                 size={17}
@@ -124,16 +144,23 @@ export default function PreferencesPageClient() {
               />
               <select
                 value={language}
-                onChange={(event) => setLanguage(event.target.value)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setLanguage(value);
+                  setLanguagePreference(value);
+                }}
                 className="h-12 w-full appearance-none rounded-xl border border-[#1d2c45] bg-[#091323] pl-11 pr-4 text-sm text-white outline-none focus:border-[#00d9b5]/60"
               >
-                <option value="English">English</option>
-                <option value="Arabic">Arabic</option>
+                <option value="auto">{t("settings.deviceLanguage")}</option>
+                <option value="en-US">English</option>
+                <option value="ar-JO">العربية</option>
               </select>
             </div>
           </label>
           <label className="block">
-            <span className="text-xs font-semibold text-[#b7c3d4]">Time zone</span>
+            <span className="text-xs font-semibold text-[#b7c3d4]">
+              {isArabic ? "المنطقة الزمنية" : "Time zone"}
+            </span>
             <input
               value={timezone}
               onChange={(event) => setTimezone(event.target.value)}
@@ -147,18 +174,18 @@ export default function PreferencesPageClient() {
       <section className="mt-5 rounded-[24px] border border-[#1d2c45] bg-[#0c1628] p-5">
         <div className="flex items-center gap-2">
           <Moon size={19} className="text-[#4f8cff]" />
-          <h2 className="font-bold">Appearance</h2>
+          <h2 className="font-bold">{isArabic ? "المظهر" : "Appearance"}</h2>
         </div>
         <div className="mt-4 grid grid-cols-2 gap-3">
           <AppearanceOption
             icon={<Moon size={20} />}
-            label="Dark"
+            label={isArabic ? "داكن" : "Dark"}
             selected={preferences.appearance === "DARK"}
             onClick={() => updatePreference("appearance", "DARK")}
           />
           <AppearanceOption
             icon={<Monitor size={20} />}
-            label="System"
+            label={isArabic ? "حسب الجهاز" : "System"}
             selected={preferences.appearance === "SYSTEM"}
             onClick={() => updatePreference("appearance", "SYSTEM")}
           />
@@ -168,13 +195,13 @@ export default function PreferencesPageClient() {
       <section className="mt-5 rounded-[24px] border border-[#1d2c45] bg-[#0c1628] p-5">
         <div className="flex items-center gap-2">
           <Bell size={19} className="text-[#ffad32]" />
-          <h2 className="font-bold">Notifications</h2>
+          <h2 className="font-bold">{isArabic ? "الإشعارات" : "Notifications"}</h2>
         </div>
         <div className="mt-4 space-y-3">
           <PreferenceToggle
             icon={<Mail size={17} />}
-            title="Email notifications"
-            subtitle="Important platform and account messages."
+            title={isArabic ? "إشعارات البريد الإلكتروني" : "Email notifications"}
+            subtitle={isArabic ? "رسائل المنصة والحساب المهمة." : "Important platform and account messages."}
             enabled={preferences.emailNotifications}
             onToggle={() =>
               updatePreference("emailNotifications", !preferences.emailNotifications)
@@ -182,8 +209,8 @@ export default function PreferencesPageClient() {
           />
           <PreferenceToggle
             icon={<Smartphone size={17} />}
-            title="Push notifications"
-            subtitle="Alerts delivered to supported devices."
+            title={isArabic ? "إشعارات الهاتف" : "Push notifications"}
+            subtitle={isArabic ? "تنبيهات تصل إلى الأجهزة المدعومة." : "Alerts delivered to supported devices."}
             enabled={preferences.pushNotifications}
             onToggle={() =>
               updatePreference("pushNotifications", !preferences.pushNotifications)
@@ -191,8 +218,8 @@ export default function PreferencesPageClient() {
           />
           <PreferenceToggle
             icon={<Bell size={17} />}
-            title="Trade notifications"
-            subtitle="Signals, opened trades, and closed trades."
+            title={isArabic ? "إشعارات الصفقات" : "Trade notifications"}
+            subtitle={isArabic ? "الإشارات والصفقات المفتوحة والمغلقة." : "Signals, opened trades, and closed trades."}
             enabled={preferences.tradeNotifications}
             onToggle={() =>
               updatePreference("tradeNotifications", !preferences.tradeNotifications)
@@ -200,8 +227,8 @@ export default function PreferencesPageClient() {
           />
           <PreferenceToggle
             icon={<ShieldAlert size={17} />}
-            title="Risk notifications"
-            subtitle="Daily-loss, exposure, and safety alerts."
+            title={isArabic ? "إشعارات المخاطر" : "Risk notifications"}
+            subtitle={isArabic ? "تنبيهات الخسارة اليومية والتعرض والأمان." : "Daily-loss, exposure, and safety alerts."}
             enabled={preferences.riskNotifications}
             onToggle={() =>
               updatePreference("riskNotifications", !preferences.riskNotifications)
@@ -209,8 +236,8 @@ export default function PreferencesPageClient() {
           />
           <PreferenceToggle
             icon={<Mail size={17} />}
-            title="Weekly performance report"
-            subtitle="A weekly summary of trading performance."
+            title={isArabic ? "تقرير الأداء الأسبوعي" : "Weekly performance report"}
+            subtitle={isArabic ? "ملخص أسبوعي لأداء التداول." : "A weekly summary of trading performance."}
             enabled={preferences.weeklyReport}
             onToggle={() => updatePreference("weeklyReport", !preferences.weeklyReport)}
           />
@@ -236,11 +263,11 @@ export default function PreferencesPageClient() {
         ) : isSaving ? (
           <>
             <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#04120f]/30 border-t-[#04120f]" />
-            Saving...
+            {isArabic ? "جارٍ الحفظ..." : "Saving..."}
           </>
         ) : (
           <>
-            <Save size={18} /> Save Preferences
+            <Save size={18} /> {isArabic ? "حفظ التفضيلات" : "Save Preferences"}
           </>
         )}
       </button>

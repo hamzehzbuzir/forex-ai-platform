@@ -1,22 +1,21 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from decimal import Decimal
 import json
 import math
 import os
-from pathlib import Path
 import time
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
-
-import MetaTrader5 as mt5
 
 from app.ai.trend_momentum_engine import (
     ENGINE_VERSION,
     analyze_trend_momentum,
     resample_candles,
 )
+from app.integrations.mt5 import mt5
 from app.risk.engine_v16 import RiskEngineV16, RiskEvaluationInputV16
 from app.schemas.ai_analysis import Candle
 from app.services.mt5_history_service import (

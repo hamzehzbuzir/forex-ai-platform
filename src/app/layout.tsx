@@ -26,8 +26,15 @@ export const metadata: Metadata = {
     telephone: false,
   },
   icons: {
-    icon: "/icons/forexai-app.svg",
-    apple: "/icons/forexai-app.svg",
+    icon: [
+      { url: "/icons/forexai-app-64.png", sizes: "64x64", type: "image/png" },
+      { url: "/icons/forexai-app-192.png", sizes: "192x192", type: "image/png" },
+    ],
+    apple: {
+      url: "/icons/apple-touch-icon.png",
+      sizes: "180x180",
+      type: "image/png",
+    },
   },
 };
 

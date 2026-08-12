@@ -54,14 +54,36 @@ export function LocalizationProvider({
   }, []);
 
   useEffect(() => {
-    const resolved =
-      resolveLocale(languagePreference);
+    const applyLocale = () => {
+      const resolved = resolveLocale(languagePreference);
 
-    setLocale(resolved);
+      setLocale(resolved);
+      document.documentElement.lang = resolved;
+      document.documentElement.dir = getDirection(resolved);
+    };
 
-    document.documentElement.lang = resolved;
-    document.documentElement.dir =
-      getDirection(resolved);
+    applyLocale();
+
+    if (languagePreference.toLowerCase() !== AUTO_LOCALE) {
+      return;
+    }
+
+    const handleDeviceLanguageChange = () => applyLocale();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        applyLocale();
+      }
+    };
+
+    window.addEventListener("languagechange", handleDeviceLanguageChange);
+    window.addEventListener("focus", handleDeviceLanguageChange);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      window.removeEventListener("languagechange", handleDeviceLanguageChange);
+      window.removeEventListener("focus", handleDeviceLanguageChange);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, [languagePreference]);
 
   const setLanguagePreference = useCallback(

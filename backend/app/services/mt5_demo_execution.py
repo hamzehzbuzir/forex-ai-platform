@@ -5,12 +5,11 @@ from dataclasses import dataclass
 from threading import Lock
 from uuid import UUID
 
-import MetaTrader5 as mt5
-
 from app.core.trading_limits import (
     MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
     MINIMUM_OPEN_TRADES_PER_ACCOUNT,
 )
+from app.integrations.mt5 import mt5
 from app.services.instrument_access_policy import (
     gold_account_access_decision,
 )

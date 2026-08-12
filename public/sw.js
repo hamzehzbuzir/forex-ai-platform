@@ -1,7 +1,10 @@
 const CACHE_PREFIX = "forexai-";
-const CACHE_VERSION = "forexai-shell-v1";
+const CACHE_VERSION = "forexai-shell-v2";
 const SAFE_STATIC_ASSETS = [
-  "/icons/forexai-app.svg",
+  "/icons/forexai-app-64.png",
+  "/icons/forexai-app-192.png",
+  "/icons/forexai-app-512.png",
+  "/icons/apple-touch-icon.png",
   "/manifest.webmanifest",
 ];
 

@@ -515,6 +515,12 @@ async def verify_mt5_connection(
 
     mode = settings.mt5_connector_mode.strip().lower()
 
+    if mode == "disabled":
+        raise MT5ConnectionError(
+            "MT5 connection is temporarily unavailable while the dedicated "
+            "Windows trading worker is offline."
+        )
+
     if mode == "mock":
         return MT5AccountSnapshot(
             connected_at=datetime.now(timezone.utc),

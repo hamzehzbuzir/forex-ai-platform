@@ -12,6 +12,7 @@ import {
   Check,
   ChevronRight,
   CircleUserRound,
+  Download,
   FileText,
   Headphones,
   KeyRound,
@@ -234,7 +235,11 @@ export default function ProfilePageClient() {
               <span className="text-xs font-semibold text-[#b7c3d4]">{t("profile.language")}</span>
               <select
                 value={language}
-                onChange={(event) => setLanguage(event.target.value)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setLanguage(value);
+                  setLanguagePreference(value);
+                }}
                 className="mt-2 h-12 w-full rounded-xl border border-[#1d2c45] bg-[#091323] px-3 text-xs text-white outline-none focus:border-[#00d9b5]/60"
               >
                 <option value="auto">
@@ -319,6 +324,12 @@ export default function ProfilePageClient() {
       </section>
 
       <section className="mt-5 overflow-hidden rounded-[24px] border border-[#1d2c45] bg-[#0c1628]">
+        <NavigationItem
+          icon={<Download size={18} />}
+          title={t("profile.installApp")}
+          subtitle={t("profile.installAppSubtitle")}
+          onClick={() => router.push("/install")}
+        />
         <NavigationItem
           icon={<Headphones size={18} />}
           title={t("profile.supportCenter")}

@@ -35,6 +35,18 @@ function proxyApi(request: Request, backendOrigin: string): Promise<Response> {
   return fetch(new Request(target, request));
 }
 
+function withSecurityHeaders(response: Response): Response {
+  const secured = new Response(response.body, response);
+  secured.headers.set("X-Content-Type-Options", "nosniff");
+  secured.headers.set("X-Frame-Options", "DENY");
+  secured.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  secured.headers.set(
+    "Permissions-Policy",
+    "camera=(), microphone=(), geolocation=()",
+  );
+  return secured;
+}
+
 const worker = {
   async fetch(
     request: Request,
@@ -51,6 +63,18 @@ const worker = {
         );
       }
       return proxyApi(request, env.BACKEND_ORIGIN);
+    }
+
+    if (url.pathname === "/sw.js") {
+      const response = await env.ASSETS.fetch(request);
+      const secured = withSecurityHeaders(response);
+      secured.headers.set("Content-Type", "application/javascript; charset=utf-8");
+      secured.headers.set("Cache-Control", "no-cache, no-store, must-revalidate");
+      secured.headers.set(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'",
+      );
+      return secured;
     }
 
     if (url.pathname === "/_vinext/image") {
@@ -71,7 +95,7 @@ const worker = {
       );
     }
 
-    return handler.fetch(request, env, ctx);
+    return withSecurityHeaders(await handler.fetch(request, env, ctx));
   },
 };
 

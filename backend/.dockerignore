@@ -5,3 +5,13 @@ __pycache__
 .env
 *.db
 *.sqlite3
+tests
+data
+research_data
+*.log
+*.csv
+*.txt
+!requirements.txt
+*.bak
+*.before*
+frontend-integration

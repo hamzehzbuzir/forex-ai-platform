@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 import os
 import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Iterable
 
-import MetaTrader5 as mt5
+from app.integrations.mt5 import mt5
 
 
 class MT5ClosedCandleWatcherError(RuntimeError):
