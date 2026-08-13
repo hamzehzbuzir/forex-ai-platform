@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Query
 
@@ -16,8 +16,8 @@ def _runner_active(state: dict) -> tuple[bool, float | None]:
         return False, None
     heartbeat = datetime.fromisoformat(heartbeat_value.replace("Z", "+00:00"))
     if heartbeat.tzinfo is None:
-        heartbeat = heartbeat.replace(tzinfo=timezone.utc)
-    age = (datetime.now(timezone.utc) - heartbeat.astimezone(timezone.utc)).total_seconds()
+        heartbeat = heartbeat.replace(tzinfo=UTC)
+    age = (datetime.now(UTC) - heartbeat.astimezone(UTC)).total_seconds()
     threshold = max(120, int(state.get("poll_seconds") or 20) * 4)
     return state.get("runner_status") == "RUNNING" and age <= threshold, round(age, 2)
 

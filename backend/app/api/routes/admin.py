@@ -6,7 +6,7 @@ from fastapi import (
     Query,
     status,
 )
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from app.api.deps import (
     CurrentAdmin,
@@ -42,45 +42,62 @@ async def admin_summary(
     _admin: CurrentAdmin,
     db: DatabaseSession,
 ) -> AdminSummaryResponse:
-    async def count_users(
-        *conditions: object,
-    ) -> int:
-        result = await db.execute(
-            select(func.count(User.id)).where(
-                *conditions
-            )
-        )
-        return int(result.scalar_one())
+    # Conditional aggregation keeps this to a single round trip. Issuing one
+    # COUNT per bucket meant eight sequential queries, each paying full
+    # network latency to the managed database.
+    def count_where(condition: object) -> object:
+        return func.count(case((condition, 1)))
 
-    mt5_result = await db.execute(
-        select(func.count(MT5Account.id))
+    result = await db.execute(
+        select(
+            func.count(User.id),
+            count_where(
+                User.status == UserStatus.ACTIVE
+            ),
+            count_where(
+                User.status
+                == UserStatus.SUSPENDED
+            ),
+            count_where(
+                User.status == UserStatus.EXPIRED
+            ),
+            count_where(
+                User.plan
+                == SubscriptionPlan.STARTER
+            ),
+            count_where(
+                User.plan == SubscriptionPlan.PRO
+            ),
+            count_where(
+                User.plan
+                == SubscriptionPlan.ULTIMATE
+            ),
+            select(func.count(MT5Account.id))
+            .scalar_subquery()
+            .label("mt5_accounts"),
+        )
     )
 
+    (
+        total_users,
+        active_users,
+        suspended_users,
+        expired_users,
+        starter_users,
+        pro_users,
+        ultimate_users,
+        mt5_accounts,
+    ) = result.one()
+
     return AdminSummaryResponse(
-        total_users=await count_users(),
-        active_users=await count_users(
-            User.status == UserStatus.ACTIVE
-        ),
-        suspended_users=await count_users(
-            User.status == UserStatus.SUSPENDED
-        ),
-        expired_users=await count_users(
-            User.status == UserStatus.EXPIRED
-        ),
-        starter_users=await count_users(
-            User.plan
-            == SubscriptionPlan.STARTER
-        ),
-        pro_users=await count_users(
-            User.plan == SubscriptionPlan.PRO
-        ),
-        ultimate_users=await count_users(
-            User.plan
-            == SubscriptionPlan.ULTIMATE
-        ),
-        mt5_accounts=int(
-            mt5_result.scalar_one()
-        ),
+        total_users=int(total_users),
+        active_users=int(active_users),
+        suspended_users=int(suspended_users),
+        expired_users=int(expired_users),
+        starter_users=int(starter_users),
+        pro_users=int(pro_users),
+        ultimate_users=int(ultimate_users),
+        mt5_accounts=int(mt5_accounts),
     )
 
 

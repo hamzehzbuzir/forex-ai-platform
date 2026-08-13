@@ -20,12 +20,10 @@ NO live trading
 """
 
 from dataclasses import dataclass, field
-from typing import List
 
 import MetaTrader5 as mt5
 
 from scripts import gold_scalp_htf_discovery_v3 as v3
-
 
 SYMBOL = "XAUUSD"
 
@@ -879,7 +877,7 @@ def main():
             )
 
             print(
-                f"Timeframes : "
+                "Timeframes : "
                 + ", ".join(
                     cluster.timeframes
                 )

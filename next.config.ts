@@ -1,6 +1,23 @@
 import type { NextConfig } from "next";
 
+// Local dev only. In production the Cloudflare worker proxies same-origin
+// /api/* to BACKEND_ORIGIN; `next dev` has no such proxy, so opt into an
+// equivalent rewrite by setting DEV_BACKEND_ORIGIN in .env.local.
+const devBackendOrigin = process.env.DEV_BACKEND_ORIGIN;
+
 const nextConfig: NextConfig = {
+  ...(devBackendOrigin
+    ? {
+        async rewrites() {
+          return [
+            {
+              source: "/api/:path*",
+              destination: `${devBackendOrigin}/api/:path*`,
+            },
+          ];
+        },
+      }
+    : {}),
   async headers() {
     return [
       {

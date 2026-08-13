@@ -18,13 +18,12 @@ from ai_trading_engine.backtest.metrics import (
 from ai_trading_engine.market_condition.regime_classifier import (
     RegimeClassifier,
 )
-from ai_trading_engine.strategies.base import (
-    Strategy,
-)
 from ai_trading_engine.strategies.adaptive_multi_timeframe_breakout import (
     AdaptiveMultiTimeframeBreakout,
 )
-
+from ai_trading_engine.strategies.base import (
+    Strategy,
+)
 
 SYMBOL = "GBPUSD"
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-
 FULL_OBSERVED_EXCURSION_MODE = (
     "OBSERVED_POLLING_PLUS_EXIT_V1"
 )

@@ -15,12 +15,10 @@ Teacher/manual levels are used ONLY AFTER discovery for comparison.
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from statistics import median
-from typing import List
 
 import MetaTrader5 as mt5
-
 
 SYMBOL = "XAUUSD"
 
@@ -139,7 +137,7 @@ class ZoneCluster:
 
 def rates_to_candles(
     rates,
-) -> List[Candle]:
+) -> list[Candle]:
 
     result = []
 
@@ -149,7 +147,7 @@ def rates_to_candles(
             Candle(
                 time=datetime.fromtimestamp(
                     int(row["time"]),
-                    tz=timezone.utc,
+                    tz=UTC,
                 ),
                 open=float(
                     row["open"]
@@ -1006,7 +1004,7 @@ def main():
             )
 
             print(
-                f"Fib hits   : "
+                "Fib hits   : "
                 + (
                     ", ".join(
                         f"{x:.3f}"
@@ -1182,7 +1180,7 @@ def main():
                 )
 
                 print(
-                    f"AI fib       : "
+                    "AI fib       : "
                     + (
                         ", ".join(
                             f"{x:.3f}"

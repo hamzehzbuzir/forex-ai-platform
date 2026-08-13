@@ -6,7 +6,7 @@ from datetime import (
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -16,6 +16,7 @@ from app.core.security import (
     create_refresh_token,
     decode_token,
     hash_token,
+    spend_password_verification_time,
     verify_password,
 )
 from app.database.base import utc_now
@@ -82,6 +83,9 @@ async def authenticate_user(
     )
 
     if not user:
+        # Match the cost of the branch below so an unknown address cannot be
+        # told apart from a known one by response time.
+        spend_password_verification_time()
         raise invalid_credentials
 
     if not verify_password(
@@ -215,15 +219,20 @@ async def revoke_all_user_tokens(
     db: AsyncSession,
     user_id: UUID,
 ) -> None:
-    result = await db.execute(
-        select(RefreshToken).where(
+    # A single UPDATE rather than hydrating every outstanding token row and
+    # dirtying it one at a time. Tokens live for 30 days and one is issued per
+    # login, so an active user accumulates a lot of them.
+    await db.execute(
+        update(RefreshToken)
+        .where(
             RefreshToken.user_id == user_id,
             RefreshToken.revoked_at.is_(None),
         )
+        .values(revoked_at=utc_now())
+        .execution_options(
+            synchronize_session=False,
+        )
     )
-
-    for token in result.scalars().all():
-        token.revoked_at = utc_now()
 
 
 async def delete_expired_refresh_tokens(

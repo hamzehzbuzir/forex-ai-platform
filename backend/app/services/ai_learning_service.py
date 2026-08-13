@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any
@@ -17,7 +17,7 @@ class AIDecisionSaveError(RuntimeError):
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _decimal_or_none(
@@ -262,7 +262,7 @@ async def save_ai_trade_decision(
 
     if when.tzinfo is None:
         when = when.replace(
-            tzinfo=timezone.utc
+            tzinfo=UTC
         )
 
 

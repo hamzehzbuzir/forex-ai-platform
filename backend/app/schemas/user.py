@@ -8,14 +8,13 @@ from pydantic import (
     Field,
     field_validator,
 )
-from app.core.localization import normalize_locale
 
 from app.core.enums import (
     SubscriptionPlan,
     UserRole,
     UserStatus,
 )
-
+from app.core.localization import normalize_locale
 
 
 class UserResponse(BaseModel):

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import sys
-import os
 import json
+import os
+import sys
 import time
 from pathlib import Path
 
@@ -18,23 +18,18 @@ from ai_trading_engine.backtest.engine import (
     BacktestConfig,
     BacktestEngine,
 )
-
 from ai_trading_engine.backtest.metrics import (
     compute_performance,
 )
-
 from ai_trading_engine.market_condition.regime_classifier import (
     RegimeClassifier,
 )
-
 from ai_trading_engine.strategies import (
     STRATEGY_REGISTRY,
 )
-
 from ai_trading_engine.strategies.base import (
     Strategy,
 )
-
 
 SYMBOL = "GBPUSD"
 

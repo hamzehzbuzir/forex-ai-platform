@@ -21,15 +21,14 @@ NO runner
 NO live trading
 """
 
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 import os
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import MetaTrader5 as mt5
 
 from scripts import gold_scalp_htf_discovery_v3 as v3
 from scripts import gold_scalp_precision_v31 as v31
-
 
 SYMBOL = "XAUUSD"
 
@@ -72,7 +71,7 @@ def parse_as_of():
     return (
         local,
         local.astimezone(
-            timezone.utc
+            UTC
         ),
     )
 
@@ -142,7 +141,7 @@ def market_price_as_of(
         float(row["close"]),
         datetime.fromtimestamp(
             int(row["time"]),
-            tz=timezone.utc,
+            tz=UTC,
         ),
     )
 
@@ -734,7 +733,7 @@ def main():
             )
 
             print(
-                f"Timeframes  : "
+                "Timeframes  : "
                 + ", ".join(
                     cluster.timeframes
                 )

@@ -30,22 +30,21 @@ NO DATABASE.
 NO RUNNER.
 """
 
+import csv
 from datetime import (
+    UTC,
     date,
     datetime,
     time,
     timedelta,
-    timezone,
 )
 from pathlib import Path
 from zoneinfo import ZoneInfo
-import csv
 
 import MetaTrader5 as mt5
 
-from scripts import gold_scalp_snapshot_v321 as strict
 from scripts import gold_scalp_ltf_refinement_v34 as v34
-
+from scripts import gold_scalp_snapshot_v321 as strict
 
 SYMBOL = "XAUUSD"
 
@@ -136,7 +135,7 @@ def snapshot_datetimes():
             yield (
                 local,
                 local.astimezone(
-                    timezone.utc
+                    UTC
                 ),
             )
 
@@ -791,7 +790,7 @@ def main():
                     int(
                         entry_bar["time"]
                     ),
-                    tz=timezone.utc,
+                    tz=UTC,
                 )
             )
 
@@ -837,7 +836,7 @@ def main():
             )
 
             print(
-                f"2R          : "
+                "2R          : "
                 + (
                     "WIN"
                     if win_2r
@@ -847,7 +846,7 @@ def main():
             )
 
             print(
-                f"3R          : "
+                "3R          : "
                 + (
                     "WIN"
                     if win_3r

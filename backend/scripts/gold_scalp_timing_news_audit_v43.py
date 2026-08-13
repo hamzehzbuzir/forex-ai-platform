@@ -29,12 +29,11 @@ NO RUNNER.
 NO LIVE MONEY.
 """
 
+import csv
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
-import csv
-
 
 CSV_PATH = Path(
     "gold_scalp_v41_validation.csv"
@@ -403,11 +402,11 @@ def audit_news(
         ):
 
             reasons.append(
-                (
+                
                     "SNAPSHOT_NEAR_NEWS: "
                     f"{news_event.name} "
                     f"(Tier {news_event.tier})"
-                )
+                
             )
 
         # ------------------------------------------
@@ -421,11 +420,11 @@ def audit_news(
         ):
 
             reasons.append(
-                (
+                
                     "ENTRY_NEAR_NEWS: "
                     f"{news_event.name} "
                     f"(Tier {news_event.tier})"
-                )
+                
             )
 
         # ------------------------------------------
@@ -445,11 +444,11 @@ def audit_news(
         ):
 
             reasons.append(
-                (
+                
                     "NEWS_BETWEEN_SETUP_AND_ENTRY: "
                     f"{news_event.name} "
                     f"(Tier {news_event.tier})"
-                )
+                
             )
 
     return list(
@@ -503,11 +502,11 @@ def audit_session_open(
         ):
 
             reasons.append(
-                (
+                
                     f"SESSION_OPEN: "
                     f"{session_name} "
                     f"{session_open:%H:%M}"
-                )
+                
             )
 
     return reasons

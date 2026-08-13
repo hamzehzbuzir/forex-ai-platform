@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.ai.decision_engine import analyze_market
 from app.schemas.ai_analysis import (
@@ -454,7 +454,7 @@ def run_backtest(
         approved_for_demo=False,
         mode="BACKTEST_ONLY",
         generated_at=datetime.now(
-            timezone.utc
+            UTC
         ),
         trades=trades,
         warnings=warnings,

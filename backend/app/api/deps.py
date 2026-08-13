@@ -44,8 +44,8 @@ async def get_current_user(
             expected_type="access",
         )
         user_id = UUID(payload["sub"])
-    except (ValueError, TypeError):
-        raise credentials_exception
+    except (ValueError, TypeError) as exc:
+        raise credentials_exception from exc
 
     user = await db.get(User, user_id)
 

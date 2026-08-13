@@ -20,7 +20,6 @@ from app.schemas.backtesting_v2 import (
 )
 from app.services.mt5_history_service import MT5HistoryError
 
-
 router = APIRouter(
     prefix="/backtesting",
     tags=["Backtesting"],

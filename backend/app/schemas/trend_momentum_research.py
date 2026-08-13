@@ -134,7 +134,7 @@ class TrendMomentumResearchRequest(BaseModel):
         return normalized
 
     @model_validator(mode="after")
-    def validate_request(self) -> "TrendMomentumResearchRequest":
+    def validate_request(self) -> TrendMomentumResearchRequest:
         if self.warmup_candles >= self.candle_count and self.snapshot_id is None:
             raise ValueError("warmup_candles must be lower than candle_count.")
         if self.maximum_stop_atr <= self.stop_atr_multiplier:

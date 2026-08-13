@@ -36,22 +36,21 @@ NO RUNNER.
 NO LIVE MONEY.
 """
 
+import csv
 from datetime import (
+    UTC,
     date,
     datetime,
     time,
     timedelta,
-    timezone,
 )
 from pathlib import Path
 from statistics import mean, median
-import csv
 
 import MetaTrader5 as mt5
 
-from scripts import gold_scalp_snapshot_v321 as strict
 from scripts import gold_scalp_ltf_refinement_v34 as v34
-
+from scripts import gold_scalp_snapshot_v321 as strict
 
 SYMBOL = "XAUUSD"
 
@@ -171,7 +170,7 @@ def snapshots():
             yield (
                 local,
                 local.astimezone(
-                    timezone.utc
+                    UTC
                 ),
             )
 
@@ -379,14 +378,14 @@ def tick_time(
             int(
                 tick["time_msc"]
             ) / 1000.0,
-            tz=timezone.utc,
+            tz=UTC,
         )
 
     return datetime.fromtimestamp(
         int(
             tick["time"]
         ),
-        tz=timezone.utc,
+        tz=UTC,
     )
 
 

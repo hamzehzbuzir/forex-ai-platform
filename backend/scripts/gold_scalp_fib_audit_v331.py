@@ -14,10 +14,8 @@ READ ONLY.
 
 import MetaTrader5 as mt5
 
-from scripts import gold_scalp_htf_discovery_v3 as v3
-from scripts import gold_scalp_snapshot_v321 as strict
 from scripts import gold_scalp_fib_forensics_v33 as v33
-
+from scripts import gold_scalp_snapshot_v321 as strict
 
 SYMBOL = "XAUUSD"
 

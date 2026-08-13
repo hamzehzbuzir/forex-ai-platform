@@ -13,16 +13,15 @@ READ ONLY.
 NO trading.
 """
 
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 import os
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import MetaTrader5 as mt5
 
 from scripts import gold_scalp_htf_discovery_v3 as v3
 from scripts import gold_scalp_precision_v31 as v31
 from scripts import gold_scalp_snapshot_v32 as v32
-
 
 SYMBOL = "XAUUSD"
 
@@ -60,7 +59,7 @@ def parse_snapshot():
     return (
         local,
         local.astimezone(
-            timezone.utc
+            UTC
         ),
     )
 
@@ -190,7 +189,7 @@ def historical_tick(
                         int(
                             tick["time"]
                         ),
-                        tz=timezone.utc,
+                        tz=UTC,
                     ),
                     "source": "HISTORICAL_TICK",
                 }
@@ -243,7 +242,7 @@ def historical_tick(
         "mid": price,
         "time": datetime.fromtimestamp(
             int(row["time"]) + 60,
-            tz=timezone.utc,
+            tz=UTC,
         ),
         "source": "CLOSED_M1_FALLBACK",
     }

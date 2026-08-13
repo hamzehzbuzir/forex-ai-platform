@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -31,7 +32,15 @@ export function useMt5ClosedTrades(
     string | null
   >(null);
 
+  // See use-mt5-positions: guards against a stale in-flight response for a
+  // previously selected account resolving last and overwriting current data.
+  const requestIdRef = useRef(0);
+
   const loadTrades = useCallback(async (silent = false) => {
+    const requestId = ++requestIdRef.current;
+    const isCurrent = () =>
+      requestIdRef.current === requestId;
+
     if (!accountId) {
       setTrades([]);
       setCount(0);
@@ -50,12 +59,16 @@ export function useMt5ClosedTrades(
         accountId,
       );
 
+      if (!isCurrent()) return;
+
       setTrades(response.trades);
       setCount(response.count);
       setLastSyncedAt(
         response.last_synced_at,
       );
     } catch (err) {
+      if (!isCurrent()) return;
+
       setTrades([]);
       setCount(0);
 
@@ -65,7 +78,7 @@ export function useMt5ClosedTrades(
           : "Unable to load MT5 trade history.",
       );
     } finally {
-      if (!silent) {
+      if (!silent && isCurrent()) {
         setIsLoading(false);
       }
     }

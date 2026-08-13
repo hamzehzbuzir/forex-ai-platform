@@ -23,7 +23,16 @@ router = APIRouter(
     tags=["Realtime"],
 )
 
-STREAM_CHECK_SECONDS = 0.75
+#: Poll interval while the account is actively changing. Every tick runs a
+#: ten-subquery aggregate (including COUNT(*) over the deal and decision
+#: tables) for one user, so a fixed 0.75s cadence meant an idle dashboard left
+#: open overnight kept the database busy at over one such query per second.
+STREAM_MIN_INTERVAL = 0.75
+#: Ceiling once nothing has changed for a while. A change resets straight back
+#: to STREAM_MIN_INTERVAL, so activity stays as responsive as before.
+STREAM_MAX_INTERVAL = 6.0
+#: Multiplier applied per idle tick to walk from min up to max.
+STREAM_BACKOFF_FACTOR = 1.5
 HEARTBEAT_SECONDS = 20.0
 STREAM_FLUSH_PADDING = b":" + (b" " * 2048) + b"\n\n"
 
@@ -115,10 +124,11 @@ async def _event_stream(
     )
 
     elapsed_since_heartbeat = 0.0
+    interval = STREAM_MIN_INTERVAL
 
     while not await request.is_disconnected():
-        await asyncio.sleep(STREAM_CHECK_SECONDS)
-        elapsed_since_heartbeat += STREAM_CHECK_SECONDS
+        await asyncio.sleep(interval)
+        elapsed_since_heartbeat += interval
 
         current = await _activity_markers(user_id)
         topics = _topics_for_change(previous, current)
@@ -133,9 +143,16 @@ async def _event_stream(
             )
             previous = current
             elapsed_since_heartbeat = 0.0
-        elif elapsed_since_heartbeat >= HEARTBEAT_SECONDS:
-            yield STREAM_FLUSH_PADDING
-            elapsed_since_heartbeat = 0.0
+            interval = STREAM_MIN_INTERVAL
+        else:
+            interval = min(
+                interval * STREAM_BACKOFF_FACTOR,
+                STREAM_MAX_INTERVAL,
+            )
+
+            if elapsed_since_heartbeat >= HEARTBEAT_SECONDS:
+                yield STREAM_FLUSH_PADDING
+                elapsed_since_heartbeat = 0.0
 
 
 @router.get("/stream")

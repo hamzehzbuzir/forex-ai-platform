@@ -358,7 +358,7 @@ class TradeExcursionTracker:
     def from_state_dict(
         cls,
         state: dict[str, Any],
-    ) -> "TradeExcursionTracker":
+    ) -> TradeExcursionTracker:
 
         if not isinstance(
             state,

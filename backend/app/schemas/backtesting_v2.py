@@ -7,7 +7,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.backtesting import BacktestRequest
 
-
 SessionFilter = Literal[
     "ALL",
     "ASIA",
@@ -65,7 +64,7 @@ class BacktestV2Request(BacktestRequest):
     )
 
     @model_validator(mode="after")
-    def validate_atr_range(self) -> "BacktestV2Request":
+    def validate_atr_range(self) -> BacktestV2Request:
         if self.minimum_atr_percent >= self.maximum_atr_percent:
             raise ValueError(
                 "minimum_atr_percent must be lower than "
@@ -249,7 +248,7 @@ class OptimizationRequest(BaseModel):
         return normalized
 
     @model_validator(mode="after")
-    def validate_request(self) -> "OptimizationRequest":
+    def validate_request(self) -> OptimizationRequest:
         if self.minimum_atr_percent >= self.maximum_atr_percent:
             raise ValueError(
                 "minimum_atr_percent must be lower than "

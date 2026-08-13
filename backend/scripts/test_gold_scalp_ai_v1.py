@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.services.gold_scalp_ai import (
     GoldScalpContext,
@@ -6,8 +6,8 @@ from app.services.gold_scalp_ai import (
     GoldScalpZone,
     ZoneState,
     evaluate_gold_scalp_zone,
-    mark_zone_tested,
     mark_trade_taken,
+    mark_zone_tested,
 )
 
 
@@ -123,7 +123,7 @@ tested = valid_zone()
 mark_zone_tested(
     tested,
     datetime.now(
-        timezone.utc
+        UTC
     ),
 )
 

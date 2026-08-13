@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -25,8 +26,16 @@ export function useMt5TradeAnalytics(
   const [error, setError] =
     useState<string | null>(null);
 
+  // See use-mt5-positions: guards against a stale in-flight response for a
+  // previously selected account resolving last and overwriting current data.
+  const requestIdRef = useRef(0);
+
   const loadAnalytics = useCallback(
     async (silent = false) => {
+      const requestId = ++requestIdRef.current;
+      const isCurrent = () =>
+        requestIdRef.current === requestId;
+
       if (!accountId) {
         setAnalytics(null);
         setError(null);
@@ -34,8 +43,8 @@ export function useMt5TradeAnalytics(
       }
 
       if (!silent) {
-      setIsLoading(true);
-    }
+        setIsLoading(true);
+      }
       setError(null);
 
       try {
@@ -44,8 +53,12 @@ export function useMt5TradeAnalytics(
             accountId,
           );
 
+        if (!isCurrent()) return;
+
         setAnalytics(response);
       } catch (err) {
+        if (!isCurrent()) return;
+
         setAnalytics(null);
 
         setError(
@@ -54,9 +67,9 @@ export function useMt5TradeAnalytics(
             : "Unable to load MT5 analytics.",
         );
       } finally {
-        if (!silent) {
-        setIsLoading(false);
-      }
+        if (!silent && isCurrent()) {
+          setIsLoading(false);
+        }
       }
     },
     [accountId],

@@ -136,7 +136,7 @@ class TrendMomentumBacktestRequest(BaseModel):
         return normalized
 
     @model_validator(mode="after")
-    def validate_ranges(self) -> "TrendMomentumBacktestRequest":
+    def validate_ranges(self) -> TrendMomentumBacktestRequest:
         if self.warmup_candles >= self.candle_count:
             raise ValueError("warmup_candles must be lower than candle_count.")
         if self.maximum_stop_atr <= self.stop_atr_multiplier:

@@ -18,12 +18,10 @@ NO RUNNER
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from statistics import median
-from typing import List
 
 import MetaTrader5 as mt5
-
 
 SYMBOL = "XAUUSD"
 
@@ -90,7 +88,7 @@ class ZoneCandidate:
     distance_from_market: float
 
 
-def rates_to_candles(rates) -> List[Candle]:
+def rates_to_candles(rates) -> list[Candle]:
     candles = []
 
     for row in rates:
@@ -98,7 +96,7 @@ def rates_to_candles(rates) -> List[Candle]:
             Candle(
                 time=datetime.fromtimestamp(
                     int(row["time"]),
-                    tz=timezone.utc,
+                    tz=UTC,
                 ),
                 open=float(row["open"]),
                 high=float(row["high"]),
@@ -112,9 +110,9 @@ def rates_to_candles(rates) -> List[Candle]:
 
 def detect_candidates(
     timeframe_name: str,
-    candles: List[Candle],
+    candles: list[Candle],
     current_price: float,
-) -> List[ZoneCandidate]:
+) -> list[ZoneCandidate]:
 
     if len(candles) < 30:
         return []
@@ -603,7 +601,7 @@ def main():
                 )
 
                 print(
-                    f"State         : "
+                    "State         : "
                     + (
                         "FRESH"
                         if nearest.fresh

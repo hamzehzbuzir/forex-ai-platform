@@ -119,16 +119,16 @@ class AIEngineAdapter:
                 {
                     "timestamp": timestamp,
                     "open": float(
-                        getattr(candle, "open")
+                        candle.open
                     ),
                     "high": float(
-                        getattr(candle, "high")
+                        candle.high
                     ),
                     "low": float(
-                        getattr(candle, "low")
+                        candle.low
                     ),
                     "close": float(
-                        getattr(candle, "close")
+                        candle.close
                     ),
                     "volume": float(
                         getattr(
@@ -342,11 +342,9 @@ def evaluate_demo_cold_start_preflight(
     from ai_trading_engine.ml.strategy_selector import (
         StrategySelector,
     )
-
     from ai_trading_engine.orchestrator.decision_engine import (
         DecisionEngine,
     )
-
     from ai_trading_engine.risk.risk_manager import (
         AccountState,
         RiskConfig,

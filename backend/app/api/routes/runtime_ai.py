@@ -11,8 +11,6 @@ from app.models.ai_trade_decision import AITradeDecision
 from app.models.mt5_account import MT5Account
 
 
-
-
 def _decision_explanation_from_snapshot(
     snapshot,
 ):
