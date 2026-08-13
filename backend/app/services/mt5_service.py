@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.core.config import settings
 
@@ -156,7 +156,7 @@ def _position_from_mt5(
 
     opened_at = datetime.fromtimestamp(
         int(position.time),
-        tz=timezone.utc,
+        tz=UTC,
     )
 
     update_timestamp = int(
@@ -166,7 +166,7 @@ def _position_from_mt5(
     broker_updated_at = (
         datetime.fromtimestamp(
             update_timestamp,
-            tz=timezone.utc,
+            tz=UTC,
         )
         if update_timestamp > 0
         else None
@@ -248,7 +248,7 @@ def _deal_from_mt5(
 
     executed_at = datetime.fromtimestamp(
         int(deal.time),
-        tz=timezone.utc,
+        tz=UTC,
     )
 
     return MT5DealData(
@@ -413,7 +413,7 @@ def _real_mt5_connection(
                     f"MT5 error: {mt5.last_error()}"
                 )
 
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
 
             # Full MT5 account-history baseline.
             # MT5 itself was introduced well after this date,
@@ -422,7 +422,7 @@ def _real_mt5_connection(
                 2000,
                 1,
                 1,
-                tzinfo=timezone.utc,
+                tzinfo=UTC,
             )
 
             deals = mt5.history_deals_get(
@@ -523,7 +523,7 @@ async def verify_mt5_connection(
 
     if mode == "mock":
         return MT5AccountSnapshot(
-            connected_at=datetime.now(timezone.utc),
+            connected_at=datetime.now(UTC),
         )
 
     if mode != "real":

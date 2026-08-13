@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from threading import Lock
 
 from app.integrations.mt5 import mt5
@@ -198,7 +198,7 @@ def read_completed_candles(
                 Candle(
                     timestamp=datetime.fromtimestamp(
                         int(rate["time"]),
-                        tz=timezone.utc,
+                        tz=UTC,
                     ),
                     open=float(rate["open"]),
                     high=float(rate["high"]),

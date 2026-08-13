@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 InstrumentType = Literal[
@@ -132,7 +132,7 @@ def session_allows(
     if effective == "ALL":
         return True, effective
 
-    hour = timestamp.astimezone(timezone.utc).hour
+    hour = timestamp.astimezone(UTC).hour
     allowed = False
 
     if effective == "ASIA":

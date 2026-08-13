@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from threading import Lock
 
 from app.ai.feature_engine_v2 import timeframe_context_targets
@@ -102,7 +102,7 @@ def _read_candles(symbol: str, timeframe: str, count: int) -> list[Candle]:
 
     return [
         Candle(
-            timestamp=datetime.fromtimestamp(int(rate["time"]), tz=timezone.utc),
+            timestamp=datetime.fromtimestamp(int(rate["time"]), tz=UTC),
             open=float(rate["open"]),
             high=float(rate["high"]),
             low=float(rate["low"]),

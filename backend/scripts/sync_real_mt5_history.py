@@ -1,18 +1,16 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import MetaTrader5 as mt5
-
 from sqlalchemy import select
 
 from app.core.security import decrypt_text
 from app.database.session import AsyncSessionLocal
 from app.models.mt5_account import MT5Account
 from app.models.mt5_deal import MT5Deal
-
 
 ACCOUNT_ID = "14c447f0-134a-4219-a4a7-0f6dcb7cb73e"
 
@@ -93,7 +91,7 @@ async def main():
 
 
         now = datetime.now(
-            timezone.utc
+            UTC
         )
 
         deals = mt5.history_deals_get(
@@ -144,7 +142,7 @@ async def main():
         updated = 0
 
         captured_at = datetime.now(
-            timezone.utc
+            UTC
         )
 
 
@@ -353,7 +351,7 @@ async def main():
             row.executed_at = (
                 datetime.fromtimestamp(
                     timestamp,
-                    tz=timezone.utc,
+                    tz=UTC,
                 )
             )
 

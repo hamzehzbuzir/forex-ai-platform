@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.ai.feature_engine_v2 import (
     build_features_v2,
@@ -15,7 +15,7 @@ from app.ai.strategy_engine_v2 import (
     score_strategy_v2,
 )
 from app.ai.symbol_profiles import instrument_profile, session_allows
-from app.schemas.ai_analysis import AIAnalysisRequest, AIAnalysisResponse, Candle
+from app.schemas.ai_analysis import AIAnalysisRequest, AIAnalysisResponse
 
 _ENGINE_VERSION = "AI_RULES_V2_REGIME_MTF"
 
@@ -282,7 +282,7 @@ def analyze_market(payload: AIAnalysisRequest) -> AIAnalysisResponse:
         allowed_to_trade=False,
         mode="ANALYSIS_ONLY",
         engine_version=_ENGINE_VERSION,
-        generated_at=datetime.now(timezone.utc),
+        generated_at=datetime.now(UTC),
         indicators=indicators,
         strategy_scores=strategy_scores,
         reasons=_reasons(

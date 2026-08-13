@@ -4,7 +4,7 @@ import json
 import math
 import os
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -61,11 +61,11 @@ LOSS_STREAK_PAUSE_CANDLES = 24
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _iso(value: datetime | None) -> str | None:
-    return value.astimezone(timezone.utc).isoformat() if value else None
+    return value.astimezone(UTC).isoformat() if value else None
 
 
 def _parse_iso(value: str | None) -> datetime | None:
@@ -73,8 +73,8 @@ def _parse_iso(value: str | None) -> datetime | None:
         return None
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _json_safe(value: Any) -> Any:
@@ -297,7 +297,7 @@ def _atr(candles: list[Candle], period: int = 14) -> float | None:
 
 
 def _session_name(timestamp: datetime) -> str:
-    hour = timestamp.astimezone(timezone.utc).hour
+    hour = timestamp.astimezone(UTC).hour
     if 0 <= hour < 7:
         return "ASIA"
     if 7 <= hour < 12:

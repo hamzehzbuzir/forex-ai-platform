@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -31,7 +32,17 @@ export function useMt5Positions(
     string | null
   >(null);
 
+  // Requests are not cancelled, and realtime ticks can start a new one while
+  // an earlier is in flight. Without this guard a slow response for the
+  // previously selected account can resolve last and paint another account's
+  // positions over the current ones.
+  const requestIdRef = useRef(0);
+
   const loadPositions = useCallback(async (silent = false) => {
+    const requestId = ++requestIdRef.current;
+    const isCurrent = () =>
+      requestIdRef.current === requestId;
+
     if (!accountId) {
       setPositions([]);
       setCount(0);
@@ -50,12 +61,16 @@ export function useMt5Positions(
         accountId,
       );
 
+      if (!isCurrent()) return;
+
       setPositions(response.positions);
       setCount(response.count);
       setLastSyncedAt(
         response.last_synced_at,
       );
     } catch (err) {
+      if (!isCurrent()) return;
+
       setPositions([]);
       setCount(0);
 
@@ -65,7 +80,7 @@ export function useMt5Positions(
           : "Unable to load MT5 positions.",
       );
     } finally {
-      if (!silent) {
+      if (!silent && isCurrent()) {
         setIsLoading(false);
       }
     }

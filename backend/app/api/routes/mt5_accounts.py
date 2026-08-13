@@ -6,7 +6,7 @@ from fastapi import (
     HTTPException,
     status,
 )
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import (
@@ -57,6 +57,11 @@ router = APIRouter(
     prefix="/mt5-accounts",
     tags=["MT5 Accounts"],
 )
+
+#: Ticket batches are split before being sent as IN (...) parameters. A first
+#: history sync can carry far more tickets than SQLite's default variable
+#: limit (32766) allows in a single statement.
+_TICKET_QUERY_CHUNK = 500
 
 
 def account_response(
@@ -328,10 +333,43 @@ async def sync_mt5_position_snapshots(
             position,
         )
 
-    for row in existing_rows:
+    stale_tickets = [
+        row.ticket
+        for row in existing_rows
+        if row.ticket not in incoming_tickets
+    ]
 
-        if row.ticket not in incoming_tickets:
-            await db.delete(row)
+    if stale_tickets:
+        # One statement instead of an await per closed position. Expiring the
+        # loaded rows keeps the identity map from serving deleted objects
+        # later in this session.
+        for chunk_start in range(
+            0,
+            len(stale_tickets),
+            _TICKET_QUERY_CHUNK,
+        ):
+            ticket_chunk = stale_tickets[
+                chunk_start : chunk_start
+                + _TICKET_QUERY_CHUNK
+            ]
+
+            await db.execute(
+                delete(MT5PositionSnapshot).where(
+                    MT5PositionSnapshot.user_id
+                    == user_id,
+                    MT5PositionSnapshot.account_id
+                    == account.id,
+                    MT5PositionSnapshot.ticket.in_(
+                        ticket_chunk
+                    ),
+                )
+            )
+
+        stale_ticket_set = set(stale_tickets)
+
+        for row in existing_rows:
+            if row.ticket in stale_ticket_set:
+                db.expunge(row)
 
     account.positions_count = len(positions)
 
@@ -416,21 +454,40 @@ async def sync_mt5_deals(
     if not deals:
         return
 
-    result = await db.execute(
-        select(MT5Deal).where(
-            MT5Deal.user_id == user_id,
-            MT5Deal.account_id == account.id,
+    # Only the tickets in this batch can possibly be updated, so match on
+    # them directly. Loading every historical deal for the account just to
+    # build this lookup made each sync scan and hydrate the account's whole
+    # trade history, which grows without bound.
+    existing_by_ticket: dict[int, MT5Deal] = {}
+
+    incoming_deal_tickets = [
+        deal.deal_ticket for deal in deals
+    ]
+
+    for chunk_start in range(
+        0,
+        len(incoming_deal_tickets),
+        _TICKET_QUERY_CHUNK,
+    ):
+        ticket_chunk = incoming_deal_tickets[
+            chunk_start : chunk_start
+            + _TICKET_QUERY_CHUNK
+        ]
+
+        result = await db.execute(
+            select(MT5Deal).where(
+                MT5Deal.user_id == user_id,
+                MT5Deal.account_id == account.id,
+                MT5Deal.deal_ticket.in_(
+                    ticket_chunk
+                ),
+            )
         )
-    )
 
-    existing_rows = list(
-        result.scalars().all()
-    )
-
-    existing_by_ticket = {
-        row.deal_ticket: row
-        for row in existing_rows
-    }
+        for row in result.scalars().all():
+            existing_by_ticket[
+                row.deal_ticket
+            ] = row
 
     for deal in deals:
 

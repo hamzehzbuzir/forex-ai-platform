@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.ai.decision_engine_v22 import ENGINE_VERSION, StrategySignalV22, analyze_market_v22
 from app.ai.feature_engine_v2 import resample_candles, timeframe_context_targets
@@ -537,7 +537,7 @@ def run_mt5_backtest_v22(request: StrategyV22BacktestRequest) -> StrategyV22Back
         eligible_for_walk_forward=metrics.basic_metrics_passed,
         approved_for_demo=False,
         mode="BACKTEST_ONLY",
-        generated_at=datetime.now(timezone.utc),
+        generated_at=datetime.now(UTC),
         trades=trades,
         warnings=warnings,
     )

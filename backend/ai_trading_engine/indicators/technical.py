@@ -29,8 +29,13 @@ def rsi(series: pd.Series, period: int = 14) -> pd.Series:
     loss = -delta.clip(upper=0)
     avg_gain = gain.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
-    rs = avg_gain / avg_loss.replace(0, np.nan)
+    # avg_loss == 0 with avg_gain > 0 is a pure advance: rs -> inf and RSI -> 100.
+    # Masking that zero to NaN instead collapses it to the neutral 50 fill below,
+    # which hides the most overbought reading the indicator can produce.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rs = avg_gain / avg_loss
     out = 100 - (100 / (1 + rs))
+    # Remaining NaN is the warmup window, plus the flat 0/0 case where 50 is right.
     return out.fillna(50)
 
 

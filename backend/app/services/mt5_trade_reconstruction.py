@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Iterable, Protocol
-
+from typing import Protocol
 
 # MT5 deal constants.
 DEAL_TYPE_BUY = 0

@@ -72,6 +72,11 @@ class RsiBollingerMeanReversion(Strategy):
             tp = float(mid.iloc[-1])
             if tp <= price:  # target must make sense
                 return None
+            # The mean can sit close enough to price that the trip to it does
+            # not pay for the ATR stop. Honour the declared reward:risk floor
+            # instead of taking the setup at whatever ratio the band offers.
+            if (tp - price) < self.reward_risk * (price - sl):
+                return None
             score = min(1.0, (self.rsi_oversold - cur_rsi) / self.rsi_oversold + 0.3)
             return Signal(Direction.LONG, price, sl, tp, self.name,
                           f"RSI={cur_rsi:.1f} oversold at lower BB, ADX={cur_adx:.1f} (ranging)",
@@ -82,6 +87,8 @@ class RsiBollingerMeanReversion(Strategy):
             sl = price + self.atr_stop_mult * cur_atr
             tp = float(mid.iloc[-1])
             if tp >= price:
+                return None
+            if (price - tp) < self.reward_risk * (sl - price):
                 return None
             score = min(1.0, (cur_rsi - self.rsi_overbought) / (100 - self.rsi_overbought) + 0.3)
             return Signal(Direction.SHORT, price, sl, tp, self.name,

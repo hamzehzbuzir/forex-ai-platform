@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime
-from uuid import UUID
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -27,7 +27,7 @@ class Candle(BaseModel):
     volume: float = Field(default=0.0, ge=0.0)
 
     @model_validator(mode="after")
-    def validate_ohlc(self) -> "Candle":
+    def validate_ohlc(self) -> Candle:
         if self.high < max(self.open, self.close):
             raise ValueError("High must be greater than or equal to open and close.")
         if self.low > min(self.open, self.close):

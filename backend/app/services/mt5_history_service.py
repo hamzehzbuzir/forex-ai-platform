@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -165,9 +165,9 @@ def _server_wall_to_utc(timestamp: int, zone: ZoneInfo) -> datetime:
     timezone and converting to UTC corrects the timestamp while preserving
     historical DST changes.
     """
-    pseudo_utc = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+    pseudo_utc = datetime.fromtimestamp(timestamp, tz=UTC)
     server_wall = pseudo_utc.replace(tzinfo=None)
-    return server_wall.replace(tzinfo=zone).astimezone(timezone.utc)
+    return server_wall.replace(tzinfo=zone).astimezone(UTC)
 
 
 def _choose_timestamp_policy(
@@ -193,13 +193,13 @@ def _choose_timestamp_policy(
     zone = _zoneinfo(timezone_name)
     latest_raw = datetime.fromtimestamp(
         max(raw_timestamps),
-        tz=timezone.utc,
+        tz=UTC,
     )
     latest_corrected = _server_wall_to_utc(
         max(raw_timestamps),
         zone,
     )
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     interval = timedelta(
         minutes=_TIMEFRAME_MINUTES[timeframe_key],
     )
@@ -339,7 +339,7 @@ def read_historical_candles(
             def normalize_timestamp(value: int) -> datetime:
                 if zone is not None:
                     return _server_wall_to_utc(value, zone)
-                return datetime.fromtimestamp(value, tz=timezone.utc)
+                return datetime.fromtimestamp(value, tz=UTC)
 
             candles = [
                 Candle(

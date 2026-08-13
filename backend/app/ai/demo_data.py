@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from math import sin
 
 from app.schemas.ai_analysis import Candle
@@ -12,7 +12,7 @@ def build_demo_candles(
     if count < 60:
         raise ValueError("Demo data requires at least 60 candles.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     candles: list[Candle] = []
     previous_close = start_price
 

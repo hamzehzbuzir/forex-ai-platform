@@ -28,22 +28,14 @@ No orders.
 No runner.
 """
 
+import csv
 from datetime import date
 from pathlib import Path
-import csv
 
 import MetaTrader5 as mt5
 
-from scripts import (
-    gold_scalp_blind_validation_v41
-    as v41
-)
-
-from scripts import (
-    gold_scalp_blind_news_holdout_v44
-    as v44
-)
-
+from scripts import gold_scalp_blind_news_holdout_v44 as v44
+from scripts import gold_scalp_blind_validation_v41 as v41
 
 # ==========================================================
 # BLIND HOLDOUT

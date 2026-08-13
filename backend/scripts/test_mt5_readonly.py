@@ -1,7 +1,6 @@
-﻿from datetime import datetime, timezone
+﻿from datetime import UTC, datetime
 
 import MetaTrader5 as mt5
-
 
 TERMINAL_PATH = r"C:\Program Files\MetaTrader 5\terminal64.exe"
 
@@ -112,7 +111,7 @@ def main() -> None:
         for candle in rates[-3:]:
             candle_time = datetime.fromtimestamp(
                 int(candle["time"]),
-                tz=timezone.utc,
+                tz=UTC,
             )
 
             print(

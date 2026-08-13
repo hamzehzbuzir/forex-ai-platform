@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from math import sqrt
 
 from app.ai.indicators import (
@@ -222,7 +222,7 @@ def resample_candles(candles: list[Candle], target_timeframe: str) -> list[Candl
 
     buckets: dict[int, list[Candle]] = {}
     for candle in sorted(candles, key=lambda item: item.timestamp):
-        epoch = int(candle.timestamp.astimezone(timezone.utc).timestamp())
+        epoch = int(candle.timestamp.astimezone(UTC).timestamp())
         bucket_seconds = target_minutes * 60
         bucket = epoch - (epoch % bucket_seconds)
         buckets.setdefault(bucket, []).append(candle)
@@ -231,7 +231,7 @@ def resample_candles(candles: list[Candle], target_timeframe: str) -> list[Candl
     for bucket, items in sorted(buckets.items()):
         result.append(
             Candle(
-                timestamp=datetime.fromtimestamp(bucket, tz=timezone.utc),
+                timestamp=datetime.fromtimestamp(bucket, tz=UTC),
                 open=items[0].open,
                 high=max(item.high for item in items),
                 low=min(item.low for item in items),

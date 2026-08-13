@@ -91,7 +91,7 @@ class StrategyV21BacktestRequest(BaseModel):
         return normalized
 
     @model_validator(mode="after")
-    def validate_ranges(self) -> "StrategyV21BacktestRequest":
+    def validate_ranges(self) -> StrategyV21BacktestRequest:
         if self.stop_atr_floor >= self.stop_atr_ceiling:
             raise ValueError("stop_atr_floor must be lower than stop_atr_ceiling.")
         if self.warmup_candles >= self.candle_count:

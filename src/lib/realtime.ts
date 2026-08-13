@@ -52,9 +52,17 @@ function parseEventBlock(block: string) {
     return;
   }
 
-  const parsed = JSON.parse(
-    dataLines.join("\n"),
-  ) as Partial<RealtimeUpdate>;
+  // A single unparseable frame must not take the stream down with it: this
+  // runs inside the read loop, so throwing here aborts the reader and forces
+  // a full reconnect. Skip the bad frame and keep reading.
+  let parsed: Partial<RealtimeUpdate>;
+  try {
+    parsed = JSON.parse(
+      dataLines.join("\n"),
+    ) as Partial<RealtimeUpdate>;
+  } catch {
+    return;
+  }
 
   if (Array.isArray(parsed.topics)) {
     dispatchUpdate({

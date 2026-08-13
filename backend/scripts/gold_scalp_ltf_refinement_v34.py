@@ -23,15 +23,13 @@ READ ONLY.
 """
 
 from dataclasses import dataclass
-from datetime import timezone
 from statistics import median
 
 import MetaTrader5 as mt5
 
+from scripts import gold_scalp_fib_forensics_v33 as fib
 from scripts import gold_scalp_htf_discovery_v3 as v3
 from scripts import gold_scalp_snapshot_v321 as strict
-from scripts import gold_scalp_fib_forensics_v33 as fib
-
 
 SYMBOL = "XAUUSD"
 

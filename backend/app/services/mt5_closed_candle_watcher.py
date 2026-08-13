@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from threading import Lock
-from typing import Iterable
 
 from app.integrations.mt5 import mt5
 
@@ -113,7 +113,7 @@ def _to_utc(
 
     return datetime.fromtimestamp(
         int(unix_seconds),
-        tz=timezone.utc,
+        tz=UTC,
     )
 
 

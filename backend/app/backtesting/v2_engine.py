@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import product
 from math import ceil
 
@@ -25,7 +25,6 @@ from app.services.mt5_history_service import (
     MT5HistoryBatch,
     read_historical_candles,
 )
-
 
 _ENGINE_VERSION = "AI_RULES_V2_COST_AWARE"
 _FALLBACK_SPREAD_POINTS = 20.0
@@ -53,7 +52,7 @@ def _session_allows(
     if session_filter == "ALL":
         return True
 
-    hour = timestamp.astimezone(timezone.utc).hour
+    hour = timestamp.astimezone(UTC).hour
 
     if session_filter == "ASIA":
         return 0 <= hour < 9
@@ -541,7 +540,7 @@ def _run_backtest_v2(
         metrics=metrics,
         approved_for_demo=False,
         mode="BACKTEST_ONLY",
-        generated_at=datetime.now(timezone.utc),
+        generated_at=datetime.now(UTC),
         trades=trades,
         warnings=warnings,
     )
@@ -695,7 +694,7 @@ def run_mt5_optimization(request: OptimizationRequest) -> OptimizationResponse:
         effective_spread_points=effective_spread_points,
         best_candidate=ranked[0] if ranked else None,
         candidates=ranked[: request.top_n],
-        generated_at=datetime.now(timezone.utc),
+        generated_at=datetime.now(UTC),
         approved_for_demo=False,
         mode="BACKTEST_OPTIMIZATION_ONLY",
         warnings=[
@@ -851,7 +850,7 @@ def run_mt5_walk_forward(request: WalkForwardRequest) -> WalkForwardResponse:
         eligible_for_demo_review=walk_forward_passed,
         approved_for_demo=False,
         mode="WALK_FORWARD_BACKTEST_ONLY",
-        generated_at=datetime.now(timezone.utc),
+        generated_at=datetime.now(UTC),
         warnings=[
             "All fold test periods are out of sample relative to their optimization period.",
             "The training window expands forward; no future candle is used to choose prior fold parameters.",

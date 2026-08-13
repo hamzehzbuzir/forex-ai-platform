@@ -1,9 +1,7 @@
 import asyncio
-
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
-
 from sqlalchemy import select
 
 from app.ai.decision_engine import analyze_market

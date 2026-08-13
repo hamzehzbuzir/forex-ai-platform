@@ -73,11 +73,18 @@ class RiskManager:
 
     @staticmethod
     def _floor_to_step(value: float, step: float) -> float:
+        """Round `value` DOWN to a whole multiple of `step`.
+
+        The rounding here only exists to clear binary float noise (0.1 * 3 ==
+        0.30000000000000004). It must never lift the result to the next step:
+        deriving the precision from log10(step) rounded 1.5 up to 2.0 for a
+        0.5 step, overshooting the risk budget and emitting a volume that is
+        not a legal multiple of the broker's step.
+        """
         if step <= 0:
             return value
-        precision = max(0, int(round(-math.log10(step)))) if step < 1 else 0
-        floored = math.floor((value + 1e-12) / step) * step
-        return round(floored, precision)
+        steps = math.floor((value + 1e-12) / step)
+        return round(steps * step, 8)
 
     def evaluate(
         self,

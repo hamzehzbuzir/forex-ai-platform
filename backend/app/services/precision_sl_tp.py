@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from statistics import median
-from typing import Any, Iterable
-
+from typing import Any
 
 SUPPORTED_STRATEGIES = {
     "ema_trend_following",

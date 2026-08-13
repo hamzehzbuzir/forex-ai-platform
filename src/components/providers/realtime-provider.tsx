@@ -46,27 +46,37 @@ export function RealtimeProvider({
         return;
       }
 
-      controller = new AbortController();
+      // Hold the controller for this attempt in a local. Reading the shared
+      // `controller` after the await would see the *replacement* created by a
+      // concurrent reconnect, so an aborted attempt would not recognise its
+      // own cancellation and would queue a second connect loop -- leaving
+      // overlapping SSE streams open against the backend.
+      const attemptController = new AbortController();
+      controller = attemptController;
       setStatus("connecting");
 
       try {
         await connectRealtimeStream(
-          controller.signal,
+          attemptController.signal,
           {
             onConnected: () => {
               reconnectDelay = 1_000;
               setStatus("live");
             },
             onDisconnected: () => {
-              if (active) setStatus("connecting");
+              if (active && !attemptController.signal.aborted) {
+                setStatus("connecting");
+              }
             },
           },
         );
       } catch {
-        if (active) setStatus("connecting");
+        if (active && !attemptController.signal.aborted) {
+          setStatus("connecting");
+        }
       }
 
-      if (!active || controller.signal.aborted) return;
+      if (!active || attemptController.signal.aborted) return;
 
       reconnectTimer = window.setTimeout(
         () => void connect(),
@@ -81,7 +91,10 @@ export function RealtimeProvider({
     const handleOnline = () => {
       if (reconnectTimer !== undefined) {
         window.clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
       }
+      // The network just returned; don't serve out a long backoff.
+      reconnectDelay = 1_000;
       controller?.abort();
       void connect();
     };

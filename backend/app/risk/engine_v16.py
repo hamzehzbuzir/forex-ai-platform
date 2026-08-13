@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from decimal import Decimal, ROUND_DOWN
-from typing import Iterable
+from decimal import ROUND_DOWN, Decimal
 
 
 @dataclass(frozen=True)

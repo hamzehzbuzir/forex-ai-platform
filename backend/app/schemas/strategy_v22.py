@@ -109,7 +109,7 @@ class StrategyV22BacktestRequest(BaseModel):
         return unique
 
     @model_validator(mode="after")
-    def validate_ranges(self) -> "StrategyV22BacktestRequest":
+    def validate_ranges(self) -> StrategyV22BacktestRequest:
         if self.stop_atr_floor >= self.stop_atr_ceiling:
             raise ValueError("stop_atr_floor must be lower than stop_atr_ceiling.")
         if self.warmup_candles >= self.candle_count:

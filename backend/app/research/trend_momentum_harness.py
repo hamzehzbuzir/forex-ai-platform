@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 from app.ai.trend_momentum_engine import ENGINE_VERSION
@@ -104,7 +104,7 @@ def run_trend_momentum_research(
             f"the snapshot size {len(history.candles)}."
         )
 
-    generated = datetime.now(timezone.utc)
+    generated = datetime.now(UTC)
     run_id = (
         f"{history.symbol}-{history.timeframe}-{generated:%Y%m%d-%H%M%S}-"
         f"{snapshot.sha256[:8]}"

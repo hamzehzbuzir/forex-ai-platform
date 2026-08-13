@@ -1,6 +1,5 @@
 ﻿import re
 
-
 AUTO_LOCALE = "auto"
 
 _LOCALE_PATTERN = re.compile(

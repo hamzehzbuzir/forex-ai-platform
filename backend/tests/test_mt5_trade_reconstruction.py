@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -35,7 +35,7 @@ class Deal:
         2026,
         1,
         1,
-        tzinfo=timezone.utc,
+        tzinfo=UTC,
     )
 
     time_msc: int | None = None
@@ -51,7 +51,7 @@ def t(
         1,
         hour,
         0,
-        tzinfo=timezone.utc,
+        tzinfo=UTC,
     )
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.ai.trend_momentum_engine import (
     ENGINE_VERSION,
@@ -552,7 +552,7 @@ def run_trend_momentum_backtest(
         eligible_for_walk_forward=metrics.basic_metrics_passed,
         approved_for_demo=False,
         mode="BACKTEST_ONLY",
-        generated_at=datetime.now(timezone.utc),
+        generated_at=datetime.now(UTC),
         trades=trades,
         warnings=warnings,
     )

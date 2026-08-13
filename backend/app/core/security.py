@@ -2,7 +2,9 @@
 
 import base64
 import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 from uuid import uuid4
 
@@ -29,6 +31,29 @@ def hash_password(password: str) -> str:
 
 def verify_password(password: str, password_digest: str) -> bool:
     return password_hash.verify(password, password_digest)
+
+
+@lru_cache(maxsize=1)
+def _timing_equalizer_digest() -> str:
+    """A throwaway Argon2 digest, built once per process on first use."""
+    return hash_password(secrets.token_urlsafe(32))
+
+
+def spend_password_verification_time() -> None:
+    """Burn one password verification without revealing anything.
+
+    Login must cost the same whether or not the email exists. Returning early
+    for an unknown address skipped Argon2 entirely and left a ~36ms gap that
+    is easily measured over the network, turning the login route into a
+    user-enumeration oracle.
+    """
+    try:
+        password_hash.verify(
+            "forexai-timing-equalizer",
+            _timing_equalizer_digest(),
+        )
+    except Exception:  # noqa: BLE001 - never surface the dummy comparison
+        pass
 
 
 def _create_token(

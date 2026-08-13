@@ -25,17 +25,16 @@ No runner.
 
 from dataclasses import dataclass
 from datetime import (
+    UTC,
     date,
     datetime,
     timedelta,
-    timezone,
 )
 from zoneinfo import ZoneInfo
 
 import MetaTrader5 as mt5
 
 from scripts import gold_scalp_blind_validation_v41 as v41
-
 
 # ==========================================================
 # HOLDOUT PERIOD
@@ -62,7 +61,7 @@ NY = ZoneInfo(
     "America/New_York"
 )
 
-UTC = timezone.utc
+UTC = UTC
 
 
 # ==========================================================
