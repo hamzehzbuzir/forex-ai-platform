@@ -154,7 +154,8 @@ def test_demo_order_runs_checks_and_returns_trade_tickets(monkeypatch):
     monkeypatch.setattr(
         execution.mt5,
         "symbol_info_tick",
-        lambda symbol: SimpleNamespace(bid=1.1000, ask=1.1001),
+        # MetaQuotes-Demo can publish a legitimate zero-spread quote.
+        lambda symbol: SimpleNamespace(bid=1.1000, ask=1.1000),
     )
     monkeypatch.setattr(
         execution.mt5,

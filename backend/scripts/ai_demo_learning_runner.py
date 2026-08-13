@@ -141,6 +141,15 @@ POLL_SECONDS = 10
 HEARTBEAT_SECONDS = 300
 
 
+def env_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+# Explicit research collection mode. This only bypasses strategy validation;
+# load_demo_account still hard-blocks every non-DEMO account.
+ALLOW_RESEARCH_DEMO_STRATEGIES = env_flag("ALLOW_RESEARCH_DEMO_STRATEGIES")
+
+
 # First unattended DEMO run only.
 MAX_LOT = 0.01
 
@@ -1480,6 +1489,17 @@ async def scan_symbol(
             )
 
 
+            if not bool(data.get("signal_available", False)):
+
+                print(
+                    f"[{symbol}] WAIT | {strategy_name} | "
+                    f"regime={data.get('market_regime', 'unknown')} | "
+                    f"{data.get('setup_reason') or 'No valid closed-candle setup.'}"
+                )
+
+                continue
+
+
             candidate = (
                 build_candidate(
                     batch=batch,
@@ -2593,7 +2613,6 @@ async def app_live_snapshot_loop(
                     for position in snapshot.positions
                 ),
             )
-
 
             if (
                 signature
@@ -4339,6 +4358,7 @@ async def execute_candidate(
     strategy_access = strategy_access_decision(
         plan=await load_current_subscription_plan(),
         strategy_name=candidate["strategy"],
+        require_demo_approval=not ALLOW_RESEARCH_DEMO_STRATEGIES,
     )
 
     if not strategy_access.allowed:
@@ -5460,7 +5480,8 @@ async def run_live(
             )
 
             schedules = strategies_due_for(
-                primary_timeframe
+                primary_timeframe,
+                symbol=symbol,
             )
 
             governed_schedules: list[StrategySchedule] = []
@@ -5470,6 +5491,7 @@ async def run_live(
                 access = strategy_access_decision(
                     plan=account_info["plan"],
                     strategy_name=schedule.strategy_name,
+                    require_demo_approval=not ALLOW_RESEARCH_DEMO_STRATEGIES,
                 )
 
                 if access.allowed:

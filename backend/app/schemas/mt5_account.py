@@ -267,6 +267,22 @@ class MT5ClosedTradeListResponse(BaseModel):
     count: int
 
 
+class MT5BalancePointResponse(BaseModel):
+    timestamp: datetime
+    balance: float
+    net_profit: float | None = None
+    trade_count: int
+
+
+class MT5DailyPerformanceResponse(BaseModel):
+    date: str
+    net_profit: float
+    trades: int
+    wins: int
+    losses: int
+    ending_balance: float | None = None
+
+
 class MT5TradeAnalyticsResponse(BaseModel):
     account_id: UUID
     connection_status: ConnectionStatus
@@ -294,6 +310,14 @@ class MT5TradeAnalyticsResponse(BaseModel):
     swap: float
     fee: float
     trading_costs: float
+
+    starting_balance: float | None = None
+    ending_balance: float | None = None
+    maximum_drawdown: float
+    maximum_drawdown_percent: float | None = None
+
+    balance_curve: list[MT5BalancePointResponse]
+    daily_performance: list[MT5DailyPerformanceResponse]
 
 
 class MT5AccountListResponse(BaseModel):

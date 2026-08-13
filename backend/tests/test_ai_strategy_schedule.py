@@ -39,8 +39,27 @@ def test_intraday_strategies_run_only_on_m15_close():
 
 def test_zone_strategies_use_m5_confirmation():
     assert _names("M5") == {
+        "gold_scalp_video_strategy",
         "rsi_bollinger_mean_reversion",
         "support_resistance_rejection",
+    }
+
+
+def test_gold_scalp_is_xau_m5_with_h1_context():
+    schedule = STRATEGY_SCHEDULES["gold_scalp_video_strategy"]
+
+    assert schedule.primary_timeframe == "M5"
+    assert schedule.context_timeframes == ("H1",)
+    assert schedule.supports_symbol("XAUUSD") is True
+    assert schedule.supports_symbol("XAUUSD.a") is True
+    assert schedule.supports_symbol("EURUSD") is False
+    assert "gold_scalp_video_strategy" not in _names_for_symbol("M5", "EURUSD")
+
+
+def _names_for_symbol(timeframe: str, symbol: str) -> set[str]:
+    return {
+        schedule.strategy_name
+        for schedule in strategies_due_for(timeframe, symbol=symbol)
     }
 
 

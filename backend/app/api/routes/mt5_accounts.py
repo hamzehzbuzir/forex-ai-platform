@@ -30,9 +30,11 @@ from app.schemas.mt5_account import (
     MT5AccountListResponse,
     MT5AccountResponse,
     MT5AccountUpdate,
+    MT5BalancePointResponse,
     MT5ClosedTradeListResponse,
     MT5ClosedTradeResponse,
     MT5ConnectRequest,
+    MT5DailyPerformanceResponse,
     MT5DealListResponse,
     MT5DealResponse,
     MT5PositionListResponse,
@@ -987,7 +989,12 @@ async def get_mt5_trade_analytics(
     )
 
     analytics = calculate_trade_analytics(
-        closed_trades
+        closed_trades,
+        current_balance=(
+            float(account.balance)
+            if account.balance is not None
+            else None
+        ),
     )
 
     return MT5TradeAnalyticsResponse(
@@ -1050,6 +1057,46 @@ async def get_mt5_trade_analytics(
         trading_costs=(
             analytics.trading_costs
         ),
+
+        starting_balance=(
+            analytics.starting_balance
+        ),
+
+        ending_balance=(
+            analytics.ending_balance
+        ),
+
+        maximum_drawdown=(
+            analytics.maximum_drawdown
+        ),
+
+        maximum_drawdown_percent=(
+            analytics.maximum_drawdown_percent
+        ),
+
+        balance_curve=[
+            MT5BalancePointResponse(
+                timestamp=point.timestamp,
+                balance=point.balance,
+                net_profit=point.net_profit,
+                trade_count=point.trade_count,
+            )
+            for point in analytics.balance_curve
+        ],
+
+        daily_performance=[
+            MT5DailyPerformanceResponse(
+                date=row.date.isoformat(),
+                net_profit=row.net_profit,
+                trades=row.trades,
+                wins=row.wins,
+                losses=row.losses,
+                ending_balance=(
+                    row.ending_balance
+                ),
+            )
+            for row in analytics.daily_performance
+        ],
     )
 
 

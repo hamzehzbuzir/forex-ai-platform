@@ -1,10 +1,13 @@
-from .base import Strategy, Signal, Direction
-from .trend_following import EmaTrendFollowing
-from .mean_reversion import RsiBollingerMeanReversion
+from .adaptive_multi_timeframe_breakout import AdaptiveMultiTimeframeBreakout
+from .base import Direction as Direction
+from .base import Signal as Signal
+from .base import Strategy as Strategy
 from .breakout import VolatilitySqueezeBreakout
+from .gold_scalp_video import GoldScalpVideoStrategy
+from .mean_reversion import RsiBollingerMeanReversion
 from .momentum import MacdMomentum
 from .support_resistance import SupportResistanceRejection
-from .adaptive_multi_timeframe_breakout import AdaptiveMultiTimeframeBreakout
+from .trend_following import EmaTrendFollowing
 
 # Central registry — add new strategies here and they become available
 # to the backtester, the market-condition router, and live trading
@@ -16,6 +19,7 @@ STRATEGY_REGISTRY: dict[str, type[Strategy]] = {
     MacdMomentum.name: MacdMomentum,
     SupportResistanceRejection.name: SupportResistanceRejection,
     AdaptiveMultiTimeframeBreakout.name: AdaptiveMultiTimeframeBreakout,
+    GoldScalpVideoStrategy.name: GoldScalpVideoStrategy,
 }
 
 

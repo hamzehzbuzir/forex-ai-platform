@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "forexai-";
-const CACHE_VERSION = "forexai-shell-v2";
+const CACHE_VERSION = "forexai-shell-v3";
 const SAFE_STATIC_ASSETS = [
   "/icons/forexai-app-64.png",
   "/icons/forexai-app-192.png",
@@ -47,5 +47,23 @@ self.addEventListener("fetch", (event) => {
 
   event.respondWith(
     caches.match(event.request).then((cached) => cached || fetch(event.request)),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = event.notification.data?.url || "/trades";
+
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ("focus" in client) {
+          client.navigate(target);
+          return client.focus();
+        }
+      }
+
+      return self.clients.openWindow(target);
+    }),
   );
 });

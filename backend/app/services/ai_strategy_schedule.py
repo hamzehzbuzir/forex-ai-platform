@@ -29,6 +29,15 @@ class StrategySchedule:
     long_zone_indicator: str | None = None
     short_zone_indicator: str | None = None
     max_zone_distance_atr: float = 0.0
+    allowed_symbol_roots: tuple[str, ...] = ()
+
+    def supports_symbol(self, symbol: str) -> bool:
+        if not self.allowed_symbol_roots:
+            return True
+        normalized = "".join(
+            character for character in str(symbol).upper() if character.isalnum()
+        )
+        return any(normalized.startswith(root) for root in self.allowed_symbol_roots)
 
 
 # These schedules are intentionally explicit. A strategy is evaluated only
@@ -74,6 +83,12 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
         strategy_name="adaptive_multi_timeframe_breakout",
         primary_timeframe="H1",
         context_timeframes=("H4",),
+    ),
+    "gold_scalp_video_strategy": StrategySchedule(
+        strategy_name="gold_scalp_video_strategy",
+        primary_timeframe="M5",
+        context_timeframes=("H1",),
+        allowed_symbol_roots=("XAUUSD", "GOLD"),
     ),
 }
 
@@ -125,12 +140,17 @@ def watcher_timeframes() -> tuple[str, ...]:
     )
 
 
-def strategies_due_for(timeframe: str) -> tuple[StrategySchedule, ...]:
+def strategies_due_for(
+    timeframe: str,
+    *,
+    symbol: str | None = None,
+) -> tuple[StrategySchedule, ...]:
     normalized = str(timeframe).strip().upper()
     return tuple(
         schedule
         for schedule in STRATEGY_SCHEDULES.values()
         if schedule.primary_timeframe == normalized
+        and (symbol is None or schedule.supports_symbol(symbol))
     )
 
 

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -10,10 +11,24 @@ from app.services.mt5_trade_analytics import (
 @dataclass
 class Trade:
     net_profit: float
+    position_id: int = 1
 
     commission: float = 0.0
     swap: float = 0.0
     fee: float = 0.0
+    opened_at: datetime = datetime(
+        2026,
+        1,
+        1,
+        tzinfo=UTC,
+    )
+    closed_at: datetime = datetime(
+        2026,
+        1,
+        1,
+        1,
+        tzinfo=UTC,
+    )
 
 
 def test_empty_analytics():
@@ -226,3 +241,56 @@ def test_trading_costs_are_preserved():
     assert result.net_profit == pytest.approx(
         30.0
     )
+
+
+def test_real_balance_curve_daily_history_and_drawdown():
+    day_one = datetime(
+        2026,
+        1,
+        2,
+        tzinfo=UTC,
+    )
+    day_two = day_one + timedelta(days=1)
+
+    trades = [
+        Trade(
+            position_id=10,
+            net_profit=100.0,
+            opened_at=day_one,
+            closed_at=day_one + timedelta(hours=1),
+        ),
+        Trade(
+            position_id=11,
+            net_profit=-40.0,
+            opened_at=day_one,
+            closed_at=day_one + timedelta(hours=2),
+        ),
+        Trade(
+            position_id=12,
+            net_profit=-80.0,
+            opened_at=day_two,
+            closed_at=day_two + timedelta(hours=1),
+        ),
+    ]
+
+    result = calculate_trade_analytics(
+        trades,
+        current_balance=980.0,
+    )
+
+    assert result.starting_balance == pytest.approx(1000.0)
+    assert result.ending_balance == pytest.approx(980.0)
+    assert result.maximum_drawdown == pytest.approx(120.0)
+    assert result.maximum_drawdown_percent == pytest.approx(
+        120.0 / 1100.0 * 100.0
+    )
+
+    assert [point.balance for point in result.balance_curve] == pytest.approx(
+        [1000.0, 1100.0, 1060.0, 980.0]
+    )
+
+    assert len(result.daily_performance) == 2
+    assert result.daily_performance[0].net_profit == pytest.approx(60.0)
+    assert result.daily_performance[0].trades == 2
+    assert result.daily_performance[1].net_profit == pytest.approx(-80.0)
+    assert result.daily_performance[1].ending_balance == pytest.approx(980.0)
