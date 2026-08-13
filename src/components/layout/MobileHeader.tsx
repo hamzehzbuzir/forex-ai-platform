@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import {
-  Bell,
   ChartCandlestick,
   ChevronDown,
   RefreshCw,
@@ -12,6 +11,7 @@ import {
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { useRealtimeStatus } from "@/components/providers/realtime-provider";
 import type { MT5Account } from "@/lib/forex-api";
+import NotificationBell from "@/components/notifications/NotificationBell";
 
 function formatMoney(
   value: number | null,
@@ -192,15 +192,7 @@ export default function MobileHeader() {
             />
           </button>
 
-          <button
-            type="button"
-            aria-label="Notifications"
-            className="relative flex h-10 w-10 items-center justify-center rounded-full border border-[#1d2c45] bg-[#0c1628] text-[#8294af] transition hover:border-[#00d9b5]/50 hover:text-white"
-          >
-            <Bell size={18} />
-
-            <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#ffad32]" />
-          </button>
+          <NotificationBell />
 
           <a
             href="/profile"

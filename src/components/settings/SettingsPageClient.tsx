@@ -182,6 +182,55 @@ export default function SettingsPageClient() {
     setSettings((current) => ({ ...current, [key]: value }));
   }
 
+  async function setAutomatedTrading(enabled: boolean) {
+    if (isWorking) return;
+
+    const previous = settings.aiTradingEnabled;
+    setSettings((current) => ({ ...current, aiTradingEnabled: enabled }));
+    setIsWorking(true);
+    setErrorMessage("");
+
+    try {
+      const latestAccounts = await apiRequest<MT5AccountListResponse>(
+        "/mt5-accounts",
+      );
+
+      if (latestAccounts.accounts.length === 0) {
+        throw new Error("Connect an MT5 Demo account before starting the AI.");
+      }
+
+      await Promise.all(
+        latestAccounts.accounts.map((account) =>
+          apiRequest<MT5Account>(`/mt5-accounts/${account.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ ai_trading_enabled: enabled }),
+          }),
+        ),
+      );
+
+      if (settingsKey) {
+        window.localStorage.setItem(
+          settingsKey,
+          JSON.stringify({ ...settings, aiTradingEnabled: enabled }),
+        );
+      }
+      await loadAccounts();
+      showSuccess(enabled ? "AI trading started" : "AI trading paused");
+    } catch (error) {
+      setSettings((current) => ({
+        ...current,
+        aiTradingEnabled: previous,
+      }));
+      setErrorMessage(
+        error instanceof ForexApiError || error instanceof Error
+          ? error.message
+          : "Could not change AI trading status.",
+      );
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
   function showSuccess(text: string) {
     setMessage(text);
     window.setTimeout(() => setMessage(""), 2500);
@@ -539,13 +588,13 @@ export default function SettingsPageClient() {
             subtitle={t("settings.automatedTradingSubtitle")}
             enabled={settings.aiTradingEnabled}
             onToggle={() =>
-              updateSetting("aiTradingEnabled", !settings.aiTradingEnabled)
+              void setAutomatedTrading(!settings.aiTradingEnabled)
             }
           />
           <button
             type="button"
-            onClick={() => updateSetting("aiTradingEnabled", false)}
-            disabled={!settings.aiTradingEnabled}
+            onClick={() => void setAutomatedTrading(false)}
+            disabled={!settings.aiTradingEnabled || isWorking}
             className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ffad32]/30 bg-[#ffad32]/10 text-sm font-semibold text-[#ffad32] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Pause size={17} />

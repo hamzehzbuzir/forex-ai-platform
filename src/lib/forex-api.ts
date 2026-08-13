@@ -420,6 +420,27 @@ export type MT5TradeAnalytics = {
   swap: number;
   fee: number;
   trading_costs: number;
+
+  starting_balance: number | null;
+  ending_balance: number | null;
+  maximum_drawdown: number;
+  maximum_drawdown_percent: number | null;
+
+  balance_curve: Array<{
+    timestamp: string;
+    balance: number;
+    net_profit: number | null;
+    trade_count: number;
+  }>;
+
+  daily_performance: Array<{
+    date: string;
+    net_profit: number;
+    trades: number;
+    wins: number;
+    losses: number;
+    ending_balance: number | null;
+  }>;
 };
 
 export function getMt5TradeAnalytics(
