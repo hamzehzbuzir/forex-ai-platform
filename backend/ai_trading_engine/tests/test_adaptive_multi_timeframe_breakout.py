@@ -94,7 +94,7 @@ def test_strategy_registered():
         in STRATEGY_REGISTRY
     )
 
-    assert len(STRATEGY_REGISTRY) == 6
+    assert len(STRATEGY_REGISTRY) == 7
 
 
 def test_bullish_breakout_signal():

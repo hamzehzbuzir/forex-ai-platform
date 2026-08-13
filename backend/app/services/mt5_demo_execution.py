@@ -18,6 +18,7 @@ from app.services.mt5_demo_order_check import (
     _select_filling_mode,
     _validate_volume,
 )
+from app.services.mt5_quote_validation import live_quote_available, quote_spread
 
 
 class MT5DemoExecutionError(RuntimeError):
@@ -792,11 +793,7 @@ def send_demo_market_order(
             )
 
 
-            if (
-                bid <= 0.0
-                or ask <= 0.0
-                or ask <= bid
-            ):
+            if not live_quote_available(bid=bid, ask=ask):
 
                 raise MT5DemoExecutionError(
                     "Invalid live Bid/Ask."
@@ -1099,10 +1096,7 @@ def send_demo_market_order(
             # SPREAD SAFETY
             # ========================================
 
-            spread_points = (
-                (ask - bid)
-                / point
-            )
+            spread_points = quote_spread(bid=bid, ask=ask) / point
 
 
             if stop_distance_points <= 0:

@@ -20,6 +20,7 @@
 # production
 /build
 /dist/
+/.site-package/
 /.vinext/
 /.wrangler/
 
@@ -49,6 +50,7 @@ next-env.d.ts
 **/.ruff_cache/
 backend/.venv/
 backend/tests/test_forexai.db
+backend/data/news/economic_calendar.json
 *.log
 
 # local safety backups and generated review snapshots

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from threading import Lock
 
 from app.ai.feature_engine_v2 import timeframe_context_targets
 from app.integrations.mt5 import mt5
 from app.schemas.ai_analysis import Candle
+from app.services.mt5_quote_validation import live_quote_available, quote_spread
 
 DEFAULT_TERMINAL_PATH = r"C:\Program Files\MetaTrader 5\terminal64.exe"
 
@@ -102,7 +103,7 @@ def _read_candles(symbol: str, timeframe: str, count: int) -> list[Candle]:
 
     return [
         Candle(
-            timestamp=datetime.fromtimestamp(int(rate["time"]), tz=timezone.utc),
+            timestamp=datetime.fromtimestamp(int(rate["time"]), tz=UTC),
             open=float(rate["open"]),
             high=float(rate["high"]),
             low=float(rate["low"]),
@@ -215,15 +216,14 @@ def read_multi_timeframe_candles(
                 or 0.0
             )
 
-            live_quote_available = (
-                bid > 0.0
-                and ask > 0.0
-                and ask > bid
+            has_live_quote = live_quote_available(
+                bid=bid,
+                ask=ask,
             )
 
             if (
                 require_live_quote
-                and not live_quote_available
+                and not has_live_quote
             ):
                 raise MT5MultiTimeframeError(
                     f"Invalid live bid/ask for "
@@ -233,8 +233,8 @@ def read_multi_timeframe_candles(
                     "the quote may be unavailable."
                 )
 
-            if live_quote_available:
-                spread_price = ask - bid
+            if has_live_quote:
+                spread_price = quote_spread(bid=bid, ask=ask)
 
                 spread_points = (
                     spread_price / point
@@ -427,7 +427,11 @@ def list_tradeable_symbols(search: str = "", limit: int = 100) -> list[dict[str,
             needle = search.strip().upper()
             result: list[dict[str, object]] = []
             for item in symbols:
-                if needle and needle not in item.name.upper() and needle not in str(item.description).upper():
+                if (
+                    needle
+                    and needle not in item.name.upper()
+                    and needle not in str(item.description).upper()
+                ):
                     continue
                 if int(item.trade_mode) == int(mt5.SYMBOL_TRADE_MODE_DISABLED):
                     continue
