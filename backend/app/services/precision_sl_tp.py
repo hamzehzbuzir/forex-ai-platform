@@ -12,6 +12,7 @@ SUPPORTED_STRATEGIES = {
     "support_resistance_rejection",
     "volatility_squeeze_breakout",
     "adaptive_multi_timeframe_breakout",
+    "gold_scalp_video_strategy",
 }
 
 
@@ -35,6 +36,18 @@ TREND_MOMENTUM_STRATEGIES = {
     "ema_trend_following",
     "macd_momentum",
 }
+
+
+GOLD_SCALP_STRATEGIES = {
+    "gold_scalp_video_strategy",
+}
+
+# The product requirement defines 30 XAU pips as a 3.00 quote-price move.
+# On a standard 100-ounce XAUUSD contract, that is approximately $3 P/L at
+# 0.01 lot. The runner still verifies the broker's actual tick value and the
+# account risk limits before execution.
+GOLD_SCALP_STOP_PRICE_DISTANCE = 3.00
+GOLD_SCALP_RISK_REWARD = 2.00
 
 
 @dataclass(
@@ -631,6 +644,66 @@ def build_precision_sl_tp_plan(
             median_candle_range=(
                 market_range
             ),
+        )
+
+
+    # ==================================================
+    # GOLD SCALP FIXED DEMO PLAN
+    #
+    # Product rule:
+    # - SL = 30 XAU pips = 3.00 quote-price distance
+    # - TP = 1:2 = 6.00 quote-price distance
+    #
+    # The signal/market-regime checks happen before this function. Spread,
+    # account risk, total exposure, news, and DEMO-only execution gates remain
+    # authoritative after the plan is built.
+    # ==================================================
+
+    if strategy in GOLD_SCALP_STRATEGIES:
+
+        stop_distance = GOLD_SCALP_STOP_PRICE_DISTANCE
+        target_distance = stop_distance * GOLD_SCALP_RISK_REWARD
+
+        if (
+            spread > 0.0
+            and spread / stop_distance > 0.15
+        ):
+
+            return _reject(
+                reason="SPREAD_TOO_LARGE_VS_STOP",
+                strategy=strategy,
+                direction=direction,
+                entry=entry,
+                stop_distance=stop_distance,
+                target_distance=target_distance,
+                safety_buffer=0.0,
+                median_candle_range=market_range,
+            )
+
+        if direction == "long":
+            stop_loss = entry - stop_distance
+            take_profit = entry + target_distance
+        else:
+            stop_loss = entry + stop_distance
+            take_profit = entry - target_distance
+
+        return PrecisionSLTPPlan(
+            accepted=True,
+            reason="PRECISION_PLAN_OK",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            risk_reward=GOLD_SCALP_RISK_REWARD,
+            invalidation=stop_loss,
+            target_basis="FIXED_GOLD_30_PIP_1_TO_2",
+            trap_state="CLEAR",
+            entry_quality="PRODUCT_RULE",
+            stop_distance=stop_distance,
+            target_distance=target_distance,
+            safety_buffer=0.0,
+            median_candle_range=market_range,
         )
 
 

@@ -15,6 +15,7 @@ from app.api.deps import (
 )
 from app.core.enums import ConnectionStatus
 from app.core.security import (
+    EncryptionError,
     decrypt_text,
     encrypt_text,
     fingerprint_mt5_account,
@@ -69,18 +70,22 @@ _TICKET_QUERY_CHUNK = 500
 def account_response(
     account: MT5Account,
 ) -> MT5AccountResponse:
-    account_number = decrypt_text(
-        account.encrypted_account_number
-    )
+    try:
+        masked_account_number = mask_account_number(
+            decrypt_text(account.encrypted_account_number)
+        )
+    except EncryptionError:
+        # A rotated local encryption key must not make the entire Settings
+        # page fail. The user can reconnect with the account number to
+        # re-encrypt it using the active key.
+        masked_account_number = "Not available"
 
     return MT5AccountResponse(
         id=account.id,
         account_name=account.account_name,
         broker_name=account.broker_name,
         server_name=account.server_name,
-        masked_account_number=mask_account_number(
-            account_number
-        ),
+        masked_account_number=masked_account_number,
         trading_mode=account.trading_mode,
         connection_status=(
             account.connection_status
@@ -776,9 +781,18 @@ async def get_mt5_account(
         account_id=account_id,
     )
 
-    account_number = decrypt_text(
-        account.encrypted_account_number
-    )
+    try:
+        account_number = decrypt_text(
+            account.encrypted_account_number
+        )
+    except EncryptionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This saved account was encrypted with an older local key. "
+                "Reconnect it with the account number to repair the record."
+            ),
+        ) from exc
 
     return MT5AccountDetailResponse(
         **account_response(account).model_dump(),
@@ -1152,12 +1166,21 @@ async def connect_mt5_account(
         account_id=account_id,
     )
 
-    account_number = (
-        payload.account_number
-        or decrypt_text(
-            account.encrypted_account_number
-        )
-    )
+    if payload.account_number:
+        account_number = payload.account_number
+    else:
+        try:
+            account_number = decrypt_text(
+                account.encrypted_account_number
+            )
+        except EncryptionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "The saved account number cannot be decrypted. "
+                    "Enter the account number again when reconnecting."
+                ),
+            ) from exc
 
     try:
         snapshot = (

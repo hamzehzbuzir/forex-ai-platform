@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from app.api.routes.mt5_accounts import (
     apply_mt5_snapshot,
+    sync_mt5_deals,
     sync_mt5_position_snapshots,
 )
 from app.core.security import decrypt_text
@@ -89,6 +90,7 @@ from app.services.mt5_multi_timeframe import (
 from app.services.mt5_service import (
     MT5AccountSnapshot,
     MT5PositionData,
+    _deal_from_mt5,
 )
 from app.services.precision_sl_tp import (
     build_precision_sl_tp_plan,
@@ -2990,6 +2992,8 @@ def read_closed_position_result(
             ),
         )
 
+        captured_at = utc_now()
+
 
         exit_values = {
             int(
@@ -3160,6 +3164,14 @@ def read_closed_position_result(
                 for deal in ordered
             ],
 
+            # The learning record and the real MT5 deal ledger are separate
+            # concerns. Preserve the broker's raw closed deals so the Trades
+            # and Analytics endpoints show this execution immediately.
+            "_mt5_deals": tuple(
+                _deal_from_mt5(deal, captured_at)
+                for deal in ordered
+            ),
+
             "closed_at": (
                 utc_now()
             ),
@@ -3220,6 +3232,22 @@ async def save_learning_sample(
                 "Decision missing while "
                 "saving learning sample."
             )
+
+        account = await db.get(
+            MT5Account,
+            account_info["account_id"],
+        )
+        if account is None:
+            raise RuntimeError(
+                "Account missing while syncing closed MT5 deals."
+            )
+
+        await sync_mt5_deals(
+            db,
+            account=account,
+            user_id=account_info["user_id"],
+            deals=tuple(result_data.pop("_mt5_deals", ())),
+        )
 
 
         # ==============================================

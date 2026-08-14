@@ -29,6 +29,8 @@ export function useMt5TradeAnalytics(
   // See use-mt5-positions: guards against a stale in-flight response for a
   // previously selected account resolving last and overwriting current data.
   const requestIdRef = useRef(0);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastRealtimeRefreshRef = useRef(0);
 
   const loadAnalytics = useCallback(
     async (silent = false) => {
@@ -78,10 +80,31 @@ export function useMt5TradeAnalytics(
   useEffect(() => {
     void loadAnalytics();
 
-    return subscribeToRealtime(
-      ["analytics"],
-      () => void loadAnalytics(true),
+    const scheduleRealtimeRefresh = () => {
+      if (refreshTimerRef.current !== null) return;
+
+      const elapsed = Date.now() - lastRealtimeRefreshRef.current;
+      const delay = Math.max(0, 1000 - elapsed);
+
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null;
+        lastRealtimeRefreshRef.current = Date.now();
+        void loadAnalytics(true);
+      }, delay);
+    };
+
+    const unsubscribe = subscribeToRealtime(
+      ["analytics", "trades", "positions", "accounts"],
+      scheduleRealtimeRefresh,
     );
+
+    return () => {
+      unsubscribe();
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
   }, [loadAnalytics]);
 
   return {
