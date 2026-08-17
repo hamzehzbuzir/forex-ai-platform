@@ -55,6 +55,9 @@ from app.services.mt5_trade_analytics import (
 from app.services.mt5_trade_reconstruction import (
     reconstruct_closed_trades,
 )
+from app.services.notification_service import (
+    create_notification,
+)
 
 router = APIRouter(
     prefix="/mt5-accounts",
@@ -1134,6 +1137,8 @@ async def update_mt5_account(
         exclude_unset=True
     )
 
+    ai_trading_was_enabled = account.ai_trading_enabled
+
     for field_name, value in values.items():
         if isinstance(value, str):
             value = value.strip()
@@ -1143,6 +1148,23 @@ async def update_mt5_account(
         } and value is not None:
             value = _decimal(value)
         setattr(account, field_name, value)
+
+    if (
+        "ai_trading_enabled" in values
+        and account.ai_trading_enabled != ai_trading_was_enabled
+    ):
+        now_enabled = account.ai_trading_enabled
+        await create_notification(
+            db,
+            user_id=current_user.id,
+            type="AI_RESUMED" if now_enabled else "AI_PAUSED",
+            title="AI trading resumed" if now_enabled else "AI trading paused",
+            message=(
+                f"AI trading {'resumed' if now_enabled else 'paused'} "
+                f"for {account.account_name}."
+            ),
+            metadata={"account_id": str(account.id)},
+        )
 
     await db.commit()
     await db.refresh(account)
@@ -1261,6 +1283,15 @@ async def disconnect_mt5_account(
 
     account.connection_status = (
         ConnectionStatus.DISCONNECTED
+    )
+
+    await create_notification(
+        db,
+        user_id=current_user.id,
+        type="MT5_DISCONNECTED",
+        title="MT5 account disconnected",
+        message=f"{account.account_name} ({account.broker_name}) disconnected.",
+        metadata={"account_id": str(account.id)},
     )
 
     await db.commit()

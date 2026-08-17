@@ -48,6 +48,9 @@ from app.services.ai_learning_service import (
 from app.services.ai_model_training import (
     maybe_train_candidate,
 )
+from app.services.notification_service import (
+    create_notification,
+)
 from app.services.ai_post_trade_diagnosis import (
     diagnose_closed_trade,
 )
@@ -1929,6 +1932,25 @@ async def attach_execution(
 
             status=status,
         )
+
+        if status == "OPEN" and position_ticket is not None:
+            await create_notification(
+                db,
+                user_id=decision.user_id,
+                type="TRADE_OPENED",
+                title="Trade opened",
+                message=(
+                    f"{decision.direction} {decision.symbol} - "
+                    f"position #{position_ticket}"
+                ),
+                metadata={
+                    "symbol": decision.symbol,
+                    "direction": decision.direction,
+                    "strategy": decision.strategy,
+                    "position_ticket": position_ticket,
+                },
+            )
+            await db.commit()
 
 
 def read_open_positions_state(
@@ -3831,6 +3853,25 @@ async def save_learning_sample(
         await db.refresh(
             sample
         )
+
+        await create_notification(
+            db,
+            user_id=decision.user_id,
+            type="TRADE_CLOSED",
+            title="Trade closed",
+            message=(
+                f"{decision.direction} {decision.symbol} closed "
+                f"{normalized_result} ({float(sample.net_profit):+.2f})"
+            ),
+            metadata={
+                "symbol": decision.symbol,
+                "direction": decision.direction,
+                "result": normalized_result,
+                "net_profit": float(sample.net_profit),
+                "exit_reason": result_data.get("exit_reason"),
+            },
+        )
+        await db.commit()
 
         try:
 
