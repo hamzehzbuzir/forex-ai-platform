@@ -11,18 +11,73 @@ OHLC dataframe convention used throughout the whole engine:
 """
 
 from __future__ import annotations
+import functools
 import numpy as np
 import pandas as pd
+
+
+# ==================================================
+# Per-scan-cycle indicator memoization.
+#
+# Multiple strategies are frequently scheduled against the same
+# primary timeframe and therefore receive the exact same candle
+# batch object within one runner scan (see scan_symbol() in
+# ai_demo_learning_runner.py). Several of them call the same
+# indicator with the same period (e.g. atr(df, 14)). This cache
+# avoids recomputing identical pure-function results within that
+# single scan.
+#
+# Keyed on id(series_or_df): safe only as long as the source object is
+# kept alive for the lifetime of its cache entry. id() is merely a memory
+# address - once an object is garbage-collected, Python is free to reuse
+# that address for something unrelated, which would otherwise let a stale
+# cache entry match a completely different series (silently returning the
+# wrong indicator values). _INDICATOR_CACHE_KEEPALIVE holds a strong
+# reference to each keyed object precisely to prevent that reuse.
+# Values are never mutated after being cached, and callers only ever
+# read the returned Series/DataFrame - never mutate in place.
+# ==================================================
+
+_INDICATOR_CACHE: dict[tuple, object] = {}
+_INDICATOR_CACHE_KEEPALIVE: dict[int, object] = {}
+
+
+def clear_indicator_cache() -> None:
+    """Call once at the start of each symbol scan to bound cache lifetime."""
+    _INDICATOR_CACHE.clear()
+    _INDICATOR_CACHE_KEEPALIVE.clear()
+
+
+def _memoize(func):
+    @functools.wraps(func)
+    def wrapper(data, *args, **kwargs):
+        key = (
+            func.__name__,
+            id(data),
+            len(data),
+            args,
+            tuple(sorted(kwargs.items())),
+        )
+        if key in _INDICATOR_CACHE:
+            return _INDICATOR_CACHE[key]
+        result = func(data, *args, **kwargs)
+        _INDICATOR_CACHE[key] = result
+        _INDICATOR_CACHE_KEEPALIVE[id(data)] = data
+        return result
+
+    return wrapper
 
 
 def sma(series: pd.Series, period: int) -> pd.Series:
     return series.rolling(period, min_periods=period).mean()
 
 
+@_memoize
 def ema(series: pd.Series, period: int) -> pd.Series:
     return series.ewm(span=period, adjust=False, min_periods=period).mean()
 
 
+@_memoize
 def rsi(series: pd.Series, period: int = 14) -> pd.Series:
     delta = series.diff()
     gain = delta.clip(lower=0)
@@ -39,6 +94,7 @@ def rsi(series: pd.Series, period: int = 14) -> pd.Series:
     return out.fillna(50)
 
 
+@_memoize
 def macd(series: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9):
     fast_ema = ema(series, fast)
     slow_ema = ema(series, slow)
@@ -48,6 +104,7 @@ def macd(series: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9):
     return macd_line, signal_line, hist
 
 
+@_memoize
 def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     high, low, close = df["high"], df["low"], df["close"]
     prev_close = close.shift(1)
@@ -59,6 +116,7 @@ def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     return tr.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
 
 
+@_memoize
 def bollinger_bands(series: pd.Series, period: int = 20, std_mult: float = 2.0):
     mid = sma(series, period)
     std = series.rolling(period, min_periods=period).std()
@@ -68,6 +126,7 @@ def bollinger_bands(series: pd.Series, period: int = 20, std_mult: float = 2.0):
     return upper, mid, lower, bandwidth
 
 
+@_memoize
 def adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
     high, low, close = df["high"], df["low"], df["close"]
     up_move = high.diff()
@@ -83,6 +142,7 @@ def adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
     return dx.ewm(alpha=1 / period, min_periods=period, adjust=False).mean().fillna(0)
 
 
+@_memoize
 def stochastic(df: pd.DataFrame, k_period: int = 14, d_period: int = 3):
     low_min = df["low"].rolling(k_period, min_periods=k_period).min()
     high_max = df["high"].rolling(k_period, min_periods=k_period).max()

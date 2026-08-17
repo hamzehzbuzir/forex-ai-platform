@@ -117,6 +117,37 @@ def _to_utc(
     )
 
 
+def _initialize_with_retry(
+    *,
+    attempts: int = 3,
+    base_delay_seconds: float = 0.5,
+) -> None:
+    """Retry mt5.initialize() with backoff before giving up.
+
+    A single transient hiccup (broker-side blip, terminal briefly busy) used
+    to kill the whole read immediately. This absorbs that without masking a
+    genuine outage: it still raises after `attempts` failures, carrying the
+    last MT5 error code/message so the caller can tell the difference.
+    """
+
+    last_code, last_message = None, None
+
+    for attempt in range(attempts):
+
+        if mt5.initialize(path=_terminal_path()):
+            return
+
+        last_code, last_message = mt5.last_error()
+
+        if attempt < attempts - 1:
+            time.sleep(base_delay_seconds * (2**attempt))
+
+    raise MT5ClosedCandleWatcherError(
+        f"MT5 initialize failed after {attempts} attempts: "
+        f"{last_code} - {last_message}"
+    )
+
+
 def read_latest_closed_candles(
     *,
     symbols: Iterable[str],
@@ -150,15 +181,7 @@ def read_latest_closed_candles(
 
     with _MT5_WATCHER_LOCK:
 
-        if not mt5.initialize(
-            path=_terminal_path()
-        ):
-            code, message = mt5.last_error()
-
-            raise MT5ClosedCandleWatcherError(
-                "MT5 initialize failed: "
-                f"{code} - {message}"
-            )
+        _initialize_with_retry()
 
         try:
 
@@ -536,6 +559,45 @@ class NewClosedCandleWatcher:
             latest_by_key
         )
 
+
+    def stale_series(
+        self,
+        *,
+        max_multiplier: float = 3.0,
+        now: datetime | None = None,
+    ) -> dict[tuple[str, str], timedelta]:
+        """Return {(symbol, timeframe): overdue_by} for series that haven't
+        produced a new closed candle within `max_multiplier` timeframes of
+        when one was due.
+
+        Only meaningful while the market is open: over a weekend close every
+        series legitimately looks stale by this measure. Callers must gate
+        this on session/market-open state before treating a hit as a feed
+        or connection failure.
+        """
+
+        if not self._primed:
+            raise MT5ClosedCandleWatcherError(
+                "Watcher must be primed "
+                "before stale_series()."
+            )
+
+        now = now or datetime.now(UTC)
+
+        overdue: dict[tuple[str, str], timedelta] = {}
+
+        for key, open_time in self._last_seen.items():
+
+            _, timeframe = key
+
+            close_time = open_time + TIMEFRAME_DELTAS[timeframe]
+            allowed_gap = TIMEFRAME_DELTAS[timeframe] * max_multiplier
+            age = now - close_time
+
+            if age > allowed_gap:
+                overdue[key] = age - allowed_gap
+
+        return overdue
 
     def poll(
         self,

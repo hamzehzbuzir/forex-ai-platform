@@ -1,3 +1,4 @@
+from app.models.audit_log import AuditLog
 from app.models.mt5_account import MT5Account
 from app.models.mt5_deal import MT5Deal
 from app.models.mt5_position_snapshot import MT5PositionSnapshot
@@ -8,6 +9,7 @@ __all__ = [
     "AILearningSample",
     "AIModelVersion",
     "AITradeDecision",
+    "AuditLog",
     "User",
     "RefreshToken",
     "MT5Account",
