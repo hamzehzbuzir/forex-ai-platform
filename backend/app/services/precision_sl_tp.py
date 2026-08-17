@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from statistics import median
@@ -578,8 +579,13 @@ def build_precision_sl_tp_plan(
         )
 
 
-    if entry <= 0.0:
+    if not math.isfinite(entry) or entry <= 0.0:
 
+        # math.isfinite() is required here, not just entry <= 0.0: a NaN or
+        # inf entry compares False against every ordering check (Python's
+        # NaN semantics), so `entry <= 0.0` alone silently lets it through.
+        # The gold-scalp branch below has no later geometry assertion to
+        # catch that the way the general structural path does.
         return _reject(
             reason="INVALID_ENTRY",
             strategy=strategy,

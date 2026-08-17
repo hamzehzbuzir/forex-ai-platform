@@ -57,3 +57,24 @@ def test_gold_scalp_still_rejects_an_unsafe_spread() -> None:
 
     assert plan.accepted is False
     assert plan.reason == "SPREAD_TOO_LARGE_VS_STOP"
+
+
+@pytest.mark.parametrize("bad_entry", (float("nan"), float("inf"), float("-inf")))
+def test_gold_scalp_rejects_non_finite_entry_instead_of_producing_nan_sl_tp(
+    bad_entry: float,
+) -> None:
+    """Regression: entry <= 0.0 alone lets NaN/inf through (NaN compares
+    False against every ordering check), and unlike the general structural
+    path, the gold-scalp branch has no later geometry assertion to catch
+    it - it would otherwise return accepted=True with NaN stop_loss/take_profit.
+    """
+    plan = build_precision_sl_tp_plan(
+        strategy="gold_scalp_video_strategy",
+        direction="long",
+        entry=bad_entry,
+        primary_candles=gold_candles(),
+        spread_price=0.20,
+    )
+
+    assert plan.accepted is False
+    assert plan.reason == "INVALID_ENTRY"
