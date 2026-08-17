@@ -6,6 +6,15 @@ import pytest
 from app.services import mt5_demo_execution as execution
 
 
+@pytest.fixture(autouse=True)
+def _isolated_execution_lock_dir(tmp_path, monkeypatch):
+    # Every test here calls send_demo_market_order(), which now claims a
+    # per-decision lock file under _IDEMPOTENCY_DIR before doing anything
+    # else. Without this, test runs would write real lock files into the
+    # project's actual data/learning/execution_locks/ directory.
+    monkeypatch.setattr(execution, "_IDEMPOTENCY_DIR", tmp_path / "execution_locks")
+
+
 def _order_kwargs() -> dict:
     return {
         "decision_id": uuid4(),
