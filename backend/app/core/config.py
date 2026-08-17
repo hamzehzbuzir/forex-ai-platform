@@ -8,6 +8,14 @@ class Settings(BaseSettings):
     app_name: str = "ForexAI Backend"
     app_env: str = "development"
     debug: bool = False
+    # Full SQLAlchemy SQL-statement echo is extremely noisy and adds real
+    # per-request overhead - especially under the realtime SSE endpoint's
+    # poll loop, which re-runs a multi-subquery "did anything change"
+    # check every few seconds. It used to be tied to DEBUG (which also
+    # gates FastAPI's traceback mode), so any local dev session with
+    # DEBUG=true paid this cost on every single query. Split out so SQL
+    # echo can stay off by default while DEBUG stays on for tracebacks.
+    sql_echo: bool = False
     api_v1_prefix: str = "/api/v1"
 
     database_url: str = (
