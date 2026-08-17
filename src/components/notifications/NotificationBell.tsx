@@ -67,7 +67,6 @@ async function showPhoneAlert(trade: ExecutedAiTrade) {
     icon: "/icons/forexai-app-192.png",
     badge: "/icons/forexai-app-64.png",
     tag: `ai-trade-${trade.id}`,
-    renotify: false,
     data: { url: "/trades" },
   });
 }

@@ -11,6 +11,7 @@ from starlette.responses import JSONResponse, Response
 import app.models  # noqa: F401
 from app.api.router import api_router
 from app.core.config import settings
+from app.core.rate_limit import RateLimitMiddleware
 from app.database.session import (
     create_tables,
     dispose_engine,
@@ -108,6 +109,7 @@ class AppProxyOnlyMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(AppProxyOnlyMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RateLimitMiddleware, enabled=settings.is_production)
 
 app.include_router(
     api_router,

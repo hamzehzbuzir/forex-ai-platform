@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from app.api.routes.mt5_accounts import (
     apply_mt5_snapshot,
+    sync_mt5_deals,
     sync_mt5_position_snapshots,
 )
 from app.core.security import decrypt_text
@@ -46,6 +47,9 @@ from app.services.ai_learning_service import (
 )
 from app.services.ai_model_training import (
     maybe_train_candidate,
+)
+from app.services.notification_service import (
+    create_notification,
 )
 from app.services.ai_post_trade_diagnosis import (
     diagnose_closed_trade,
@@ -89,6 +93,7 @@ from app.services.mt5_multi_timeframe import (
 from app.services.mt5_service import (
     MT5AccountSnapshot,
     MT5PositionData,
+    _deal_from_mt5,
 )
 from app.services.precision_sl_tp import (
     build_precision_sl_tp_plan,
@@ -1928,6 +1933,25 @@ async def attach_execution(
             status=status,
         )
 
+        if status == "OPEN" and position_ticket is not None:
+            await create_notification(
+                db,
+                user_id=decision.user_id,
+                type="TRADE_OPENED",
+                title="Trade opened",
+                message=(
+                    f"{decision.direction} {decision.symbol} - "
+                    f"position #{position_ticket}"
+                ),
+                metadata={
+                    "symbol": decision.symbol,
+                    "direction": decision.direction,
+                    "strategy": decision.strategy,
+                    "position_ticket": position_ticket,
+                },
+            )
+            await db.commit()
+
 
 def read_open_positions_state(
     *,
@@ -2990,6 +3014,8 @@ def read_closed_position_result(
             ),
         )
 
+        captured_at = utc_now()
+
 
         exit_values = {
             int(
@@ -3160,6 +3186,14 @@ def read_closed_position_result(
                 for deal in ordered
             ],
 
+            # The learning record and the real MT5 deal ledger are separate
+            # concerns. Preserve the broker's raw closed deals so the Trades
+            # and Analytics endpoints show this execution immediately.
+            "_mt5_deals": tuple(
+                _deal_from_mt5(deal, captured_at)
+                for deal in ordered
+            ),
+
             "closed_at": (
                 utc_now()
             ),
@@ -3220,6 +3254,22 @@ async def save_learning_sample(
                 "Decision missing while "
                 "saving learning sample."
             )
+
+        account = await db.get(
+            MT5Account,
+            account_info["account_id"],
+        )
+        if account is None:
+            raise RuntimeError(
+                "Account missing while syncing closed MT5 deals."
+            )
+
+        await sync_mt5_deals(
+            db,
+            account=account,
+            user_id=account_info["user_id"],
+            deals=tuple(result_data.pop("_mt5_deals", ())),
+        )
 
 
         # ==============================================
@@ -3803,6 +3853,25 @@ async def save_learning_sample(
         await db.refresh(
             sample
         )
+
+        await create_notification(
+            db,
+            user_id=decision.user_id,
+            type="TRADE_CLOSED",
+            title="Trade closed",
+            message=(
+                f"{decision.direction} {decision.symbol} closed "
+                f"{normalized_result} ({float(sample.net_profit):+.2f})"
+            ),
+            metadata={
+                "symbol": decision.symbol,
+                "direction": decision.direction,
+                "result": normalized_result,
+                "net_profit": float(sample.net_profit),
+                "exit_reason": result_data.get("exit_reason"),
+            },
+        )
+        await db.commit()
 
         try:
 

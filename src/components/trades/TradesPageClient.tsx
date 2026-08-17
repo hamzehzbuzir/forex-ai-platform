@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 import {
   CircleDollarSign,
   Clock3,
@@ -9,6 +11,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 
+import { useLocalization } from "@/components/providers/localization-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { useMt5ClosedTrades } from "@/hooks/use-mt5-closed-trades";
 import { useMt5Positions } from "@/hooks/use-mt5-positions";
@@ -201,7 +204,24 @@ function ClosedTradeCard({
   trade: MT5ClosedTrade;
   currency: string | null;
 }) {
+  const { t } = useLocalization();
+
+  const [showDetails, setShowDetails] = useState(false);
+
   const isBuy = trade.side === "BUY";
+
+  const hasAiData = Boolean(
+    trade.strategy ||
+      trade.entry_reason ||
+      trade.why_win ||
+      trade.why_loss ||
+      trade.exit_reason ||
+      trade.ai_lesson ||
+      trade.stop_loss !== null ||
+      trade.take_profit !== null ||
+      (trade.management_actions &&
+        trade.management_actions.length > 0),
+  );
 
   const result =
     trade.net_profit > 0
@@ -329,6 +349,157 @@ function ClosedTradeCard({
           </div>
         </div>
       </div>
+
+      {hasAiData && (
+        <div className="mt-3 border-t border-[#1d2c45] pt-3">
+          <button
+            type="button"
+            onClick={() => setShowDetails((value) => !value)}
+            className="w-full rounded-lg border border-[#1d2c45] bg-[#0c1628] py-2 text-[11px] font-semibold text-[#00d9b5]"
+          >
+            {showDetails
+              ? t("trades.hideDetails")
+              : t("trades.viewDetails")}
+          </button>
+
+          {showDetails && (
+            <div className="mt-3 space-y-3">
+              {(trade.strategy ||
+                trade.stop_loss !== null ||
+                trade.take_profit !== null ||
+                trade.risk_percent !== null) && (
+                <div className="grid grid-cols-2 gap-2">
+                  {trade.strategy && (
+                    <div className="rounded-xl bg-[#0c1628] p-3">
+                      <p className="text-[9px] uppercase text-[#8294af]">
+                        {t("trades.strategy")}
+                      </p>
+                      <p className="mt-1 text-xs font-semibold">
+                        {trade.strategy}
+                      </p>
+                    </div>
+                  )}
+
+                  {trade.stop_loss !== null && (
+                    <div className="rounded-xl bg-[#0c1628] p-3">
+                      <p className="text-[9px] uppercase text-[#8294af]">
+                        {t("trades.stopLoss")}
+                      </p>
+                      <p className="mt-1 text-xs font-semibold">
+                        {formatNumber(trade.stop_loss)}
+                      </p>
+                    </div>
+                  )}
+
+                  {trade.take_profit !== null && (
+                    <div className="rounded-xl bg-[#0c1628] p-3">
+                      <p className="text-[9px] uppercase text-[#8294af]">
+                        {t("trades.takeProfit")}
+                      </p>
+                      <p className="mt-1 text-xs font-semibold">
+                        {formatNumber(trade.take_profit)}
+                      </p>
+                    </div>
+                  )}
+
+                  {trade.risk_percent !== null && (
+                    <div className="rounded-xl bg-[#0c1628] p-3">
+                      <p className="text-[9px] uppercase text-[#8294af]">
+                        {t("trades.riskPercent")}
+                      </p>
+                      <p className="mt-1 text-xs font-semibold">
+                        {trade.risk_percent}%
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {trade.entry_reason && (
+                <div className="rounded-xl bg-[#0c1628] p-3">
+                  <p className="text-[9px] uppercase text-[#8294af]">
+                    {t("trades.whyEntered")}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-[#c7d2e3]">
+                    {trade.entry_reason}
+                  </p>
+                </div>
+              )}
+
+              {trade.why_win && (
+                <div className="rounded-xl bg-[#0c1628] p-3">
+                  <p className="text-[9px] uppercase text-[#00d9b5]">
+                    {t("trades.whyWin")}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-[#c7d2e3]">
+                    {trade.why_win}
+                  </p>
+                </div>
+              )}
+
+              {trade.why_loss && (
+                <div className="rounded-xl bg-[#0c1628] p-3">
+                  <p className="text-[9px] uppercase text-[#ff5263]">
+                    {t("trades.whyLoss")}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-[#c7d2e3]">
+                    {trade.why_loss}
+                  </p>
+                </div>
+              )}
+
+              {trade.exit_reason && (
+                <div className="rounded-xl bg-[#0c1628] p-3">
+                  <p className="text-[9px] uppercase text-[#8294af]">
+                    {t("trades.exitReason")}
+                  </p>
+                  <p className="mt-1 text-xs font-semibold">
+                    {trade.exit_reason}
+                  </p>
+                </div>
+              )}
+
+              {trade.ai_lesson && (
+                <div className="rounded-xl bg-[#0c1628] p-3">
+                  <p className="text-[9px] uppercase text-[#8294af]">
+                    {t("trades.aiLesson")}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-[#c7d2e3]">
+                    {trade.ai_lesson}
+                  </p>
+                </div>
+              )}
+
+              {trade.management_actions &&
+                trade.management_actions.length > 0 && (
+                  <div className="rounded-xl bg-[#0c1628] p-3">
+                    <p className="text-[9px] uppercase text-[#8294af]">
+                      {t("trades.managementActions")}
+                    </p>
+
+                    <ul className="mt-1 space-y-1">
+                      {trade.management_actions.map(
+                        (action, index) => (
+                          <li
+                            key={`${action.action}-${index}`}
+                            className="text-xs text-[#c7d2e3]"
+                          >
+                            {t(
+                              `trades.managementAction.${action.action}`,
+                            ) || action.action}
+                            <span className="ml-1 text-[10px] text-[#8294af]">
+                              ({formatDate(action.at)})
+                            </span>
+                          </li>
+                        ),
+                      )}
+                    </ul>
+                  </div>
+                )}
+            </div>
+          )}
+        </div>
+      )}
     </article>
   );
 }

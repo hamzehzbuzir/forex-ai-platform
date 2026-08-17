@@ -35,6 +35,8 @@ export function useMt5ClosedTrades(
   // See use-mt5-positions: guards against a stale in-flight response for a
   // previously selected account resolving last and overwriting current data.
   const requestIdRef = useRef(0);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastRealtimeRefreshRef = useRef(0);
 
   const loadTrades = useCallback(async (silent = false) => {
     const requestId = ++requestIdRef.current;
@@ -87,10 +89,31 @@ export function useMt5ClosedTrades(
   useEffect(() => {
     void loadTrades();
 
-    return subscribeToRealtime(
-      ["trades"],
-      () => void loadTrades(true),
+    const scheduleRealtimeRefresh = () => {
+      if (refreshTimerRef.current !== null) return;
+
+      const elapsed = Date.now() - lastRealtimeRefreshRef.current;
+      const delay = Math.max(0, 1000 - elapsed);
+
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null;
+        lastRealtimeRefreshRef.current = Date.now();
+        void loadTrades(true);
+      }, delay);
+    };
+
+    const unsubscribe = subscribeToRealtime(
+      ["accounts", "trades", "positions"],
+      scheduleRealtimeRefresh,
     );
+
+    return () => {
+      unsubscribe();
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
   }, [loadTrades]);
 
   return {

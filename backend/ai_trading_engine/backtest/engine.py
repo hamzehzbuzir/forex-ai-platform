@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import pandas as pd
 
+from ai_trading_engine.indicators.technical import clear_indicator_cache
 from ai_trading_engine.strategies.base import Strategy, Direction
 
 
@@ -42,6 +43,11 @@ class BacktestEngine:
         min_bars = strategy.min_bars_required
 
         for i in range(min_bars, len(df)):
+            # `window` is a fresh, growing slice every iteration, so a
+            # cache entry from the previous bar is never reusable - clear
+            # it here rather than let indicator caching pin every past
+            # window's Series in memory for the whole backtest.
+            clear_indicator_cache()
             window = df.iloc[: i + 1]
             bar = df.iloc[i]
 

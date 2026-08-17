@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
+from pathlib import Path
 from threading import Lock
 from uuid import UUID
 
@@ -29,6 +30,49 @@ class MT5DemoExecutionError(RuntimeError):
 
 
 _MT5_DEMO_EXECUTION_LOCK = Lock()
+
+# Per-decision execution idempotency.
+#
+# _MT5_DEMO_EXECUTION_LOCK above only serializes calls within this one
+# Python process. It does nothing if two separate processes both call
+# send_demo_market_order() for the same decision_id around the same time
+# (e.g. the runner script launched twice outside the API's own single-
+# instance lock in runner_control.py, or a caller retrying after a lost
+# response). decision_id is the caller's mandatory, persisted identifier
+# for one specific intended trade, so it is the correct key to guarantee
+# "this exact decision is executed at most once" - independent of process
+# boundaries, and independent of (complementary to) the existing same-
+# symbol/open-position checks below, which guard portfolio exposure
+# rather than a specific decision's execution count.
+_IDEMPOTENCY_DIR = (
+    Path(__file__).resolve().parents[2]
+    / "data"
+    / "learning"
+    / "execution_locks"
+)
+
+
+def _claim_decision_execution(decision_id: UUID) -> Path:
+    """Atomically claim the right to execute this decision_id exactly once.
+
+    The lock file is a tombstone: a decision that already executed
+    successfully must never execute again, so callers only remove it on
+    failure (see send_demo_market_order() below), never on success.
+    """
+    _IDEMPOTENCY_DIR.mkdir(parents=True, exist_ok=True)
+    lock_path = _IDEMPOTENCY_DIR / f"{decision_id.hex}.lock"
+
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError as exc:
+        raise MT5DemoExecutionError(
+            f"Decision {decision_id} has already been executed or is "
+            "currently being executed - refusing to send a duplicate order."
+        ) from exc
+
+    os.write(fd, datetime.now(UTC).isoformat().encode("utf-8"))
+    os.close(fd)
+    return lock_path
 
 
 @dataclass(frozen=True)
@@ -237,6 +281,71 @@ def _existing_open_risk_percent(
 
 
 def send_demo_market_order(
+    *,
+    decision_id: UUID,
+
+    symbol: str,
+    direction: str,
+
+    volume: float,
+
+    stop_loss: float,
+    take_profit: float,
+
+    expected_login: int,
+    expected_server: str,
+
+    max_open_positions: int = 1,
+
+    max_volume_lots: float = 0.01,
+
+    max_spread_fraction_of_stop: float = 0.15,
+
+    # Final safety recheck against the fresh
+    # executable MT5 quote.
+    min_risk_reward: float = 1.50,
+    max_risk_percent: float = 0.25,
+    maximum_daily_loss_percent: float = 2.0,
+    maximum_total_open_risk_percent: float = 1.0,
+
+    deviation_points: int = 20,
+
+    magic: int = 560011,
+) -> DemoExecutionResult:
+    """Claim decision_id exactly once (see _claim_decision_execution), then
+    run the actual execution. The lock is released only if execution fails,
+    since a decision that already executed must never execute again.
+    """
+
+    decision_uuid = UUID(str(decision_id))
+    lock_path = _claim_decision_execution(decision_uuid)
+
+    try:
+        return _send_demo_market_order_impl(
+            decision_id=decision_id,
+            symbol=symbol,
+            direction=direction,
+            volume=volume,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            expected_login=expected_login,
+            expected_server=expected_server,
+            max_open_positions=max_open_positions,
+            max_volume_lots=max_volume_lots,
+            max_spread_fraction_of_stop=max_spread_fraction_of_stop,
+            min_risk_reward=min_risk_reward,
+            max_risk_percent=max_risk_percent,
+            maximum_daily_loss_percent=maximum_daily_loss_percent,
+            maximum_total_open_risk_percent=maximum_total_open_risk_percent,
+            deviation_points=deviation_points,
+            magic=magic,
+        )
+    except Exception:
+        lock_path.unlink(missing_ok=True)
+        raise
+
+
+def _send_demo_market_order_impl(
     *,
     decision_id: UUID,
 

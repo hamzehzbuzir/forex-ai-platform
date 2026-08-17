@@ -12,6 +12,7 @@ from app.ai.feature_engine_v2 import (
     timeframe_context_targets,
 )
 from app.ai.indicators import exponential_moving_average
+from app.ai.multi_timeframe_cascade import CASCADE_ORDER, CascadeResult, score_cascade
 from app.ai.strategy_engine_v2 import (
     MarketRegime,
     StrategyScoresV2,
@@ -62,6 +63,16 @@ class StrategySignalV22:
     warnings: list[str]
     learning_snapshot: dict[str, object]
 
+    # Full D1->H4->H1->M15->M5 confluence check (see
+    # app.ai.multi_timeframe_cascade), observation-only: recorded
+    # alongside the decision so its alignment with actual outcomes can be
+    # evaluated before ever using it to gate a trade. It does not
+    # participate in `decision`/`threshold_passed`/`allowed_to_trade`.
+    cascade_direction: str
+    cascade_confidence: float
+    cascade_blocking_timeframe: str | None
+    cascade_reasons: list[str]
+
 
 def _context_scores(payload: AIAnalysisRequest) -> tuple[dict[str, float], list[str]]:
     values: dict[str, float] = {}
@@ -99,6 +110,35 @@ def _context_direction(
     if bearish:
         return "SELL", round(alignment, 4), True
     return "NONE", round(alignment, 4), True
+
+
+def _cascade_result(payload: AIAnalysisRequest) -> CascadeResult:
+    """Run the full timeframe cascade using whatever candles this request
+    already carries: the entry timeframe's own candles plus its context
+    targets (at most 2 today - see timeframe_context_targets). Missing
+    roles (e.g. no D1 data was fetched) are simply absent from the
+    cascade rather than fabricated, matching score_cascade's own
+    "only judge what you were given" contract.
+    """
+    entry_timeframe = payload.timeframe.strip().upper()
+    if entry_timeframe not in CASCADE_ORDER:
+        return CascadeResult(
+            direction="NONE",
+            confidence=0.0,
+            role_scores={},
+            blocking_timeframe=None,
+            reasons=[f"{entry_timeframe} is not a supported cascade entry timeframe"],
+        )
+
+    candles_by_timeframe: dict[str, list[Candle]] = {entry_timeframe: payload.candles}
+    for target in timeframe_context_targets(entry_timeframe):
+        target_candles = payload.context_candles.get(target)
+        if not target_candles:
+            target_candles = resample_candles(payload.candles, target)
+        if target_candles:
+            candles_by_timeframe[target] = target_candles
+
+    return score_cascade(candles_by_timeframe, entry_timeframe=entry_timeframe)
 
 
 def _primary_direction(
@@ -326,6 +366,7 @@ def analyze_market_v22(payload: AIAnalysisRequest) -> StrategySignalV22:
     raw_context_scores, context_used = _context_scores(payload)
     targets = timeframe_context_targets(payload.timeframe)
     context_direction, alignment, context_complete = _context_direction(raw_context_scores, targets)
+    cascade = _cascade_result(payload)
 
     scores = score_strategy_v2(
         features=features,
@@ -423,6 +464,14 @@ def analyze_market_v22(payload: AIAnalysisRequest) -> StrategySignalV22:
         f"Higher-timeframe direction: {context_direction} ({alignment:.3f}).",
         f"Entry setup: {setup}.",
         f"Session {effective_session}: {'passed' if session_passed else 'blocked'}.",
+        f"Cascade (observed only): {cascade.direction} "
+        f"(confidence={cascade.confidence:.3f}"
+        + (
+            f", blocked by {cascade.blocking_timeframe}"
+            if cascade.blocking_timeframe
+            else ""
+        )
+        + ").",
     ]
     if decision == "HOLD":
         reasons.append("V2.2 research gates rejected the trade.")
@@ -439,6 +488,12 @@ def analyze_market_v22(payload: AIAnalysisRequest) -> StrategySignalV22:
         "confidence": confidence,
         "context_scores": raw_context_scores,
         "higher_timeframe_alignment": alignment,
+        "cascade_direction": cascade.direction,
+        "cascade_confidence": cascade.confidence,
+        "cascade_role_scores": {
+            tf: role.score for tf, role in cascade.role_scores.items()
+        },
+        "cascade_blocking_timeframe": cascade.blocking_timeframe,
         "session": effective_session,
         "spread_passed": spread_passed,
         "rejection_codes": rejection_codes,
@@ -482,4 +537,8 @@ def analyze_market_v22(payload: AIAnalysisRequest) -> StrategySignalV22:
             "It does not retrain or modify itself automatically.",
         ],
         learning_snapshot=learning_snapshot,
+        cascade_direction=cascade.direction,
+        cascade_confidence=cascade.confidence,
+        cascade_blocking_timeframe=cascade.blocking_timeframe,
+        cascade_reasons=cascade.reasons,
     )

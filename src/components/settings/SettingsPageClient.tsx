@@ -20,11 +20,13 @@ import {
   LockKeyhole,
   LogOut,
   Pause,
+  Play,
   Plus,
   Save,
   Server,
   ShieldCheck,
   SlidersHorizontal,
+  Square,
   Trash2,
   Unplug,
   UserRound,
@@ -42,6 +44,7 @@ import {
   type MT5Account,
   type MT5AccountListResponse,
   type MessageResponse,
+  type RunnerStatus,
   type TradingMode,
 } from "@/lib/forex-api";
 
@@ -89,6 +92,9 @@ export default function SettingsPageClient() {
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+
+  const [runnerStatus, setRunnerStatus] = useState<RunnerStatus | null>(null);
+  const [isRunnerWorking, setIsRunnerWorking] = useState(false);
   const [isWorking, setIsWorking] = useState(false);
 
   const settingsKey = user ? `forex-ai-trading-settings:${user.id}` : "";
@@ -174,6 +180,78 @@ export default function SettingsPageClient() {
 
     void loadAccounts();
   }, [loadAccounts, user]);
+
+  const loadRunnerStatus = useCallback(async () => {
+    try {
+      const status = await apiRequest<RunnerStatus>("/runner/status");
+      setRunnerStatus(status);
+    } catch {
+      // Silent: the cloud-deployed backend has no local runner to report
+      // on, and a transient poll failure shouldn't flash an error banner.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+
+    void loadRunnerStatus();
+    const interval = window.setInterval(() => void loadRunnerStatus(), 5000);
+    return () => window.clearInterval(interval);
+  }, [loadRunnerStatus, user]);
+
+  async function startRunner() {
+    if (isRunnerWorking) return;
+
+    const account = accountsData.accounts[0];
+
+    if (!account) {
+      setErrorMessage("Connect an MT5 account before starting the runner.");
+      return;
+    }
+
+    setIsRunnerWorking(true);
+    setErrorMessage("");
+
+    try {
+      const status = await apiRequest<RunnerStatus>("/runner/start", {
+        method: "POST",
+        body: JSON.stringify({ account_id: account.id }),
+      });
+      setRunnerStatus(status);
+      showSuccess("Runner started");
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ForexApiError || error instanceof Error
+          ? error.message
+          : "Could not start the runner.",
+      );
+    } finally {
+      setIsRunnerWorking(false);
+    }
+  }
+
+  async function stopRunner() {
+    if (isRunnerWorking) return;
+
+    setIsRunnerWorking(true);
+    setErrorMessage("");
+
+    try {
+      const status = await apiRequest<RunnerStatus>("/runner/stop", {
+        method: "POST",
+      });
+      setRunnerStatus(status);
+      showSuccess("Runner stopped");
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ForexApiError || error instanceof Error
+          ? error.message
+          : "Could not stop the runner.",
+      );
+    } finally {
+      setIsRunnerWorking(false);
+    }
+  }
 
   function updateSetting<Key extends keyof StoredSettings>(
     key: Key,
@@ -600,6 +678,54 @@ export default function SettingsPageClient() {
             <Pause size={17} />
             {settings.aiTradingEnabled ? t("settings.pauseAi") : t("settings.aiPaused")}
           </button>
+
+          <div className="mt-4 border-t border-[#1d2c45] pt-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#8294af]">
+                Runner process
+              </span>
+              <span
+                className={`flex items-center gap-1.5 text-xs font-bold ${
+                  runnerStatus?.running ? "text-[#00d9b5]" : "text-[#8294af]"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    runnerStatus?.running ? "bg-[#00d9b5]" : "bg-[#8294af]"
+                  }`}
+                />
+                {runnerStatus?.running
+                  ? `RUNNING (PID ${runnerStatus.pid})`
+                  : "STOPPED"}
+              </span>
+            </div>
+            <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
+              Starts or stops the actual AI trading process on this
+              machine. Only works when this backend is running locally
+              with MT5 installed, not on the cloud deployment.
+            </p>
+            {runnerStatus?.running ? (
+              <button
+                type="button"
+                onClick={() => void stopRunner()}
+                disabled={isRunnerWorking}
+                className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5c5c]/30 bg-[#ff5c5c]/10 text-sm font-semibold text-[#ff5c5c] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Square size={17} />
+                {isRunnerWorking ? "Stopping..." : "Stop Runner"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void startRunner()}
+                disabled={isRunnerWorking}
+                className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#00d9b5]/30 bg-[#00d9b5]/10 text-sm font-semibold text-[#00d9b5] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Play size={17} />
+                {isRunnerWorking ? "Starting..." : "Run Runner"}
+              </button>
+            )}
+          </div>
         </section>
 
         <section className="rounded-[22px] border border-[#1d2c45] bg-[#0c1628] p-4">

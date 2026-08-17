@@ -133,7 +133,7 @@ export default function MobileHeader() {
     "CONNECTED";
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[#1d2c45] bg-[#060d1a]/95 px-4 pb-3 pt-4 backdrop-blur-xl">
+    <header className="relative z-40 border-b border-[#1d2c45] bg-[#060d1a] px-4 pb-3 pt-[max(1rem,env(safe-area-inset-top))]">
       <div className="flex items-center justify-between">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[#00d9b5]/30 bg-[#00d9b5]/10">

@@ -78,6 +78,12 @@ export type MT5AccountListResponse = {
 
 export type MessageResponse = { message: string };
 
+export type RunnerStatus = {
+  running: boolean;
+  pid: number | null;
+  log_file: string | null;
+};
+
 export const API_SESSION_STORAGE_KEY = "forex-ai-api-session";
 export const API_SESSION_CHANGE_EVENT = "forex-ai-api-session-change";
 
@@ -373,6 +379,26 @@ export type MT5ClosedTrade = {
 
   deal_tickets: number[];
   close_deal_tickets: number[];
+
+  // AI learning-sample enrichment - optional, only present once the
+  // runner has produced a matching learning sample for this ticket.
+  strategy: string | null;
+  stop_loss: number | null;
+  take_profit: number | null;
+  risk_percent: number | null;
+  entry_reason: string | null;
+
+  why_win: string | null;
+  why_loss: string | null;
+  exit_reason: string | null;
+  ai_lesson: string | null;
+
+  management_actions: Array<{
+    action: string;
+    at: string;
+    progress_percent?: number;
+    peak_progress_percent?: number;
+  }> | null;
 };
 
 export type MT5ClosedTradeListResponse = {

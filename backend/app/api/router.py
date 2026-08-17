@@ -7,6 +7,7 @@ from app.api.routes import (
     backtesting,
     health,
     mt5_accounts,
+    notifications,
     realtime,
     runtime_ai,
     shadow_mode,
@@ -33,3 +34,4 @@ api_router.include_router(trend_momentum.router)
 api_router.include_router(trend_momentum_research.router)
 api_router.include_router(shadow_mode.router)
 api_router.include_router(runtime_ai.router)
+api_router.include_router(notifications.router)
