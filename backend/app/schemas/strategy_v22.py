@@ -50,6 +50,13 @@ class StrategyV22AnalysisResponse(BaseModel):
     learning_ready: bool
     learning_snapshot: dict[str, Any]
 
+    # Full D1->H4->H1->M15->M5 confluence check, observation-only - see
+    # app.ai.multi_timeframe_cascade. Never affects decision/threshold_passed.
+    cascade_direction: Literal["BUY", "SELL", "NONE"]
+    cascade_confidence: float
+    cascade_blocking_timeframe: str | None
+    cascade_reasons: list[str]
+
 
 class StrategyV22BacktestRequest(BaseModel):
     symbol: str = Field(default="EURUSD", min_length=3, max_length=30)

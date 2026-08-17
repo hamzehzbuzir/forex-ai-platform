@@ -89,6 +89,10 @@ async def mt5_analysis_v22(
         warnings=result.warnings,
         learning_ready=True,
         learning_snapshot=result.learning_snapshot,
+        cascade_direction=result.cascade_direction,
+        cascade_confidence=result.cascade_confidence,
+        cascade_blocking_timeframe=result.cascade_blocking_timeframe,
+        cascade_reasons=result.cascade_reasons,
     )
 
 
