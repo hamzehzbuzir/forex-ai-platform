@@ -1,6 +1,7 @@
 from app.core.enums import SubscriptionPlan
 from app.services.subscription_entitlements import (
     STRATEGY_ENTITLEMENTS,
+    StrategyEntitlement,
     entitlements_for,
     strategy_access_decision,
 )
@@ -27,14 +28,37 @@ def test_higher_plans_receive_a_strategy_superset_for_research_access():
         assert ultimate.allowed is True, (strategy_name, entitlement)
 
 
-def test_unvalidated_strategy_is_blocked_even_for_ultimate():
+def test_unvalidated_strategy_is_blocked_even_for_ultimate(monkeypatch):
+    # All real strategies were approved for demo execution 2026-08-19 (see
+    # subscription_entitlements.py's comment), so this exercises the gate
+    # itself via a synthetic entry rather than asserting a real strategy
+    # is still unvalidated - the RESEARCH -> blocked mechanism must keep
+    # working for whatever the next not-yet-approved strategy turns out
+    # to be.
+    monkeypatch.setitem(
+        STRATEGY_ENTITLEMENTS,
+        "not_yet_approved_strategy",
+        StrategyEntitlement(SubscriptionPlan.ULTIMATE),
+    )
+
     decision = strategy_access_decision(
         plan=SubscriptionPlan.ULTIMATE,
-        strategy_name="adaptive_multi_timeframe_breakout",
+        strategy_name="not_yet_approved_strategy",
     )
 
     assert decision.allowed is False
     assert decision.reason_code == "STRATEGY_NOT_VALIDATED"
+
+
+def test_all_current_strategies_are_approved_for_demo_execution():
+    for strategy_name in STRATEGY_ENTITLEMENTS:
+        decision = strategy_access_decision(
+            plan=SubscriptionPlan.ULTIMATE,
+            strategy_name=strategy_name,
+        )
+
+        assert decision.allowed is True, strategy_name
+        assert decision.reason_code == "STRATEGY_ALLOWED"
 
 
 def test_flagship_candidate_research_is_available_to_every_plan():
@@ -48,14 +72,14 @@ def test_flagship_candidate_research_is_available_to_every_plan():
         assert decision.allowed is True
 
 
-def test_flagship_candidate_cannot_execute_before_validation():
+def test_flagship_candidate_can_execute_once_approved_for_demo():
     decision = strategy_access_decision(
         plan=SubscriptionPlan.STARTER,
         strategy_name="gold_scalp_video_strategy",
     )
 
-    assert decision.allowed is False
-    assert decision.reason_code == "STRATEGY_NOT_VALIDATED"
+    assert decision.allowed is True
+    assert decision.reason_code == "STRATEGY_ALLOWED"
 
 
 def test_starter_cannot_access_ultimate_strategy():
