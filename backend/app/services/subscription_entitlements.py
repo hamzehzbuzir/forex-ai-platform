@@ -47,18 +47,35 @@ class StrategyEntitlement:
         return self.validation_status == "APPROVED_FOR_DEMO"
 
 
-# Access is cumulative by plan, but validation is a separate mandatory gate.
-# None of the current strategies has enough evidence for paid auto-trading.
+# Access is cumulative by plan; validation is a separate mandatory gate.
+# Approved for demo execution 2026-08-19 at the account owner's explicit
+# direction, ahead of the formal backtest/walk-forward/OOS evidence this
+# gate was originally designed to require - deliberately accepted risk on
+# a demo (non-real-money) account to observe live behaviour end-to-end.
 STRATEGY_ENTITLEMENTS = {
     # Flagship candidate: research access is intentionally available from
-    # Starter upward. Demo execution remains blocked by the validation gate.
-    "gold_scalp_video_strategy": StrategyEntitlement(SubscriptionPlan.STARTER),
-    "rsi_bollinger_mean_reversion": StrategyEntitlement(SubscriptionPlan.STARTER),
-    "macd_momentum": StrategyEntitlement(SubscriptionPlan.STARTER),
-    "volatility_squeeze_breakout": StrategyEntitlement(SubscriptionPlan.PRO),
-    "ema_trend_following": StrategyEntitlement(SubscriptionPlan.PRO),
-    "support_resistance_rejection": StrategyEntitlement(SubscriptionPlan.ULTIMATE),
-    "adaptive_multi_timeframe_breakout": StrategyEntitlement(SubscriptionPlan.ULTIMATE),
+    # Starter upward.
+    "gold_scalp_video_strategy": StrategyEntitlement(
+        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
+    ),
+    "rsi_bollinger_mean_reversion": StrategyEntitlement(
+        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
+    ),
+    "macd_momentum": StrategyEntitlement(
+        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
+    ),
+    "volatility_squeeze_breakout": StrategyEntitlement(
+        SubscriptionPlan.PRO, validation_status="APPROVED_FOR_DEMO"
+    ),
+    "ema_trend_following": StrategyEntitlement(
+        SubscriptionPlan.PRO, validation_status="APPROVED_FOR_DEMO"
+    ),
+    "support_resistance_rejection": StrategyEntitlement(
+        SubscriptionPlan.ULTIMATE, validation_status="APPROVED_FOR_DEMO"
+    ),
+    "adaptive_multi_timeframe_breakout": StrategyEntitlement(
+        SubscriptionPlan.ULTIMATE, validation_status="APPROVED_FOR_DEMO"
+    ),
 }
 
 
