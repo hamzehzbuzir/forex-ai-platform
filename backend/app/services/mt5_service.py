@@ -332,6 +332,7 @@ def _real_mt5_connection(
     server_name: str,
     account_number: str,
     trading_password: str,
+    terminal_path: str | None = None,
 ) -> MT5AccountSnapshot:
 
     try:
@@ -350,12 +351,22 @@ def _real_mt5_connection(
         initialized = False
 
         try:
-            initialized = mt5.initialize(
+            # Only pass path= when a dedicated terminal is configured for
+            # this account - omitting the kwarg entirely (rather than
+            # passing path=None) preserves today's exact behaviour of
+            # binding whatever single terminal is already running, for
+            # accounts that haven't been assigned their own terminal yet.
+            init_kwargs: dict[str, object] = dict(
                 login=login,
                 password=trading_password,
                 server=requested_server,
                 timeout=15_000,
             )
+
+            if terminal_path:
+                init_kwargs["path"] = terminal_path
+
+            initialized = mt5.initialize(**init_kwargs)
 
             if not initialized:
                 raise MT5ConnectionError(
@@ -537,6 +548,7 @@ async def verify_mt5_connection(
     server_name: str,
     account_number: str,
     trading_password: str,
+    terminal_path: str | None = None,
 ) -> MT5AccountSnapshot:
 
     _validate_fields(
@@ -570,4 +582,5 @@ async def verify_mt5_connection(
         server_name=server_name,
         account_number=account_number,
         trading_password=trading_password,
+        terminal_path=terminal_path,
     )

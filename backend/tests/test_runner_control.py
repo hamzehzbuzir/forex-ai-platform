@@ -16,7 +16,7 @@ class _FakeProcess:
 def _isolated_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_control, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(runner_control, "LOGS_DIR", tmp_path / "logs")
-    monkeypatch.setattr(runner_control, "PID_FILE", tmp_path / "data" / "runner_ui.pid")
+    monkeypatch.setattr(runner_control, "PID_DIR", tmp_path / "data" / "runner_pids")
     monkeypatch.setattr(runner_control, "ENV_FILE", tmp_path / ".env.production-worker")
 
 
@@ -30,22 +30,25 @@ def test_get_status_reports_not_running_when_no_pid_file():
     status = runner_control.get_status()
     assert status.running is False
     assert status.pid is None
+    assert status.account_id == "default"
 
 
 def test_get_status_cleans_up_a_stale_pid_file(monkeypatch):
-    runner_control.PID_FILE.parent.mkdir(parents=True, exist_ok=True)
-    runner_control.PID_FILE.write_text("999999|/tmp/somelog.log", encoding="utf-8")
+    pid_file = runner_control._pid_file(None)
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text("999999|/tmp/somelog.log|", encoding="utf-8")
     monkeypatch.setattr(runner_control, "_pid_alive", lambda pid: False)
 
     status = runner_control.get_status()
 
     assert status.running is False
-    assert not runner_control.PID_FILE.exists()
+    assert not pid_file.exists()
 
 
 def test_get_status_reports_running_for_a_live_pid(monkeypatch):
-    runner_control.PID_FILE.parent.mkdir(parents=True, exist_ok=True)
-    runner_control.PID_FILE.write_text("12345|/tmp/somelog.log", encoding="utf-8")
+    pid_file = runner_control._pid_file(None)
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text("12345|/tmp/somelog.log|", encoding="utf-8")
     monkeypatch.setattr(runner_control, "_pid_alive", lambda pid: True)
 
     status = runner_control.get_status()
@@ -62,8 +65,9 @@ def test_start_runner_writes_pid_file_and_returns_status(monkeypatch):
 
     assert result.running is True
     assert result.pid == 555
-    assert runner_control.PID_FILE.exists()
-    content = runner_control.PID_FILE.read_text(encoding="utf-8")
+    pid_file = runner_control._pid_file(None)
+    assert pid_file.exists()
+    content = pid_file.read_text(encoding="utf-8")
     assert content.startswith("555|")
 
 
@@ -77,12 +81,14 @@ def test_start_runner_refuses_when_already_running(monkeypatch):
 
 
 def test_start_runner_race_second_caller_sees_existing_lock_file(monkeypatch):
-    """Regression: two concurrent start calls must never both spawn a
-    process. Simulate the race by pre-creating the PID file exactly as the
-    first caller's O_CREAT|O_EXCL claim would, before the second call runs.
+    """Regression: two concurrent start calls for the SAME account must
+    never both spawn a process. Simulate the race by pre-creating the PID
+    file exactly as the first caller's O_CREAT|O_EXCL claim would, before
+    the second call runs.
     """
-    runner_control.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    runner_control.PID_FILE.write_bytes(b"")  # first caller already claimed the lock
+    pid_file = runner_control._pid_file(None)
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_bytes(b"")  # first caller already claimed the lock
 
     popen_calls = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: popen_calls.append(1) or _FakeProcess())
@@ -102,7 +108,7 @@ def test_start_runner_cleans_up_lock_file_when_popen_fails(monkeypatch):
     with pytest.raises(OSError):
         runner_control.start_runner()
 
-    assert not runner_control.PID_FILE.exists(), (
+    assert not runner_control._pid_file(None).exists(), (
         "a failed spawn must release the lock, not leave a stale PID file "
         "blocking every future start attempt"
     )
@@ -141,5 +147,77 @@ def test_stop_runner_kills_process_and_clears_pid_file(monkeypatch):
 
     runner_control.stop_runner()
 
-    assert not runner_control.PID_FILE.exists()
+    assert not runner_control._pid_file(None).exists()
     assert any("888" in str(part) for cmd in killed_pids for part in cmd)
+
+
+# --- Multi-account behaviour -------------------------------------------------
+
+
+def test_two_different_accounts_start_concurrently_without_contention(monkeypatch):
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _FakeProcess(pid=101))
+    status_a = runner_control.start_runner(
+        account_id="acct-a", terminal_path=r"C:\MT5\acct-a\terminal64.exe"
+    )
+
+    monkeypatch.setattr(runner_control, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _FakeProcess(pid=202))
+    status_b = runner_control.start_runner(
+        account_id="acct-b", terminal_path=r"C:\MT5\acct-b\terminal64.exe"
+    )
+
+    assert status_a.running is True
+    assert status_b.running is True
+    assert status_a.pid != status_b.pid
+    assert runner_control._pid_file("acct-a") != runner_control._pid_file("acct-b")
+    assert runner_control._pid_file("acct-a").exists()
+    assert runner_control._pid_file("acct-b").exists()
+
+
+def test_start_runner_rejects_same_terminal_path_as_another_running_account(monkeypatch):
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _FakeProcess(pid=301))
+    monkeypatch.setattr(runner_control, "_pid_alive", lambda pid: True)
+    runner_control.start_runner(
+        account_id="acct-a", terminal_path=r"C:\MT5\shared\terminal64.exe"
+    )
+
+    with pytest.raises(runner_control.RunnerControlError, match="already using terminal"):
+        runner_control.start_runner(
+            account_id="acct-b", terminal_path=r"C:\MT5\shared\terminal64.exe"
+        )
+
+
+def test_list_running_returns_only_live_accounts(monkeypatch):
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _FakeProcess(pid=401))
+    runner_control.start_runner(
+        account_id="acct-a", terminal_path=r"C:\MT5\acct-a\terminal64.exe"
+    )
+    monkeypatch.setattr(runner_control, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _FakeProcess(pid=402))
+    runner_control.start_runner(
+        account_id="acct-b", terminal_path=r"C:\MT5\acct-b\terminal64.exe"
+    )
+
+    monkeypatch.setattr(runner_control, "_pid_alive", lambda pid: pid == 401)
+
+    running = runner_control.list_running()
+
+    assert {status.account_id for status in running} == {"acct-a"}
+
+
+def test_stopping_one_account_does_not_affect_another(monkeypatch):
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _FakeProcess(pid=501))
+    runner_control.start_runner(
+        account_id="acct-a", terminal_path=r"C:\MT5\acct-a\terminal64.exe"
+    )
+    monkeypatch.setattr(runner_control, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _FakeProcess(pid=502))
+    runner_control.start_runner(
+        account_id="acct-b", terminal_path=r"C:\MT5\acct-b\terminal64.exe"
+    )
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0))
+
+    runner_control.stop_runner(account_id="acct-a")
+
+    assert not runner_control._pid_file("acct-a").exists()
+    assert runner_control.get_status(account_id="acct-b").running is True

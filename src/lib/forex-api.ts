@@ -82,6 +82,8 @@ export type RunnerStatus = {
   running: boolean;
   pid: number | null;
   log_file: string | null;
+  account_id: string | null;
+  terminal_path: string | null;
 };
 
 export const API_SESSION_STORAGE_KEY = "forex-ai-api-session";

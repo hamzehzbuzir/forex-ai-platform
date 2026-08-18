@@ -58,6 +58,10 @@ class MT5Account(
             "AND maximum_daily_loss_percent <= 10.00",
             name="ck_mt5_accounts_maximum_daily_loss_percent",
         ),
+        UniqueConstraint(
+            "terminal_path",
+            name="uq_mt5_accounts_terminal_path",
+        ),
     )
 
     user_id: Mapped[UUID] = mapped_column(
@@ -230,6 +234,17 @@ class MT5Account(
         datetime | None
     ] = mapped_column(
         DateTime(timezone=True),
+        nullable=True,
+    )
+
+    # Absolute path to this account's own installed MT5 terminal
+    # (e.g. C:\MT5\{account_id}\terminal64.exe), so multiple accounts can
+    # each run against a dedicated terminal instance concurrently on the
+    # same machine. NULL means "use the runner's default shared terminal
+    # install" - required for backward compatibility with accounts created
+    # before multi-terminal support existed.
+    terminal_path: Mapped[str | None] = mapped_column(
+        String(500),
         nullable=True,
     )
 
