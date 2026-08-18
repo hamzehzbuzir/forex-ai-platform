@@ -13,7 +13,7 @@ from app.api.deps import (
     CurrentUser,
     DatabaseSession,
 )
-from app.core.enums import ConnectionStatus
+from app.core.enums import ConnectionStatus, TradingMode
 from app.core.security import (
     EncryptionError,
     decrypt_text,
@@ -21,6 +21,8 @@ from app.core.security import (
     fingerprint_mt5_account,
     mask_account_number,
 )
+from app.models.ai_learning_sample import AILearningSample
+from app.models.ai_trade_decision import AITradeDecision
 from app.models.mt5_account import MT5Account
 from app.models.mt5_deal import MT5Deal
 from app.models.mt5_position_snapshot import MT5PositionSnapshot
@@ -554,7 +556,11 @@ async def sync_mt5_deals(
 
 def closed_trade_response(
     trade,
+    *,
+    learning_enrichment: dict | None = None,
 ) -> MT5ClosedTradeResponse:
+
+    enrichment = learning_enrichment or {}
 
     return MT5ClosedTradeResponse(
         position_id=trade.position_id,
@@ -587,6 +593,19 @@ def closed_trade_response(
         close_deal_tickets=list(
             trade.close_deal_tickets
         ),
+
+        strategy=enrichment.get("strategy"),
+        stop_loss=enrichment.get("stop_loss"),
+        take_profit=enrichment.get("take_profit"),
+        risk_percent=enrichment.get("risk_percent"),
+        entry_reason=enrichment.get("entry_reason"),
+
+        why_win=enrichment.get("why_win"),
+        why_loss=enrichment.get("why_loss"),
+        exit_reason=enrichment.get("exit_reason"),
+        ai_lesson=enrichment.get("ai_lesson"),
+
+        management_actions=enrichment.get("management_actions"),
     )
 
 
@@ -690,6 +709,34 @@ async def create_mt5_account(
             detail=str(exc),
         ) from exc
 
+    # The broker itself is the only trustworthy source for real-vs-demo.
+    # snapshot.is_demo is None when MT5_CONNECTOR_MODE=mock (local/dev
+    # testing without a real broker connection) - in that case we fall
+    # back to whatever the user picked, exactly like before. Once a real
+    # connection succeeds, the broker's answer is authoritative: if it
+    # disagrees with what the trader selected in the form, we reject
+    # instead of silently trusting the UI toggle.
+    verified_trading_mode = payload.trading_mode
+
+    if snapshot.is_demo is not None:
+        verified_trading_mode = (
+            TradingMode.DEMO
+            if snapshot.is_demo
+            else TradingMode.LIVE
+        )
+
+        if verified_trading_mode != payload.trading_mode:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Account type mismatch: the broker reports this "
+                    f"login is a {snapshot.broker_trade_mode_label} "
+                    f"account, but you selected "
+                    f"{payload.trading_mode.value}. Please choose the "
+                    "correct account type."
+                ),
+            )
+
     account = MT5Account(
         user_id=current_user.id,
         account_name=payload.account_name.strip(),
@@ -706,7 +753,7 @@ async def create_mt5_account(
                 ),
             )
         ),
-        trading_mode=payload.trading_mode,
+        trading_mode=verified_trading_mode,
         maximum_open_trades=(
             payload.maximum_open_trades
         ),
@@ -946,6 +993,65 @@ async def list_mt5_closed_trades(
         deals
     )
 
+    # AI learning-sample enrichment: join AILearningSample +
+    # AITradeDecision on mt5_position_ticket so closed trades can show
+    # why the AI entered, why it won/lost, and the management-action
+    # history - purely additive, read-only lookup keyed by ticket.
+    learning_result = await db.execute(
+        select(AILearningSample, AITradeDecision)
+        .join(
+            AITradeDecision,
+            AITradeDecision.id == AILearningSample.decision_id,
+        )
+        .where(
+            AILearningSample.account_id == account.id,
+            AILearningSample.mt5_position_ticket.isnot(None),
+        )
+    )
+
+    enrichment_by_ticket: dict[int, dict] = {}
+    for sample, decision in learning_result.all():
+        ticket = int(sample.mt5_position_ticket)
+
+        diagnosis = (
+            sample.post_trade_analysis.get("diagnosis")
+            if isinstance(sample.post_trade_analysis, dict)
+            else None
+        )
+
+        enrichment_by_ticket[ticket] = {
+            "strategy": decision.strategy,
+            "stop_loss": (
+                float(decision.stop_loss)
+                if decision.stop_loss is not None
+                else None
+            ),
+            "take_profit": (
+                float(decision.take_profit)
+                if decision.take_profit is not None
+                else None
+            ),
+            "risk_percent": (
+                float(decision.risk_percent)
+                if decision.risk_percent is not None
+                else None
+            ),
+            "entry_reason": decision.setup_reason,
+            "why_win": sample.why_win,
+            "why_loss": sample.why_loss,
+            "exit_reason": sample.exit_reason,
+            "ai_lesson": (
+                diagnosis.get("ai_lesson")
+                if isinstance(diagnosis, dict)
+                else None
+            ),
+            "management_actions": (
+                sample.post_trade_analysis.get("management_actions")
+                if isinstance(sample.post_trade_analysis, dict)
+                else None
+            ),
+        }
+
     return MT5ClosedTradeListResponse(
         account_id=account.id,
 
@@ -958,7 +1064,12 @@ async def list_mt5_closed_trades(
         ),
 
         trades=[
-            closed_trade_response(trade)
+            closed_trade_response(
+                trade,
+                learning_enrichment=enrichment_by_ticket.get(
+                    trade.position_id
+                ),
+            )
             for trade in trades
         ],
 

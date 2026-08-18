@@ -3,16 +3,24 @@ from __future__ import annotations
 import argparse
 import asyncio
 import inspect
+import math
 import os
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import MetaTrader5 as mt5
 from sqlalchemy import select
 
+from ai_trading_engine.indicators.technical import (
+    clear_indicator_cache,
+)
+from app.services.lot_sizing import (
+    dynamic_max_lot,
+)
 from app.api.routes.mt5_accounts import (
     apply_mt5_snapshot,
     sync_mt5_deals,
@@ -51,6 +59,10 @@ from app.services.ai_model_training import (
 from app.services.notification_service import (
     create_notification,
 )
+from app.services.ai_cold_start_confidence import (
+    cold_start_confidence,
+    load_strategy_regime_history,
+)
 from app.services.ai_post_trade_diagnosis import (
     diagnose_closed_trade,
 )
@@ -76,6 +88,9 @@ from app.services.ai_trade_excursion_state import (
 from app.services.ai_trade_excursion_tracker import (
     TradeExcursionTracker,
 )
+from app.services.economic_news_calendar_ingestion import (
+    refresh_or_use_valid_calendar,
+)
 from app.services.economic_news_guard import (
     EconomicNewsGuard,
 )
@@ -84,6 +99,7 @@ from app.services.mt5_closed_candle_watcher import (
 )
 from app.services.mt5_demo_execution import send_demo_market_order
 from app.services.mt5_demo_trade_management import (
+    get_management_actions,
     manage_demo_position,
 )
 from app.services.mt5_multi_timeframe import (
@@ -155,7 +171,10 @@ def env_flag(name: str) -> bool:
 ALLOW_RESEARCH_DEMO_STRATEGIES = env_flag("ALLOW_RESEARCH_DEMO_STRATEGIES")
 
 
-# First unattended DEMO run only.
+# Fallback only: real trades size against
+# app.services.lot_sizing.dynamic_max_lot(balance) per candidate/order
+# now (see build_candidate / candidate["volume_ceiling"]). This constant
+# is just what's used if that lookup is unavailable for some reason.
 MAX_LOT = 0.01
 
 MAX_OPEN_POSITIONS = 10
@@ -169,6 +188,59 @@ MAX_TOTAL_RISK_PERCENT = 1.00
 MIN_RISK_REWARD = 1.50
 
 MAX_SPREAD_STOP_FRACTION = 0.15
+
+# Candidate ranking granularity for risk.
+#
+# Candidates were previously ranked by raw float risk_percent, with
+# risk_reward as a secondary key. Because risk_percent is a continuous
+# float, two candidates practically never tie exactly - so the secondary
+# risk_reward key never actually broke anything, and a candidate risking
+# 0.2401% would lose to one risking 0.2400% (a difference of well under
+# one cent on a small account) no matter how much better its reward was.
+#
+# Rounding risk into 0.01%-wide buckets restores the original intent:
+# genuinely different risk levels still rank by safety first, but
+# candidates whose risk is economically indistinguishable are decided by
+# reward instead of by float noise.
+RISK_RANKING_BUCKET_PERCENT = 0.01
+
+
+def candidate_rank_key(
+    candidate: dict[str, Any],
+) -> tuple[float, float]:
+    """Ranking key: safest risk bucket first, then highest reward.
+
+    Deliberately does NOT consider strategy_raw_score - raw scores are
+    not calibrated and are not comparable across different strategies.
+    """
+
+    risk_percent = float(
+        candidate.get(
+            "risk_percent",
+            0.0,
+        )
+    )
+
+    risk_reward = float(
+        candidate.get(
+            "risk_reward",
+            0.0,
+        )
+    )
+
+    risk_bucket = (
+        math.floor(
+            risk_percent
+            / RISK_RANKING_BUCKET_PERCENT
+            + 1e-9
+        )
+        * RISK_RANKING_BUCKET_PERCENT
+    )
+
+    return (
+        risk_bucket,
+        -risk_reward,
+    )
 
 
 TERMINAL_PATH = os.getenv(
@@ -489,7 +561,19 @@ async def load_current_subscription_plan():
         return user.plan
 
 
-def ensure_terminal_identity(
+# A just-launched MT5 terminal needs a few seconds to finish handshaking
+# with the broker server. If ensure_terminal_identity() is called right
+# as the terminal is starting up (e.g. mt5.initialize() auto-launching
+# it), a single immediate attempt can hit a transient
+# "(-6, 'Authorization failed')" even though the terminal is perfectly
+# fine seconds later - this previously killed the whole runner process
+# on startup for no real reason. Retry with backoff instead of treating
+# every transient hiccup as fatal.
+TERMINAL_IDENTITY_MAX_ATTEMPTS = 10
+TERMINAL_IDENTITY_RETRY_SECONDS = 5.0
+
+
+def _ensure_terminal_identity_once(
     *,
     expected_login: int,
     expected_server: str,
@@ -602,6 +686,60 @@ def ensure_terminal_identity(
     finally:
 
         mt5.shutdown()
+
+
+def ensure_terminal_identity(
+    *,
+    expected_login: int,
+    expected_server: str,
+) -> None:
+
+    last_error: Exception | None = None
+
+    for attempt in range(
+        1,
+        TERMINAL_IDENTITY_MAX_ATTEMPTS + 1,
+    ):
+
+        try:
+
+            _ensure_terminal_identity_once(
+                expected_login=expected_login,
+                expected_server=expected_server,
+            )
+
+            return
+
+        except RuntimeError as exc:
+
+            last_error = exc
+
+            # HARD BLOCK conditions (wrong account/server/mode, trading
+            # disabled) are configuration problems, not startup timing
+            # issues - retrying won't fix them, so fail immediately.
+            if "HARD BLOCK" in str(exc):
+                raise
+
+            if attempt >= TERMINAL_IDENTITY_MAX_ATTEMPTS:
+                break
+
+            print(
+                f"MT5 terminal not ready yet "
+                f"(attempt {attempt}/"
+                f"{TERMINAL_IDENTITY_MAX_ATTEMPTS}): "
+                f"{exc}. Retrying in "
+                f"{TERMINAL_IDENTITY_RETRY_SECONDS}s..."
+            )
+
+            time.sleep(
+                TERMINAL_IDENTITY_RETRY_SECONDS
+            )
+
+    raise RuntimeError(
+        "MT5 terminal identity check failed after "
+        f"{TERMINAL_IDENTITY_MAX_ATTEMPTS} attempts: "
+        f"{last_error}"
+    )
 
 
 def analysis_to_dict(
@@ -1023,6 +1161,21 @@ def build_candidate(
         batch.volume_min
     )
 
+    volume_max = float(
+        getattr(batch, "volume_max", 0.0)
+        or 0.0
+    )
+
+    volume_step = float(
+        getattr(batch, "volume_step", 0.0)
+        or 0.0
+    )
+
+    account_balance = float(
+        getattr(batch, "balance", 0.0)
+        or 0.0
+    )
+
 
     if (
         equity <= 0.0
@@ -1034,24 +1187,77 @@ def build_candidate(
         return None
 
 
-    # Hard 0.01 lot ceiling remains unchanged.
-    if (
-        volume_min
-        > MAX_LOT + 1e-9
-    ):
+    # ==================================================
+    # DYNAMIC LOT SIZING
+    #
+    # Ceiling scales with account balance (see
+    # app.services.lot_sizing.dynamic_max_lot) instead of the old fixed
+    # 0.01 "first unattended DEMO run" constant. Within that ceiling, the
+    # actual lot chosen is still the largest size whose stop-loss risk
+    # stays inside max_risk_percent - never a fixed size. If even the
+    # broker's own minimum lot risks more than max_risk_percent, we still
+    # fall back to volume_min and let the risk_percent check below reject
+    # the trade, exactly like before.
+    # ==================================================
 
-        return None
+    tier_max_lot = dynamic_max_lot(account_balance)
 
+    lot_ceiling = tier_max_lot
 
-    volume = (
-        volume_min
+    if volume_max > 0.0:
+        lot_ceiling = min(lot_ceiling, volume_max)
+
+    # Hard ceiling floor: never below the broker's own minimum, whatever
+    # the tier table says (a tiny account can still trade at volume_min).
+    lot_ceiling = max(
+        lot_ceiling,
+        volume_min,
     )
-
 
     risk_per_lot = (
         risk_distance
         / tick_size
         * tick_value
+    )
+
+    risk_based_volume = (
+        (
+            equity
+            * max_risk_percent
+            / 100.0
+        )
+        / risk_per_lot
+        if risk_per_lot > 0.0
+        else 0.0
+    )
+
+    volume = min(
+        risk_based_volume,
+        lot_ceiling,
+    )
+
+    step = (
+        volume_step
+        if volume_step > 0.0
+        else volume_min
+    )
+
+    if step > 0.0:
+
+        volume = math.floor(
+            volume / step + 1e-9
+        ) * step
+
+    # Never below the broker's own minimum tradable size - if that still
+    # risks too much, the risk_percent check right below rejects the
+    # trade instead of silently trading zero or a fractional lot.
+    if volume < volume_min:
+
+        volume = volume_min
+
+    volume = round(
+        volume,
+        2,
     )
 
 
@@ -1315,6 +1521,15 @@ def build_candidate(
             volume
         ),
 
+        # Same dynamic-balance-tier ceiling used to size this candidate
+        # (see app.services.lot_sizing.dynamic_max_lot). Execution reuses
+        # this exact value as its hard cap instead of re-deriving it from
+        # a possibly-changed balance, so the trade that gets sent matches
+        # the trade that was sized and risk-checked here.
+        "volume_ceiling": (
+            lot_ceiling
+        ),
+
         "risk_amount": (
             risk_amount
         ),
@@ -1393,6 +1608,13 @@ async def scan_symbol(
             f"the {primary_timeframe} candle event."
         )
 
+    # Bound the indicator memoization cache to this single symbol scan:
+    # several strategies below may share the same primary_timeframe batch
+    # and call the same indicator/period pair (e.g. atr(df, 14)). Clearing
+    # here (not globally) means cached entries never outlive the candle
+    # objects they were computed from.
+    clear_indicator_cache()
+
     try:
 
         batch = await mt5_to_thread(
@@ -1470,6 +1692,29 @@ async def scan_symbol(
         return None
 
 
+    # Observation-only confidence history. Never gates a trade - it is
+    # recorded on the decision so we can later check whether confidence
+    # actually predicts outcomes before trusting it. A failure here must
+    # not stop scanning, so it degrades to "no history" rather than
+    # raising.
+    try:
+
+        async with AsyncSessionLocal() as db:
+
+            confidence_history = (
+                await load_strategy_regime_history(db)
+            )
+
+    except Exception as exc:
+
+        print(
+            f"[{symbol}] confidence history unavailable "
+            f"({type(exc).__name__}); scoring with prior only."
+        )
+
+        confidence_history = {}
+
+
     for schedule in schedules:
 
         strategy_name = schedule.strategy_name
@@ -1505,6 +1750,41 @@ async def scan_symbol(
                 continue
 
 
+            # Attach observation-only confidence. persist_decision reads
+            # these keys straight off analysis_data, so populating them
+            # here is all that's needed to stop writing NULL confidence
+            # columns. This CANNOT reject the candidate - if scoring
+            # fails the keys simply stay unset, exactly as before.
+            confidence_fields = cold_start_confidence(
+                strategy_raw_score=data.get(
+                    "strategy_raw_score"
+                ),
+                strategy=strategy_name,
+                regime=str(
+                    data.get(
+                        "market_regime",
+                        "unknown",
+                    )
+                ),
+                history=confidence_history,
+            )
+
+            if confidence_fields is not None:
+
+                data.update(
+                    confidence_fields
+                )
+
+                print(
+                    f"[{symbol}] CONFIDENCE (observed, not a gate) | "
+                    f"{strategy_name} | "
+                    f"final={confidence_fields['final_confidence']:.3f} | "
+                    f"raw={float(data.get('strategy_raw_score') or 0.0):.3f} | "
+                    f"history={confidence_fields['model_confidence']:.3f} "
+                    f"({confidence_fields['history_trades']} closed trades)"
+                )
+
+
             candidate = (
                 build_candidate(
                     batch=batch,
@@ -1537,7 +1817,16 @@ async def scan_symbol(
                 f"{strategy_name} | "
                 f"{candidate['direction']} | "
                 f"risk={candidate['risk_percent']:.3f}% | "
-                f"RR={candidate['risk_reward']:.2f}"
+                f"RR={candidate['risk_reward']:.2f} | "
+                # Raw inputs behind risk_percent, logged so a mismatch
+                # against the realized $ loss on close can be diagnosed
+                # from this one line instead of having to reconstruct it
+                # after the fact.
+                f"entry={candidate['entry']:.5f} | "
+                f"sl={candidate['stop_loss']:.5f} | "
+                f"volume={candidate['volume']:.2f} | "
+                f"risk_amount=${candidate['risk_amount']:.2f} | "
+                f"equity=${candidate['equity']:.2f}"
             )
 
 
@@ -1563,21 +1852,31 @@ async def scan_symbol(
     #
     # Raw score != calibrated AI confidence.
     #
-    # First-night candidate choice is safety based:
-    # lowest estimated monetary risk, then highest RR.
+    # Candidate choice is safety based: lowest risk
+    # bucket, then highest RR within that bucket.
     # ------------------------------------------------
 
     candidates.sort(
-        key=lambda item: (
-            item[
-                "risk_percent"
-            ],
-
-            -item[
-                "risk_reward"
-            ],
-        )
+        key=candidate_rank_key
     )
+
+
+    if len(candidates) > 1:
+
+        print(
+            f"[{symbol}] SELECTED | "
+            f"{candidates[0]['strategy']} | "
+            f"risk={candidates[0]['risk_percent']:.3f}% | "
+            f"RR={candidates[0]['risk_reward']:.2f} "
+            f"(from {len(candidates)} candidates: "
+            + ", ".join(
+                f"{item['strategy']}"
+                f"@{item['risk_percent']:.3f}%"
+                f"/RR{item['risk_reward']:.2f}"
+                for item in candidates
+            )
+            + ")"
+        )
 
 
     return candidates[
@@ -1832,7 +2131,10 @@ async def persist_decision(
                     ),
 
                     "max_lot": (
-                        MAX_LOT
+                        candidate.get(
+                            "volume_ceiling",
+                            MAX_LOT,
+                        )
                     ),
 
                     "min_risk_reward": (
@@ -3707,11 +4009,30 @@ async def save_learning_sample(
                 not has_observed_excursion
             ),
 
-            # Holding-time enrichment is still a
-            # separate future step.
-            "holding_time_enrichment_pending": True,
+            # Holding time is now computed directly above at sample
+            # creation (decision.created_at -> closed_at), so this only
+            # stays pending if that computation was skipped for missing
+            # data - it is no longer unconditionally true.
+            "holding_time_enrichment_pending": (
+                decision is None
+                or decision.created_at is None
+                or result_data.get("closed_at") is None
+            ),
 
-            "post_trade_enrichment_pending": True,
+            "post_trade_enrichment_pending": (
+                not has_observed_excursion
+            ),
+
+            # Full history of AI trade-manager actions taken on this
+            # position while it was open (SL-to-entry moves, profit
+            # protection closes, ...) - not just the final action.
+            # Read-only lookup from the trade-management state file;
+            # empty list if the manager never touched this ticket.
+            "management_actions": (
+                get_management_actions(
+                    position_ticket
+                )
+            ),
         }
 
 
@@ -3790,10 +4111,28 @@ async def save_learning_sample(
                 )
             ),
 
-            # Exact holding-time and MAE/MFE
-            # will be enriched by the later
-            # post-trade analyzer.
-            holding_seconds=None,
+            # Holding time = decision.created_at (the AI's entry
+            # decision, made immediately before order_send) to the
+            # broker-confirmed close timestamp. Guarded against clock
+            # skew / missing data instead of silently leaving this null
+            # forever, which is what happened before.
+            holding_seconds=(
+                max(
+                    0,
+                    int(
+                        (
+                            result_data["closed_at"]
+                            - decision.created_at
+                        ).total_seconds()
+                    ),
+                )
+                if (
+                    decision is not None
+                    and decision.created_at is not None
+                    and result_data.get("closed_at") is not None
+                )
+                else None
+            ),
 
             # Normalized observed excursion in R.
             mae=decimal_or_none(
@@ -4568,7 +4907,10 @@ async def execute_candidate(
                 ),
 
                 max_volume_lots=(
-                    MAX_LOT
+                    candidate.get(
+                        "volume_ceiling",
+                        MAX_LOT,
+                    )
                 ),
 
                 max_spread_fraction_of_stop=(
@@ -5066,6 +5408,58 @@ async def run_live(
         )
 
 
+    # The economic-news guard is fail-closed: every symbol scan is
+    # blocked with NEWS_CALENDAR_STALE if data/news/economic_calendar.json
+    # is out of date. The calendar module was designed to be refreshed
+    # "at every runner start" (see economic_news_calendar_ingestion.py),
+    # but nothing was actually calling that refresh - so the file just
+    # aged past its valid_until and silently blocked every trade attempt
+    # indefinitely, with the runner otherwise looking perfectly healthy.
+    # This call is a plain, unauthenticated public-feed fetch (Forex
+    # Factory's weekly calendar JSON) - no credentials, no order-related
+    # side effects, purely a data refresh.
+    try:
+
+        calendar_payload, calendar_refreshed, calendar_warning = (
+            refresh_or_use_valid_calendar(
+                os.getenv(
+                    "FOREXAI_NEWS_CALENDAR_PATH",
+                    "",
+                ).strip()
+                or (
+                    Path(__file__).resolve().parents[1]
+                    / "data"
+                    / "news"
+                    / "economic_calendar.json"
+                )
+            )
+        )
+
+        print(
+            "Economic calendar "
+            + (
+                "refreshed"
+                if calendar_refreshed
+                else "using valid local fallback"
+            )
+            + f": {len(calendar_payload['events'])} events, "
+            f"valid until {calendar_payload['valid_until']}."
+        )
+
+        if calendar_warning:
+            print(
+                f"Economic calendar warning: {calendar_warning}."
+            )
+
+    except Exception as exc:
+
+        raise RuntimeError(
+            "Economic calendar refresh failed and no valid local "
+            "fallback exists - refusing to start with a stale/missing "
+            f"news calendar (fail-closed by design): {exc}"
+        ) from exc
+
+
     account_info = (
         await load_demo_account()
     )
@@ -5166,7 +5560,10 @@ async def run_live(
 
     print(
         "Max lot       :",
-        MAX_LOT,
+        "DYNAMIC BY BALANCE "
+        "(<$200=0.01, $200-1999=0.01, "
+        "$2000-3999=0.02, $4000-5999=0.03, "
+        "$6000-7999+=0.05)",
     )
 
     print(
@@ -5180,7 +5577,8 @@ async def run_live(
     )
 
     print(
-        "70% gate      : OFF"
+        "70% gate      : OFF "
+        "(confidence is RECORDED for analysis, never blocks a trade)"
     )
 
     print(
@@ -5671,20 +6069,11 @@ async def run_live(
 
 
         # Across symbols:
-        # safety first.
+        # safety first (same bucketed ranking used within a symbol, so
+        # reward actually breaks ties instead of float noise).
         all_candidates.sort(
-            key=lambda item: (
-                item[
-                    1
-                ][
-                    "risk_percent"
-                ],
-
-                -item[
-                    1
-                ][
-                    "risk_reward"
-                ],
+            key=lambda item: candidate_rank_key(
+                item[1]
             )
         )
 
