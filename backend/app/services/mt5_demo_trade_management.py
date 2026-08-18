@@ -45,12 +45,24 @@ LEVEL_90_PEAK = 90.0
 LEVEL_90_EXIT = 70.0
 
 
-STATE_PATH = (
+# One state file PER ACCOUNT, not one shared file. MT5 ticket numbers are
+# only unique within a single broker/terminal - two different accounts can
+# easily hold a position with the same ticket number, so a single shared
+# file (keyed only by ticket) risks one account's break-even/profit-
+# protection state silently clobbering another's. Partitioning by account
+# also sidesteps needing a cross-process lock here: the multi-tenant
+# runner architecture is one OS process per account, so each account's
+# file only ever has one writer.
+STATE_DIR = (
     Path(__file__).resolve().parents[2]
     / "data"
     / "learning"
-    / "trade_management_state.json"
+    / "trade_management_state"
 )
+
+
+def _state_path(account_id: str) -> Path:
+    return STATE_DIR / f"{account_id}.json"
 
 
 class MT5DemoTradeManagementError(RuntimeError):
@@ -216,11 +228,13 @@ def _utc_iso() -> str:
     ).isoformat()
 
 
-def _load_state() -> dict[str, dict[str, Any]]:
+def _load_state(
+    account_id: str,
+) -> dict[str, dict[str, Any]]:
 
     try:
 
-        raw = STATE_PATH.read_text(
+        raw = _state_path(account_id).read_text(
             encoding="utf-8"
         )
 
@@ -253,16 +267,19 @@ def _load_state() -> dict[str, dict[str, Any]]:
 
 
 def _save_state(
+    account_id: str,
     state: dict[str, dict[str, Any]],
 ) -> None:
 
-    STATE_PATH.parent.mkdir(
+    state_path = _state_path(account_id)
+
+    state_path.parent.mkdir(
         parents=True,
         exist_ok=True,
     )
 
 
-    temp = STATE_PATH.with_suffix(
+    temp = state_path.with_suffix(
         ".tmp"
     )
 
@@ -278,11 +295,12 @@ def _save_state(
 
 
     temp.replace(
-        STATE_PATH
+        state_path
     )
 
 
 def get_management_actions(
+    account_id: str,
     position_ticket: int,
 ) -> list[dict[str, Any]]:
     """Read-only lookup of the accumulated management-action history for
@@ -291,7 +309,7 @@ def get_management_actions(
     manage_demo_position() already persisted while the position was open.
     """
 
-    all_state = _load_state()
+    all_state = _load_state(account_id)
 
     key = str(int(position_ticket))
 
@@ -963,6 +981,7 @@ def _close_in_profit(
 
 def manage_demo_position(
     *,
+    account_id: str,
     terminal_path: str,
     position_ticket: int,
     expected_login: int,
@@ -1231,7 +1250,7 @@ def manage_demo_position(
 
 
         all_state = (
-            _load_state()
+            _load_state(account_id)
         )
 
 
@@ -1432,7 +1451,8 @@ def manage_demo_position(
 
 
             _save_state(
-                all_state
+                account_id,
+                all_state,
             )
 
 
@@ -1489,7 +1509,8 @@ def manage_demo_position(
 
 
         _save_state(
-            all_state
+            account_id,
+            all_state,
         )
 
 

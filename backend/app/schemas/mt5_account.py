@@ -105,6 +105,11 @@ class MT5AccountUpdate(BaseModel):
 
     ai_trading_enabled: bool | None = None
 
+    terminal_path: str | None = Field(
+        default=None,
+        max_length=500,
+    )
+
 
 class MT5ConnectRequest(BaseModel):
     trading_password: str = Field(
@@ -156,6 +161,8 @@ class MT5AccountResponse(BaseModel):
     orders_count: int | None = None
 
     last_synced_at: datetime | None = None
+
+    terminal_path: str | None = None
 
 
 class MT5AccountDetailResponse(

@@ -148,6 +148,7 @@ def account_response(
         positions_count=account.positions_count,
         orders_count=account.orders_count,
         last_synced_at=account.last_synced_at,
+        terminal_path=account.terminal_path,
     )
 
 
@@ -1324,6 +1325,7 @@ async def connect_mt5_account(
                 trading_password=(
                     payload.trading_password
                 ),
+                terminal_path=account.terminal_path,
             )
         )
     except MT5ConnectionError as exc:

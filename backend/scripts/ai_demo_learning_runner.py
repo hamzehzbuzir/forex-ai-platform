@@ -145,8 +145,15 @@ validate_strategy_schedules()
 
 WATCH_TIMEFRAMES = watcher_timeframes()
 
+# Account-scoped so two different accounts' processes never contend for
+# the same mutex - runner_control.py sets AI_MT5_ACCOUNT_ID in the child
+# process's env before spawning it, i.e. before this module is even
+# imported, so this always reflects the account this process belongs to.
+# Still blocks a *second* process for the *same* account from starting
+# (the actual safety property this mutex exists for).
 RUNNER_MUTEX_NAME = (
-    r"Local\ForexAIPlatformDemoLearningRunner"
+    r"Local\ForexAIPlatformDemoLearningRunner_"
+    + os.getenv("AI_MT5_ACCOUNT_ID", DEFAULT_ACCOUNT_ID).strip()
 )
 
 PRIMARY_CANDLES = 320
@@ -4030,7 +4037,12 @@ async def save_learning_sample(
             # empty list if the manager never touched this ticket.
             "management_actions": (
                 get_management_actions(
-                    position_ticket
+                    str(
+                        account_info[
+                            "account_id"
+                        ]
+                    ),
+                    position_ticket,
                 )
             ),
         }
@@ -4344,6 +4356,12 @@ async def monitor_until_closed(
             management = (
                 await mt5_to_thread(
                     manage_demo_position,
+
+                    account_id=str(
+                        account_info[
+                            "account_id"
+                        ]
+                    ),
 
                     terminal_path=(
                         TERMINAL_PATH

@@ -93,8 +93,12 @@ export default function SettingsPageClient() {
   const [errorMessage, setErrorMessage] = useState("");
   const [isLoading, setIsLoading] = useState(true);
 
-  const [runnerStatus, setRunnerStatus] = useState<RunnerStatus | null>(null);
-  const [isRunnerWorking, setIsRunnerWorking] = useState(false);
+  const [runnerStatuses, setRunnerStatuses] = useState<
+    Record<string, RunnerStatus>
+  >({});
+  const [workingRunnerAccountIds, setWorkingRunnerAccountIds] = useState<
+    Set<string>
+  >(new Set());
   const [isWorking, setIsWorking] = useState(false);
 
   const settingsKey = user ? `forex-ai-trading-settings:${user.id}` : "";
@@ -183,8 +187,14 @@ export default function SettingsPageClient() {
 
   const loadRunnerStatus = useCallback(async () => {
     try {
-      const status = await apiRequest<RunnerStatus>("/runner/status");
-      setRunnerStatus(status);
+      const statuses = await apiRequest<RunnerStatus[]>(
+        "/runner/status/all",
+      );
+      const byAccountId: Record<string, RunnerStatus> = {};
+      for (const status of statuses) {
+        if (status.account_id) byAccountId[status.account_id] = status;
+      }
+      setRunnerStatuses(byAccountId);
     } catch {
       // Silent: the cloud-deployed backend has no local runner to report
       // on, and a transient poll failure shouldn't flash an error banner.
@@ -199,25 +209,18 @@ export default function SettingsPageClient() {
     return () => window.clearInterval(interval);
   }, [loadRunnerStatus, user]);
 
-  async function startRunner() {
-    if (isRunnerWorking) return;
+  async function startRunner(accountId: string) {
+    if (workingRunnerAccountIds.has(accountId)) return;
 
-    const account = accountsData.accounts[0];
-
-    if (!account) {
-      setErrorMessage("Connect an MT5 account before starting the runner.");
-      return;
-    }
-
-    setIsRunnerWorking(true);
+    setWorkingRunnerAccountIds((prev) => new Set(prev).add(accountId));
     setErrorMessage("");
 
     try {
       const status = await apiRequest<RunnerStatus>("/runner/start", {
         method: "POST",
-        body: JSON.stringify({ account_id: account.id }),
+        body: JSON.stringify({ account_id: accountId }),
       });
-      setRunnerStatus(status);
+      setRunnerStatuses((prev) => ({ ...prev, [accountId]: status }));
       showSuccess("Runner started");
     } catch (error) {
       setErrorMessage(
@@ -226,21 +229,26 @@ export default function SettingsPageClient() {
           : "Could not start the runner.",
       );
     } finally {
-      setIsRunnerWorking(false);
+      setWorkingRunnerAccountIds((prev) => {
+        const next = new Set(prev);
+        next.delete(accountId);
+        return next;
+      });
     }
   }
 
-  async function stopRunner() {
-    if (isRunnerWorking) return;
+  async function stopRunner(accountId: string) {
+    if (workingRunnerAccountIds.has(accountId)) return;
 
-    setIsRunnerWorking(true);
+    setWorkingRunnerAccountIds((prev) => new Set(prev).add(accountId));
     setErrorMessage("");
 
     try {
       const status = await apiRequest<RunnerStatus>("/runner/stop", {
         method: "POST",
+        body: JSON.stringify({ account_id: accountId }),
       });
-      setRunnerStatus(status);
+      setRunnerStatuses((prev) => ({ ...prev, [accountId]: status }));
       showSuccess("Runner stopped");
     } catch (error) {
       setErrorMessage(
@@ -249,7 +257,11 @@ export default function SettingsPageClient() {
           : "Could not stop the runner.",
       );
     } finally {
-      setIsRunnerWorking(false);
+      setWorkingRunnerAccountIds((prev) => {
+        const next = new Set(prev);
+        next.delete(accountId);
+        return next;
+      });
     }
   }
 
@@ -680,50 +692,81 @@ export default function SettingsPageClient() {
           </button>
 
           <div className="mt-4 border-t border-[#1d2c45] pt-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#8294af]">
-                Runner process
-              </span>
-              <span
-                className={`flex items-center gap-1.5 text-xs font-bold ${
-                  runnerStatus?.running ? "text-[#00d9b5]" : "text-[#8294af]"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    runnerStatus?.running ? "bg-[#00d9b5]" : "bg-[#8294af]"
-                  }`}
-                />
-                {runnerStatus?.running
-                  ? `RUNNING (PID ${runnerStatus.pid})`
-                  : "STOPPED"}
-              </span>
-            </div>
+            <span className="text-xs font-semibold text-[#8294af]">
+              Runner process
+            </span>
             <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
-              Starts or stops the actual AI trading process on this
-              machine. Only works when this backend is running locally
-              with MT5 installed, not on the cloud deployment.
+              Starts or stops the actual AI trading process for an
+              account on this machine. Only works when this backend is
+              running locally with MT5 installed, not on the cloud
+              deployment. Each account below runs (or doesn&apos;t) fully
+              independently of the others.
             </p>
-            {runnerStatus?.running ? (
-              <button
-                type="button"
-                onClick={() => void stopRunner()}
-                disabled={isRunnerWorking}
-                className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5c5c]/30 bg-[#ff5c5c]/10 text-sm font-semibold text-[#ff5c5c] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Square size={17} />
-                {isRunnerWorking ? "Stopping..." : "Stop Runner"}
-              </button>
+
+            {accountsData.accounts.length === 0 ? (
+              <p className="mt-3 text-[10px] text-[#8294af]">
+                Connect an MT5 account before starting a runner.
+              </p>
             ) : (
-              <button
-                type="button"
-                onClick={() => void startRunner()}
-                disabled={isRunnerWorking}
-                className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#00d9b5]/30 bg-[#00d9b5]/10 text-sm font-semibold text-[#00d9b5] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Play size={17} />
-                {isRunnerWorking ? "Starting..." : "Run Runner"}
-              </button>
+              <div className="mt-3 space-y-3">
+                {accountsData.accounts.map((account) => {
+                  const status = runnerStatuses[account.id];
+                  const isWorkingThisAccount =
+                    workingRunnerAccountIds.has(account.id);
+
+                  return (
+                    <div
+                      key={account.id}
+                      className="rounded-xl border border-[#1d2c45] bg-[#091323] p-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="truncate text-xs font-semibold">
+                          {account.account_name}
+                        </span>
+                        <span
+                          className={`flex shrink-0 items-center gap-1.5 text-xs font-bold ${
+                            status?.running
+                              ? "text-[#00d9b5]"
+                              : "text-[#8294af]"
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              status?.running
+                                ? "bg-[#00d9b5]"
+                                : "bg-[#8294af]"
+                            }`}
+                          />
+                          {status?.running
+                            ? `RUNNING (PID ${status.pid})`
+                            : "STOPPED"}
+                        </span>
+                      </div>
+                      {status?.running ? (
+                        <button
+                          type="button"
+                          onClick={() => void stopRunner(account.id)}
+                          disabled={isWorkingThisAccount}
+                          className="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5c5c]/30 bg-[#ff5c5c]/10 text-sm font-semibold text-[#ff5c5c] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Square size={16} />
+                          {isWorkingThisAccount ? "Stopping..." : "Stop Runner"}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void startRunner(account.id)}
+                          disabled={isWorkingThisAccount}
+                          className="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#00d9b5]/30 bg-[#00d9b5]/10 text-sm font-semibold text-[#00d9b5] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Play size={16} />
+                          {isWorkingThisAccount ? "Starting..." : "Run Runner"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </section>

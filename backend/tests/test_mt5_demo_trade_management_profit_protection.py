@@ -277,7 +277,7 @@ def _symbol_info():
 
 @pytest.fixture(autouse=True)
 def _isolated_state(tmp_path, monkeypatch):
-    monkeypatch.setattr(tm, "STATE_PATH", tmp_path / "trade_management_state.json")
+    monkeypatch.setattr(tm, "STATE_DIR", tmp_path)
 
 
 @pytest.fixture(autouse=True)
@@ -290,7 +290,7 @@ def test_manage_returns_closed_when_position_no_longer_exists(monkeypatch):
     monkeypatch.setattr(tm, "mt5", fake)
 
     result = tm.manage_demo_position(
-        terminal_path="unused", position_ticket=10000001, expected_login=555, expected_server="Broker-Demo"
+        account_id="test-account", terminal_path="unused", position_ticket=10000001, expected_login=555, expected_server="Broker-Demo"
     )
 
     assert result.position_open is False
@@ -305,7 +305,7 @@ def test_manage_moves_sl_to_entry_at_50_percent_progress(monkeypatch):
     monkeypatch.setattr(tm, "mt5", fake)
 
     result = tm.manage_demo_position(
-        terminal_path="unused", position_ticket=10000001, expected_login=555, expected_server="Broker-Demo"
+        account_id="test-account", terminal_path="unused", position_ticket=10000001, expected_login=555, expected_server="Broker-Demo"
     )
 
     assert result.event == "BREAK_EVEN_50"
@@ -319,8 +319,8 @@ def test_manage_moves_sl_to_entry_at_50_percent_progress(monkeypatch):
 
 
 def test_manage_closes_position_on_profit_protection_retracement(monkeypatch, tmp_path):
-    state_path = tmp_path / "trade_management_state.json"
-    monkeypatch.setattr(tm, "STATE_PATH", state_path)
+    state_path = tmp_path / "test-account.json"
+    monkeypatch.setattr(tm, "STATE_DIR", tmp_path)
 
     # Pre-seed state as if a previous cycle already saw this position peak
     # at 95% progress with break-even already active - mirrors what a long
@@ -341,7 +341,7 @@ def test_manage_closes_position_on_profit_protection_retracement(monkeypatch, tm
     monkeypatch.setattr(tm, "mt5", fake)
 
     result = tm.manage_demo_position(
-        terminal_path="unused", position_ticket=10000002, expected_login=555, expected_server="Broker-Demo"
+        account_id="test-account", terminal_path="unused", position_ticket=10000002, expected_login=555, expected_server="Broker-Demo"
     )
 
     assert result.event == "PROFIT_PROTECTION_90_TO_70"
@@ -366,7 +366,7 @@ def test_manage_rejects_position_not_owned_by_this_system(monkeypatch):
 
     with pytest.raises(tm.MT5DemoTradeManagementError, match="HARD BLOCK"):
         tm.manage_demo_position(
-            terminal_path="unused", position_ticket=10000001, expected_login=555, expected_server="Broker-Demo"
+            account_id="test-account", terminal_path="unused", position_ticket=10000001, expected_login=555, expected_server="Broker-Demo"
         )
 
 
@@ -382,7 +382,7 @@ def test_manage_refuses_to_run_against_a_real_money_account(monkeypatch):
 
     with pytest.raises(tm.MT5DemoTradeManagementError, match="not DEMO"):
         tm.manage_demo_position(
-            terminal_path="unused", position_ticket=10000001, expected_login=555, expected_server="Broker-Demo"
+            account_id="test-account", terminal_path="unused", position_ticket=10000001, expected_login=555, expected_server="Broker-Demo"
         )
 
 
@@ -394,5 +394,38 @@ def test_manage_blocked_when_allow_demo_orders_is_off(monkeypatch):
 
     with pytest.raises(tm.MT5DemoTradeManagementError, match="ALLOW_DEMO_ORDERS"):
         tm.manage_demo_position(
-            terminal_path="unused", position_ticket=10000001, expected_login=555, expected_server="Broker-Demo"
+            account_id="test-account", terminal_path="unused", position_ticket=10000001, expected_login=555, expected_server="Broker-Demo"
         )
+
+
+# ==========================================================
+# Multi-account state isolation
+# ==========================================================
+# MT5 ticket numbers are only unique within one broker/terminal - two
+# different accounts can legitimately hold a position with the identical
+# ticket number. These lock in that per-account state files never mix.
+
+
+def test_two_accounts_with_the_same_ticket_number_do_not_collide(tmp_path):
+    tm._save_state(
+        "account-a",
+        {"777": {"peak_progress_percent": 90.0, "closed_by_manager": True}},
+    )
+    tm._save_state(
+        "account-b",
+        {"777": {"peak_progress_percent": 10.0, "closed_by_manager": False}},
+    )
+
+    actions_a = tm.get_management_actions("account-a", 777)
+    actions_b = tm.get_management_actions("account-b", 777)
+
+    state_a = tm._load_state("account-a")
+    state_b = tm._load_state("account-b")
+
+    assert state_a["777"]["peak_progress_percent"] == 90.0
+    assert state_b["777"]["peak_progress_percent"] == 10.0
+    assert actions_a == []
+    assert actions_b == []
+    assert tm._state_path("account-a") != tm._state_path("account-b")
+    assert tm._state_path("account-a").exists()
+    assert tm._state_path("account-b").exists()
