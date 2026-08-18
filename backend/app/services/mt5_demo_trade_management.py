@@ -10,7 +10,28 @@ from typing import Any
 from app.integrations.mt5 import mt5
 
 MAGIC = 560011
-MAX_MANAGED_VOLUME = 0.01
+
+# Position management (break-even, profit protection) used to HARD BLOCK
+# any position above a fixed volume ceiling (first 0.01, then updated to
+# track Dynamic Lot Sizing's top tier at 0.05). Both versions caused the
+# same real failure twice in testing: a legitimately-sized position
+# (opened through the normal, already-safety-checked order path) would
+# sit completely unmanaged for its entire lifetime - no break-even, no
+# profit protection - because this second, redundant ceiling rejected it
+# on every single check.
+#
+# Volume is not a safety property to re-enforce here. It is already
+# bounded at ORDER-OPEN time by dynamic_max_lot(), the broker's own
+# volume_max, and the risk_percent gate - by the time a position exists,
+# its size has already passed every check that matters. What actually
+# scopes this function to positions it should touch is the ownership
+# check right above (MAGIC + "AI_DEMO_" comment prefix): only positions
+# this system itself opened are ever managed, regardless of their size.
+#
+# This sanity ceiling exists only to catch obviously corrupted data (a
+# garbage/overflowed volume field), not to enforce trading policy - it is
+# set far above anything a real account could ever legitimately trade.
+MAX_MANAGED_VOLUME_SANITY_CEILING = 1_000.0
 
 BREAK_EVEN_TRIGGER = 50.0
 
@@ -49,6 +70,13 @@ class TradeManagementResult:
 
     event: str | None = None
     close_reason: str | None = None
+
+    # Full chronological history of management actions taken on this
+    # position so far (break-even move, profit-protection close, ...).
+    # Unlike `event` (only this call's action, if any), this is the
+    # complete list accumulated across every manage_demo_position() call
+    # for the ticket - used to enrich the post-trade learning sample.
+    management_actions: tuple[dict[str, Any], ...] = ()
 
     # Executable market observation used by the
     # post-trade MAE/MFE tracker.
@@ -252,6 +280,24 @@ def _save_state(
     temp.replace(
         STATE_PATH
     )
+
+
+def get_management_actions(
+    position_ticket: int,
+) -> list[dict[str, Any]]:
+    """Read-only lookup of the accumulated management-action history for
+    a ticket, for enriching a closed trade's learning sample. This never
+    touches the state file's contents - it only reads what
+    manage_demo_position() already persisted while the position was open.
+    """
+
+    all_state = _load_state()
+
+    key = str(int(position_ticket))
+
+    state = all_state.get(key, {})
+
+    return list(state.get("management_actions", []))
 
 
 # ==========================================================
@@ -1041,13 +1087,15 @@ def manage_demo_position(
         if (
             volume <= 0.0
             or volume
-            > MAX_MANAGED_VOLUME
-            + 1e-9
+            > MAX_MANAGED_VOLUME_SANITY_CEILING
         ):
 
             raise MT5DemoTradeManagementError(
                 "HARD BLOCK: position volume "
-                "exceeds 0.01 lot safety cap."
+                f"({volume}) is zero, negative, or "
+                "implausibly large - refusing to "
+                "manage what looks like corrupted "
+                "position data."
             )
 
 
@@ -1202,6 +1250,14 @@ def manage_demo_position(
         )
 
 
+        management_actions: list[dict[str, Any]] = list(
+            state.get(
+                "management_actions",
+                [],
+            )
+        )
+
+
         old_peak = float(
             state.get(
                 "peak_progress_percent",
@@ -1289,6 +1345,14 @@ def manage_demo_position(
                     "updated_at"
                 ] = _utc_iso()
 
+                management_actions.append(
+                    {
+                        "action": "BREAK_EVEN_50",
+                        "at": _utc_iso(),
+                        "progress_percent": progress,
+                    }
+                )
+
                 event = (
                     "BREAK_EVEN_50"
                 )
@@ -1347,6 +1411,21 @@ def manage_demo_position(
             ] = _utc_iso()
 
 
+            management_actions.append(
+                {
+                    "action": close_reason,
+                    "at": _utc_iso(),
+                    "progress_percent": progress,
+                    "peak_progress_percent": peak,
+                }
+            )
+
+
+            state[
+                "management_actions"
+            ] = management_actions
+
+
             all_state[
                 key
             ] = state
@@ -1392,7 +1471,16 @@ def manage_demo_position(
                 take_profit=float(
                     tp
                 ),
+
+                management_actions=tuple(
+                    management_actions
+                ),
             )
+
+
+        state[
+            "management_actions"
+        ] = management_actions
 
 
         all_state[
@@ -1434,6 +1522,10 @@ def manage_demo_position(
 
             take_profit=float(
                 tp
+            ),
+
+            management_actions=tuple(
+                management_actions
             ),
         )
 

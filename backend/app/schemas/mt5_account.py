@@ -257,6 +257,24 @@ class MT5ClosedTradeResponse(BaseModel):
     deal_tickets: list[int]
     close_deal_tickets: list[int]
 
+    # AI learning-sample enrichment (optional - only present once the
+    # runner has produced a matching AILearningSample for this ticket).
+    # Sourced from AITradeDecision + AILearningSample, joined on
+    # mt5_position_ticket. None of these fields exist on the broker deal
+    # data itself, so they are always optional.
+    strategy: str | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    risk_percent: float | None = None
+    entry_reason: str | None = None
+
+    why_win: str | None = None
+    why_loss: str | None = None
+    exit_reason: str | None = None
+    ai_lesson: str | None = None
+
+    management_actions: list[dict] | None = None
+
 
 class MT5ClosedTradeListResponse(BaseModel):
     account_id: UUID

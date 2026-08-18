@@ -89,6 +89,14 @@ class MT5AccountSnapshot:
     trade_allowed: bool | None = None
     trade_expert: bool | None = None
 
+    # Ground truth from the broker itself (MT5 account_info().trade_mode):
+    # 0 = DEMO, 1 = CONTEST, 2 = REAL. This is never guessed or taken from
+    # user input - it is what the broker's own server reports once we are
+    # actually logged in, so it is the authoritative answer to "is this a
+    # demo or a real-money account?".
+    is_demo: bool | None = None
+    broker_trade_mode_label: str | None = None
+
     positions_count: int | None = None
     orders_count: int | None = None
 
@@ -453,9 +461,34 @@ def _real_mt5_connection(
                 for position in positions
             )
 
+            # Authoritative real/demo detection straight from the broker.
+            # ACCOUNT_TRADE_MODE_DEMO = 0, ACCOUNT_TRADE_MODE_CONTEST = 1,
+            # ACCOUNT_TRADE_MODE_REAL = 2. We never infer this from the
+            # server name or from what the user picked in the UI - MT5
+            # tells us directly once mt5.account_info() succeeds.
+            trade_mode_value = int(
+                getattr(account, "trade_mode", 0)
+            )
+
+            trade_mode_labels = {
+                0: "DEMO",
+                1: "CONTEST",
+                2: "REAL",
+            }
+
+            broker_trade_mode_label = (
+                trade_mode_labels.get(
+                    trade_mode_value,
+                    "UNKNOWN",
+                )
+            )
+
             return MT5AccountSnapshot(
                 connected_at=now,
                 synced_at=now,
+
+                is_demo=(trade_mode_value == 0),
+                broker_trade_mode_label=broker_trade_mode_label,
 
                 broker_company=(
                     str(account.company).strip()
