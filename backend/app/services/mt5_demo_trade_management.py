@@ -7,6 +7,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
+from ai_trading_engine.indicators.technical import atr as _atr
+from ai_trading_engine.indicators.technical import rsi as _rsi
 from app.integrations.mt5 import mt5
 
 MAGIC = 560011
@@ -43,6 +47,35 @@ LEVEL_80_EXIT = 60.0
 
 LEVEL_90_PEAK = 90.0
 LEVEL_90_EXIT = 70.0
+
+# --------------------------------------------------------
+# Market-aware reversal detection (2026-08-21).
+#
+# The peak-retracement rule above (progress% falling back from its
+# peak) has no idea what the market is actually doing - it fires on a
+# fixed percentage giveback whether that giveback is a real reversal
+# or ordinary noise. This checks real price action instead: a break
+# of the recent swing level *confirmed* by RSI momentum having also
+# turned, or a single candle's range spiking well past normal
+# volatility in the adverse direction. Either is treated as a genuine
+# reversal. The peak-retracement rule stays wired in as a fallback
+# safety net (user's explicit choice) for when candle data isn't
+# available or a slow bleed never produces a clean break/spike.
+# --------------------------------------------------------
+
+REVERSAL_TIMEFRAME_MINUTES = 1
+REVERSAL_CANDLE_COUNT = 90
+
+REVERSAL_SWING_LOOKBACK = 20
+REVERSAL_RSI_PERIOD = 14
+REVERSAL_RSI_LONG_WEAK = 45.0
+REVERSAL_RSI_SHORT_WEAK = 55.0
+REVERSAL_ATR_PERIOD = 14
+REVERSAL_VOLATILITY_SPIKE_MULT = 2.0
+
+REVERSAL_MIN_CANDLES = (
+    max(REVERSAL_SWING_LOOKBACK, REVERSAL_RSI_PERIOD, REVERSAL_ATR_PERIOD) + 5
+)
 
 
 # One state file PER ACCOUNT, not one shared file. MT5 ticket numbers are
@@ -210,6 +243,81 @@ def profit_protection_reason(
             "PROFIT_PROTECTION_70_TO_60"
         )
 
+
+    return None
+
+
+def market_reversal_reason(
+    *,
+    side: str,
+    candles: pd.DataFrame,
+) -> str | None:
+    """Real price-action reversal check, evaluated against the position's
+    OWN direction. `candles` must be closed candles (oldest first, most
+    recent last) with open/high/low/close columns. Returns None if there
+    isn't enough data yet or nothing qualifies - callers fall back to
+    profit_protection_reason() in that case.
+    """
+
+    side = side.strip().upper()
+
+    if side not in {"BUY", "SELL"}:
+        raise MT5DemoTradeManagementError(
+            f"Unsupported side: {side}"
+        )
+
+    if len(candles) < REVERSAL_MIN_CANDLES:
+        return None
+
+    closes = candles["close"]
+    opens = candles["open"]
+    highs = candles["high"]
+    lows = candles["low"]
+
+    rsi_series = _rsi(closes, REVERSAL_RSI_PERIOD)
+    atr_series = _atr(candles, REVERSAL_ATR_PERIOD)
+
+    cur_rsi = float(rsi_series.iloc[-1])
+    cur_atr = float(atr_series.iloc[-1])
+
+    if pd.isna(cur_rsi) or pd.isna(cur_atr) or cur_atr <= 0.0:
+        return None
+
+    cur_open = float(opens.iloc[-1])
+    cur_close = float(closes.iloc[-1])
+    cur_high = float(highs.iloc[-1])
+    cur_low = float(lows.iloc[-1])
+    cur_range = cur_high - cur_low
+
+    # Swing level from bars strictly BEFORE the current one, so the
+    # current bar's own extreme can never inflate the level it's being
+    # tested against.
+    swing_low = float(
+        lows.iloc[-(REVERSAL_SWING_LOOKBACK + 1):-1].min()
+    )
+    swing_high = float(
+        highs.iloc[-(REVERSAL_SWING_LOOKBACK + 1):-1].max()
+    )
+
+    volatility_spike = (
+        cur_range >= REVERSAL_VOLATILITY_SPIKE_MULT * cur_atr
+    )
+
+    if side == "BUY":
+
+        if cur_close < swing_low and cur_rsi < REVERSAL_RSI_LONG_WEAK:
+            return "REVERSAL_SWING_BREAK_RSI_CONFIRMED"
+
+        if volatility_spike and cur_close < cur_open:
+            return "REVERSAL_VOLATILITY_SPIKE"
+
+        return None
+
+    if cur_close > swing_high and cur_rsi > REVERSAL_RSI_SHORT_WEAK:
+        return "REVERSAL_SWING_BREAK_RSI_CONFIRMED"
+
+    if volatility_spike and cur_close > cur_open:
+        return "REVERSAL_VOLATILITY_SPIKE"
 
     return None
 
@@ -1378,23 +1486,55 @@ def manage_demo_position(
 
 
         # --------------------------------------------------
-        # RULE 2/3/4:
-        # Peak retracement profit protection
+        # RULE 2:
+        # Market-aware reversal (primary) - a real break of
+        # the recent swing level confirmed by RSI, or a
+        # volatility spike against the position, evaluated
+        # against actual M1 candles.
         # --------------------------------------------------
 
-        close_reason = (
-            profit_protection_reason(
-                peak_progress_percent=(
-                    peak
-                ),
-                current_progress_percent=(
-                    progress
-                ),
-                floating_profit=float(
-                    position.profit
-                ),
+        close_reason = None
+
+        if float(position.profit) > 0.0:
+
+            reversal_candles = mt5.copy_rates_from_pos(
+                symbol,
+                mt5.TIMEFRAME_M1,
+                1,
+                REVERSAL_CANDLE_COUNT,
             )
-        )
+
+            if reversal_candles is not None and len(reversal_candles) >= REVERSAL_MIN_CANDLES:
+
+                candles_df = pd.DataFrame(reversal_candles)
+
+                close_reason = market_reversal_reason(
+                    side=side,
+                    candles=candles_df,
+                )
+
+        # --------------------------------------------------
+        # RULE 3:
+        # Peak retracement profit protection - fallback
+        # safety net only, when the market-aware check above
+        # found no reversal (or candle data wasn't available).
+        # --------------------------------------------------
+
+        if close_reason is None:
+
+            close_reason = (
+                profit_protection_reason(
+                    peak_progress_percent=(
+                        peak
+                    ),
+                    current_progress_percent=(
+                        progress
+                    ),
+                    floating_profit=float(
+                        position.profit
+                    ),
+                )
+            )
 
 
         if close_reason is not None:
