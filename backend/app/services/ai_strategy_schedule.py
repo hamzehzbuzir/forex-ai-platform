@@ -90,6 +90,31 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
         context_timeframes=("H1",),
         allowed_symbol_roots=("XAUUSD", "GOLD"),
     ),
+    "range_compression_breakout": StrategySchedule(
+        strategy_name="range_compression_breakout",
+        primary_timeframe="M15",
+        context_timeframes=("H1",),
+    ),
+    # Backtest showed the edge only on USDJPY/AUDUSD (EURUSD/GBPUSD
+    # clearly lose money on the same rules) - scoped here to match the
+    # actual evidence rather than the full major roster.
+    "double_top_bottom_reversal": StrategySchedule(
+        strategy_name="double_top_bottom_reversal",
+        primary_timeframe="H1",
+        context_timeframes=("H4",),
+        allowed_symbol_roots=("USDJPY", "AUDUSD"),
+    ),
+    # Backtest (2026-08-21, 6,000 M5 candles) failed clearly on all 4
+    # majors tested (PF 0.63-0.67) - approved for demo anyway at the
+    # user's explicit request, to observe live behaviour directly
+    # rather than iterate further on backtests. Gold excluded; it has
+    # its own dedicated strategy.
+    "fx_ema_rsi_atr_scalper": StrategySchedule(
+        strategy_name="fx_ema_rsi_atr_scalper",
+        primary_timeframe="M5",
+        context_timeframes=("H1",),
+        allowed_symbol_roots=("EURUSD", "GBPUSD", "USDJPY", "AUDUSD"),
+    ),
 }
 
 

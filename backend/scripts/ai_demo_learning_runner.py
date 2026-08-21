@@ -135,6 +135,9 @@ SYMBOLS = (
     "EURUSD",
     "USDJPY",
     "AUDUSD",
+    "USDCAD",
+    "USDCHF",
+    "NZDUSD",
     "XAUUSD",
 )
 

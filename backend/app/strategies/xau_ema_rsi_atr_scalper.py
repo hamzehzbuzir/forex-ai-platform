@@ -1,10 +1,18 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from ai_trading_engine.indicators.technical import session_of
+
+
+@lru_cache(maxsize=None)
+def _cached_session_of(hour_timestamp: pd.Timestamp) -> str:
+    return session_of(hour_timestamp)
 
 # ============================================================
 # STRATEGY METADATA
@@ -183,6 +191,7 @@ def build_signals(
         50,
     ),
     min_atr_pct: float = 0.0003,
+    exclude_off_session: bool = True,
 ) -> pd.DataFrame:
     """
     signal:
@@ -273,6 +282,40 @@ def build_signals(
     )
 
     # --------------------------------------------------------
+    # SESSION / LIQUIDITY FILTER
+    #
+    # Scalping guides consistently flag thin, low-volume hours
+    # as the source of bad fills and choppy false signals - not
+    # a specific "wrong hour", just the dead window between the
+    # Sydney/Tokyo close and the London open. session_of() is
+    # the same DST-aware classifier the regime router uses.
+    # --------------------------------------------------------
+
+    if exclude_off_session:
+
+        # session_of() does DST-aware timezone conversions - cheap once,
+        # but the backtester re-calls build_signals() on an ever-growing
+        # window every single bar, so a naive per-row .map() turns into
+        # O(n^2) of that work. Classifying per HOUR (session never
+        # changes within an hour) and caching each hour's result cuts
+        # that back down to effectively O(n).
+        hours = out.index.floor("h")
+
+        session_labels = hours.map(_cached_session_of)
+
+        session_ok = pd.Series(
+            session_labels != "off_session",
+            index=out.index,
+        )
+
+    else:
+
+        session_ok = pd.Series(
+            True,
+            index=out.index,
+        )
+
+    # --------------------------------------------------------
     # SIGNALS
     # --------------------------------------------------------
 
@@ -280,12 +323,14 @@ def build_signals(
         uptrend
         & rsi_ok_long
         & vol_ok
+        & session_ok
     )
 
     short_signal = (
         downtrend
         & rsi_ok_short
         & vol_ok
+        & session_ok
     )
 
     raw_signal = pd.Series(
@@ -348,6 +393,7 @@ def backtest(
     rsi_len: int = 14,
     atr_len: int = 14,
     min_atr_pct: float = 0.0003,
+    exclude_off_session: bool = True,
 ) -> dict[str, Any]:
     """
     Bar-by-bar backtest.
@@ -394,6 +440,7 @@ def backtest(
         rsi_len=rsi_len,
         atr_len=atr_len,
         min_atr_pct=min_atr_pct,
+        exclude_off_session=exclude_off_session,
     )
 
     trades = []
