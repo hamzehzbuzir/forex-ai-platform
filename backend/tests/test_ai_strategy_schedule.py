@@ -34,6 +34,7 @@ def test_intraday_strategies_run_only_on_m15_close():
     assert _names("M15") == {
         "macd_momentum",
         "volatility_squeeze_breakout",
+        "range_compression_breakout",
     }
 
 
@@ -42,6 +43,7 @@ def test_zone_strategies_use_m5_confirmation():
         "gold_scalp_video_strategy",
         "rsi_bollinger_mean_reversion",
         "support_resistance_rejection",
+        "fx_ema_rsi_atr_scalper",
     }
 
 
@@ -67,6 +69,7 @@ def test_structural_and_trend_strategies_run_only_on_h1_close():
     assert _names("H1") == {
         "ema_trend_following",
         "adaptive_multi_timeframe_breakout",
+        "double_top_bottom_reversal",
     }
 
 

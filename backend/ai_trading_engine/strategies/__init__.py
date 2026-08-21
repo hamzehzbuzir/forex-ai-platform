@@ -3,9 +3,12 @@ from .base import Direction as Direction
 from .base import Signal as Signal
 from .base import Strategy as Strategy
 from .breakout import VolatilitySqueezeBreakout
+from .double_top_bottom import DoubleTopBottomReversal
+from .fx_scalper import FxEmaRsiAtrScalper
 from .gold_scalp_video import GoldScalpVideoStrategy
 from .mean_reversion import RsiBollingerMeanReversion
 from .momentum import MacdMomentum
+from .range_compression import RangeCompressionBreakout
 from .support_resistance import SupportResistanceRejection
 from .trend_following import EmaTrendFollowing
 
@@ -20,6 +23,9 @@ STRATEGY_REGISTRY: dict[str, type[Strategy]] = {
     SupportResistanceRejection.name: SupportResistanceRejection,
     AdaptiveMultiTimeframeBreakout.name: AdaptiveMultiTimeframeBreakout,
     GoldScalpVideoStrategy.name: GoldScalpVideoStrategy,
+    RangeCompressionBreakout.name: RangeCompressionBreakout,
+    DoubleTopBottomReversal.name: DoubleTopBottomReversal,
+    FxEmaRsiAtrScalper.name: FxEmaRsiAtrScalper,
 }
 
 

@@ -51,11 +51,20 @@ def test_unvalidated_strategy_is_blocked_even_for_ultimate(monkeypatch):
 
 
 def test_all_current_strategies_are_approved_for_demo_execution():
+    # These are new and intentionally still RESEARCH (no backtest
+    # evidence yet) - every other strategy already cleared that gate
+    # and stays approved.
+    unapproved = {"range_compression_breakout", "double_top_bottom_reversal"}
     for strategy_name in STRATEGY_ENTITLEMENTS:
         decision = strategy_access_decision(
             plan=SubscriptionPlan.ULTIMATE,
             strategy_name=strategy_name,
         )
+
+        if strategy_name in unapproved:
+            assert decision.allowed is False, strategy_name
+            assert decision.reason_code == "STRATEGY_NOT_VALIDATED"
+            continue
 
         assert decision.allowed is True, strategy_name
         assert decision.reason_code == "STRATEGY_ALLOWED"

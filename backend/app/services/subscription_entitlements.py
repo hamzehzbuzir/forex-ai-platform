@@ -76,6 +76,26 @@ STRATEGY_ENTITLEMENTS = {
     "adaptive_multi_timeframe_breakout": StrategyEntitlement(
         SubscriptionPlan.ULTIMATE, validation_status="APPROVED_FOR_DEMO"
     ),
+    # New, unvalidated: stays at the default RESEARCH status (no
+    # validation_status override) until it passes backtest/walk-forward
+    # evidence and gets an explicit demo-approval decision, same gate
+    # every other strategy above went through first.
+    "range_compression_breakout": StrategyEntitlement(
+        SubscriptionPlan.STARTER
+    ),
+    "double_top_bottom_reversal": StrategyEntitlement(
+        SubscriptionPlan.STARTER
+    ),
+    # Backtest evidence is negative (PF 0.63-0.67 on all 4 majors tested,
+    # 2026-08-21) - approved for demo anyway at the account owner's
+    # explicit, informed request after seeing those numbers, specifically
+    # to observe live behaviour on the demo account rather than iterate
+    # on backtests further. Not a validation pass; a deliberate risk
+    # acceptance on non-real money, same category as the original 7
+    # strategies' early approval.
+    "fx_ema_rsi_atr_scalper": StrategyEntitlement(
+        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
+    ),
 }
 
 

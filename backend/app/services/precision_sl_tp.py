@@ -43,11 +43,17 @@ GOLD_SCALP_STRATEGIES = {
     "gold_scalp_video_strategy",
 }
 
-# The product requirement defines 30 XAU pips as a 3.00 quote-price move.
-# On a standard 100-ounce XAUUSD contract, that is approximately $3 P/L at
-# 0.01 lot. The runner still verifies the broker's actual tick value and the
-# account risk limits before execution.
-GOLD_SCALP_STOP_PRICE_DISTANCE = 3.00
+# The original product rule (30 XAU pips = a flat $3.00 stop) was tested
+# against 8,000 real M5 candles on 2026-08-21 and lost money at scale
+# (PF 0.90, -10.65% return, 785 trades) - it doesn't track gold's actual
+# volatility, so as gold's price/typical range grows, $3 becomes a
+# tighter and tighter stop, getting shaken out by ordinary noise. A
+# stop sized off the market's own recent range (same `_median_range()`
+# already computed below for the spread-sanity check) tested clearly
+# better: 2x that range gave PF 1.16 / +9.78% / drawdown 5.21% vs the
+# fixed rule's 13.55% - see backend/scripts/backtest_gold_scalp_fixed_stop.py.
+GOLD_SCALP_STOP_RANGE_MULT = 2.00
+GOLD_SCALP_MIN_STOP_DISTANCE = 2.00
 GOLD_SCALP_RISK_REWARD = 2.00
 
 
@@ -654,11 +660,12 @@ def build_precision_sl_tp_plan(
 
 
     # ==================================================
-    # GOLD SCALP FIXED DEMO PLAN
+    # GOLD SCALP DEMO PLAN
     #
-    # Product rule:
-    # - SL = 30 XAU pips = 3.00 quote-price distance
-    # - TP = 1:2 = 6.00 quote-price distance
+    # Rule (revised 2026-08-21, see GOLD_SCALP_STOP_RANGE_MULT comment):
+    # - SL = 2x the median of the last 40 candles' range, floored at
+    #   GOLD_SCALP_MIN_STOP_DISTANCE
+    # - TP = 1:2 = 2x that stop distance
     #
     # The signal/market-regime checks happen before this function. Spread,
     # account risk, total exposure, news, and DEMO-only execution gates remain
@@ -667,7 +674,10 @@ def build_precision_sl_tp_plan(
 
     if strategy in GOLD_SCALP_STRATEGIES:
 
-        stop_distance = GOLD_SCALP_STOP_PRICE_DISTANCE
+        stop_distance = max(
+            GOLD_SCALP_MIN_STOP_DISTANCE,
+            GOLD_SCALP_STOP_RANGE_MULT * market_range,
+        )
         target_distance = stop_distance * GOLD_SCALP_RISK_REWARD
 
         if (
@@ -703,7 +713,7 @@ def build_precision_sl_tp_plan(
             take_profit=take_profit,
             risk_reward=GOLD_SCALP_RISK_REWARD,
             invalidation=stop_loss,
-            target_basis="FIXED_GOLD_30_PIP_1_TO_2",
+            target_basis="GOLD_RANGE_2X_1_TO_2",
             trap_state="CLEAR",
             entry_quality="PRODUCT_RULE",
             stop_distance=stop_distance,
