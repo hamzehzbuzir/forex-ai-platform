@@ -7,6 +7,7 @@ from typing import Literal
 from ai_trading_engine.strategies import STRATEGY_REGISTRY
 
 SUPPORTED_RUNNER_TIMEFRAMES = (
+    "M1",
     "M5",
     "M15",
     "H1",
@@ -114,6 +115,20 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
         primary_timeframe="M5",
         context_timeframes=("H1",),
         allowed_symbol_roots=("EURUSD", "GBPUSD", "USDJPY", "AUDUSD"),
+    ),
+    # Sourced from actually transcribing the gold scalp video course
+    # (2026-08-23) - a discretionary supply/demand system, M1 entry
+    # against H4 structure, exactly as the course teaches it. Backtest
+    # (2026-08-24, ~3.3yr M1 history): mixed long+short fails the
+    # profit-factor/Sharpe gate; short-only alone clears every
+    # threshold (55 trades/14mo sample, PF 1.32, Sharpe 1.13) - but
+    # the class still defaults to both directions pending a decision
+    # on whether to lock in short-only, so stays at RESEARCH here.
+    "gold_1": StrategySchedule(
+        strategy_name="gold_1",
+        primary_timeframe="M1",
+        context_timeframes=("H4",),
+        allowed_symbol_roots=("XAUUSD", "GOLD"),
     ),
 }
 

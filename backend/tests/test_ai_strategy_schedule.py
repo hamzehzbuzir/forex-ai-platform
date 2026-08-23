@@ -26,8 +26,12 @@ def test_every_registered_strategy_has_one_valid_schedule():
     validate_strategy_schedules()
 
     assert set(STRATEGY_SCHEDULES) == set(STRATEGY_REGISTRY)
-    assert set(watcher_timeframes()) == {"M5", "M15", "H1"}
+    assert set(watcher_timeframes()) == {"M1", "M5", "M15", "H1"}
     assert set(watcher_timeframes()).issubset(MT5_TIMEFRAMES)
+
+
+def test_gold_1_runs_on_m1_close():
+    assert _names("M1") == {"gold_1"}
 
 
 def test_intraday_strategies_run_only_on_m15_close():
@@ -93,7 +97,10 @@ def test_only_configured_context_is_passed_to_strategy():
 
 
 def test_unwatched_timeframe_never_schedules_a_strategy():
-    assert strategies_due_for("M1") == ()
+    # M1 used to be the unwatched example here, but gold_1 now runs on
+    # it (see test_gold_1_runs_on_m1_close) - M30 stays genuinely
+    # unwatched.
+    assert strategies_due_for("M30") == ()
 
 
 def test_live_zone_is_rechecked_before_candidate_execution():
