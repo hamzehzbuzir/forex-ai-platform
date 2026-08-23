@@ -54,7 +54,7 @@ def test_all_current_strategies_are_approved_for_demo_execution():
     # These are new and intentionally still RESEARCH (no backtest
     # evidence yet) - every other strategy already cleared that gate
     # and stays approved.
-    unapproved = {"range_compression_breakout", "double_top_bottom_reversal"}
+    unapproved = {"range_compression_breakout", "double_top_bottom_reversal", "gold_1"}
     for strategy_name in STRATEGY_ENTITLEMENTS:
         decision = strategy_access_decision(
             plan=SubscriptionPlan.ULTIMATE,

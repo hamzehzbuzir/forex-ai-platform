@@ -86,6 +86,9 @@ STRATEGY_ENTITLEMENTS = {
     "double_top_bottom_reversal": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
+    "gold_1": StrategyEntitlement(
+        SubscriptionPlan.STARTER
+    ),
     # Backtest evidence is negative (PF 0.63-0.67 on all 4 majors tested,
     # 2026-08-21) - approved for demo anyway at the account owner's
     # explicit, informed request after seeing those numbers, specifically

@@ -18,6 +18,7 @@ _MT5_WATCHER_LOCK = Lock()
 
 
 MT5_TIMEFRAMES = {
+    "M1": mt5.TIMEFRAME_M1,
     "M5": mt5.TIMEFRAME_M5,
     "M15": mt5.TIMEFRAME_M15,
     "H1": mt5.TIMEFRAME_H1,
@@ -25,6 +26,7 @@ MT5_TIMEFRAMES = {
 
 
 TIMEFRAME_DELTAS = {
+    "M1": timedelta(minutes=1),
     "M5": timedelta(minutes=5),
     "M15": timedelta(minutes=15),
     "H1": timedelta(hours=1),
