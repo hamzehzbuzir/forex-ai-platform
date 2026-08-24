@@ -119,11 +119,13 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
     # Sourced from actually transcribing the gold scalp video course
     # (2026-08-23) - a discretionary supply/demand system, M1 entry
     # against H4 structure, exactly as the course teaches it. Backtest
-    # (2026-08-24, ~3.3yr M1 history): mixed long+short fails the
-    # profit-factor/Sharpe gate; short-only alone clears every
-    # threshold (55 trades/14mo sample, PF 1.32, Sharpe 1.13) - but
-    # the class still defaults to both directions pending a decision
-    # on whether to lock in short-only, so stays at RESEARCH here.
+    # (2026-08-24, 14mo M1 history, 400k bars): mixed long+short fails
+    # the profit-factor/Sharpe gate; short-only alone clears every
+    # threshold (55 trades, PF 1.32, Sharpe 1.13). Approved for demo
+    # on that evidence - see subscription_entitlements.py and
+    # gold_supply_demand.py's module docstring for the full picture.
+    # A larger (~3.3yr) confirmation run was started but killed before
+    # completion at the account owner's request, for time.
     "gold_1": StrategySchedule(
         strategy_name="gold_1",
         primary_timeframe="M1",

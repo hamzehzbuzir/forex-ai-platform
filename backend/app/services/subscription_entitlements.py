@@ -86,8 +86,14 @@ STRATEGY_ENTITLEMENTS = {
     "double_top_bottom_reversal": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
+    # Approved for demo 2026-08-24 on real evidence, not a risk-acceptance
+    # override: the short-only configuration (Gold1SupplyDemand now
+    # defaults to allow_long=False) passed the full validation gate -
+    # 55 trades/14mo, PF 1.32, Sharpe 1.13, consistency 0.67, max DD
+    # 2.9%. Mixed long+short had failed it (PF 1.06, Sharpe 0.37); see
+    # gold_supply_demand.py's module docstring for the full comparison.
     "gold_1": StrategyEntitlement(
-        SubscriptionPlan.STARTER
+        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
     ),
     # Backtest evidence is negative (PF 0.63-0.67 on all 4 majors tested,
     # 2026-08-21) - approved for demo anyway at the account owner's
