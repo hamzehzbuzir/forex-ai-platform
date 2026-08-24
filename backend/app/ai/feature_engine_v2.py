@@ -244,7 +244,11 @@ def resample_candles(candles: list[Candle], target_timeframe: str) -> list[Candl
 
 def timeframe_context_targets(timeframe: str) -> list[str]:
     return {
-        "M1": ["M5", "M15"],
+        # M1 previously never fired as a primary timeframe (added
+        # 2026-08-24 for gold_1, the first M1-primary/H4-context
+        # strategy) - H4 added here so its actual context requirement
+        # gets fetched by mt5_multi_timeframe.py, not just M5/M15.
+        "M1": ["M5", "M15", "H4"],
         "M5": ["M15", "H1"],
         "M15": ["H1", "H4"],
         "M30": ["H1", "H4"],
