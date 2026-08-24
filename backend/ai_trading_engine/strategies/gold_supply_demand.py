@@ -89,7 +89,8 @@ class Gold1SupplyDemand(Strategy):
                  require_liquidity_sweep: bool = True, sweep_atr_mult: float = 0.15,
                  sweep_lookback_bars: int = 3,
                  require_high_liquidity_session: bool = True,
-                 allow_long: bool = False, allow_short: bool = True):
+                 allow_long: bool = False, allow_short: bool = True,
+                 long_zone_touch_limit: int = 1, short_zone_touch_minimum: int = 1):
         self.structure_swing_window = structure_swing_window
         self.structure_lookback = structure_lookback
         self.impulse_atr_mult = impulse_atr_mult
@@ -102,6 +103,9 @@ class Gold1SupplyDemand(Strategy):
         self.reward_risk = reward_risk
         self.require_liquidity_sweep = require_liquidity_sweep
         self.sweep_atr_mult = sweep_atr_mult
+        self.long_zone_touch_limit = long_zone_touch_limit
+        self.short_zone_touch_minimum = short_zone_touch_minimum
+        self._zone_touch_counts: dict = {}
         self.sweep_lookback_bars = sweep_lookback_bars
         self.require_high_liquidity_session = require_high_liquidity_session
         self.allow_long = allow_long
@@ -177,6 +181,22 @@ class Gold1SupplyDemand(Strategy):
             return bool((recent["low"] <= zone_low - self.sweep_atr_mult * cur_atr).any())
         return bool((recent["high"] >= zone_high + self.sweep_atr_mult * cur_atr).any())
 
+    def _bump_zone_touch(self, zone_low: float, zone_high: float, direction: str) -> int:
+        """How many times (including this one) this exact zone has
+        otherwise qualified for a signal. Diagnosed from real trade
+        data (2026-08-24): demand-zone longs decay with reuse (first
+        touch +$5.88/17 trades, repeats -$54.37/65 trades) while
+        supply-zone shorts get *more* reliable with reuse (first touch
+        -$27.93/7, repeats +$115.65/48) - so long_zone_touch_limit and
+        short_zone_touch_minimum are deliberately opposite-direction
+        filters, not the same rule applied twice. State is per
+        strategy-instance (resets on restart), matching how the live
+        runner and backtest engine both keep one instance for a run."""
+        key = (round(float(zone_low), 4), round(float(zone_high), 4), direction)
+        count = self._zone_touch_counts.get(key, 0) + 1
+        self._zone_touch_counts[key] = count
+        return count
+
     def _generate(self, df: pd.DataFrame, symbol: str, *, structure_df: pd.DataFrame,
                   structure_timeframe: str) -> Optional[Signal]:
         if not self.validate_data(df):
@@ -232,6 +252,9 @@ class Gold1SupplyDemand(Strategy):
                 or self._liquidity_swept(df, "up", zone_low, zone_high, cur_atr)
             )
             if touched and in_proximal_half and reaction and swept:
+                touch_number = self._bump_zone_touch(zone_low, zone_high, "up")
+                if touch_number > self.long_zone_touch_limit:
+                    return None
                 entry = float(cur["close"])
                 sl = zone_low - self.stop_buffer_atr_mult * cur_atr
                 if sl >= entry:
@@ -257,6 +280,9 @@ class Gold1SupplyDemand(Strategy):
                 or self._liquidity_swept(df, "down", zone_low, zone_high, cur_atr)
             )
             if touched and in_proximal_half and reaction and swept:
+                touch_number = self._bump_zone_touch(zone_low, zone_high, "down")
+                if touch_number < self.short_zone_touch_minimum:
+                    return None
                 entry = float(cur["close"])
                 sl = zone_high + self.stop_buffer_atr_mult * cur_atr
                 if sl <= entry:

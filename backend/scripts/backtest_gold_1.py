@@ -40,8 +40,8 @@ from ai_trading_engine.strategies.base import Strategy
 from ai_trading_engine.strategies.gold_supply_demand import Gold1SupplyDemand
 
 SYMBOL = "XAUUSD"
-M1_COUNT = 1_000_000  # ~3.3 years - demo server retains M1 back to 2022-05, checked 2026-08-24
-H4_COUNT = 8_000
+M1_COUNT = 400_000  # ~14 months - matches the already-validated short-only sample
+H4_COUNT = 3_000
 M1_TAIL_WINDOW = 220  # >> min_bars_required(60) and atr_period(14), see module docstring
 MIN_H4_CONTEXT_BARS = 70
 
@@ -88,6 +88,8 @@ def main():
         strategy_kwargs = {"allow_long": False, "allow_short": True}
     elif "--long-only" in _sys.argv:
         strategy_kwargs = {"allow_long": True, "allow_short": False}
+    elif "--long-only-first-touch" in _sys.argv:
+        strategy_kwargs = {"allow_long": True, "allow_short": False, "long_zone_touch_limit": 1}
 
     if not mt5.initialize():
         raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}")
@@ -140,9 +142,14 @@ def main():
     print(f"Passes gate  : {report.passes_thresholds()}")
 
     if len(trades):
-        suffix = "_short_only" if strategy_kwargs.get("allow_long") is False else (
-            "_long_only" if strategy_kwargs.get("allow_short") is False else ""
-        )
+        if strategy_kwargs.get("long_zone_touch_limit") is not None:
+            suffix = "_long_only_first_touch"
+        elif strategy_kwargs.get("allow_long") is False:
+            suffix = "_short_only"
+        elif strategy_kwargs.get("allow_short") is False:
+            suffix = "_long_only"
+        else:
+            suffix = ""
         out_path = Path(__file__).resolve().parent / f"gold_1_backtest_trades{suffix}.csv"
         trades.to_csv(out_path)
         print(f"\nTrades written to {out_path}")
