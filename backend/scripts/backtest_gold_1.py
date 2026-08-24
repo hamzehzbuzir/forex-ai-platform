@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ai_trading_engine.backtest.engine import BacktestConfig, BacktestEngine
 from ai_trading_engine.backtest.metrics import compute_performance
 from ai_trading_engine.strategies.base import Strategy
-from ai_trading_engine.strategies.gold_supply_demand import Gold1SupplyDemand
+from ai_trading_engine.strategies.gold_supply_demand import Gold1SupplyDemand, Gold2ZeroReversal
 
 SYMBOL = "XAUUSD"
 M1_COUNT = 400_000  # ~14 months - matches the already-validated short-only sample
@@ -55,8 +55,8 @@ def rates_to_frame(rates) -> pd.DataFrame:
 class Gold1MTFBacktest(Strategy):
     """BacktestEngine-compatible adapter: bounded M1 tail + no-lookahead H4 slice."""
 
-    def __init__(self, h4: pd.DataFrame, **strategy_kwargs):
-        self.base = Gold1SupplyDemand(**strategy_kwargs)
+    def __init__(self, h4: pd.DataFrame, strategy_cls=Gold1SupplyDemand, **strategy_kwargs):
+        self.base = strategy_cls(**strategy_kwargs)
         self.name = self.base.name
         self.suitable_regimes = self.base.suitable_regimes
         self.min_bars_required = self.base.min_bars_required
@@ -84,7 +84,46 @@ class Gold1MTFBacktest(Strategy):
 def main():
     import sys as _sys
     strategy_kwargs = {}
-    if "--short-only" in _sys.argv:
+    strategy_cls = Gold1SupplyDemand
+    if "--zero-reversal" in _sys.argv:
+        strategy_cls = Gold2ZeroReversal
+        # Class default (require_directional_close=True, reward_risk=1.0
+        # static TP) unless --hit-and-run is also passed, in which case
+        # the ceiling widens to 2.0 since early-exit does the real work -
+        # see the config_kwargs block below. One variable changed at a
+        # time: this isolates the confirmation-tier change from the
+        # exit-style change instead of testing both at once.
+        strategy_kwargs = {"reward_risk": 2.0} if "--hit-and-run" in _sys.argv else {}
+        if "--short-only" in _sys.argv:
+            strategy_kwargs.update(allow_long=False, allow_short=True)
+        elif "--long-only" in _sys.argv:
+            strategy_kwargs.update(allow_long=True, allow_short=False)
+        if "--skip-first-touch" in _sys.argv:
+            # Diagnosed 2026-08-24 from the short-only light-confirm trade
+            # data: first touch of a zone loses (7 trades, 14.3% WR,
+            # -$37.71) while repeat touches win (68 trades, 58.8% WR,
+            # +$52.34, PF~1.22 estimated) - same asymmetry gold_1 itself
+            # was tuned around.
+            strategy_kwargs["short_zone_touch_minimum"] = 2
+        if "--wider-target" in _sys.argv:
+            # Diagnosed 2026-08-24 from the skip-first-touch short-only
+            # result (72 trades, PF 1.123 - just under the 1.2 gate):
+            # avg win $7.36 < avg loss $8.64 despite a 56.94% win rate,
+            # i.e. the flat 1:1 target is a bit tight against the stop.
+            # Widening to 1.3:1 (same stop, further target) is the next
+            # single-variable test, not a guess pulled from nowhere.
+            strategy_kwargs["reward_risk"] = 1.3
+        if "--tighter-stop" in _sys.argv:
+            # Diagnosed 2026-08-24: widening the target alone hit
+            # diminishing returns (PF 1.05 -> 1.12 -> 1.16 for +0.07 then
+            # +0.04 as reward_risk went 1.0 -> flat -> 1.3), because a
+            # wider target also lowers win rate. Attacking the other side
+            # of the same avg-win-vs-avg-loss gap instead: the stop sits
+            # stop_buffer_atr_mult(0.2)*ATR past the zone edge by default;
+            # halving that tightens every loss without touching the
+            # target or the entry criteria at all.
+            strategy_kwargs["stop_buffer_atr_mult"] = 0.1
+    elif "--short-only" in _sys.argv:
         strategy_kwargs = {"allow_long": False, "allow_short": True}
     elif "--long-only" in _sys.argv:
         strategy_kwargs = {"allow_long": True, "allow_short": False}
@@ -103,7 +142,7 @@ def main():
     print(f"XAUUSD M1 - {len(m1):,} candles ({m1.index[0]} -> {m1.index[-1]})")
     print(f"XAUUSD H4 - {len(h4):,} candles ({h4.index[0]} -> {h4.index[-1]})")
 
-    config = BacktestConfig(
+    config_kwargs = dict(
         initial_balance=3_000.0,
         spread_pips=2.0,
         slippage_pips=0.5,
@@ -116,8 +155,16 @@ def main():
         allow_multiple_open=False,
         close_open_trade_at_end=True,
     )
+    if strategy_cls is Gold2ZeroReversal and "--hit-and-run" in _sys.argv:
+        # "Hit and run" scalp exit per the account owner's re-read of the
+        # course transcripts (2026-08-24): grab 1R the instant it's
+        # touched rather than waiting for the static (2R) take_profit,
+        # and never let a stalling position ride past 2 M1 bars.
+        config_kwargs["early_exit_r_multiple"] = 1.0
+        config_kwargs["max_hold_bars"] = 2
+    config = BacktestConfig(**config_kwargs)
 
-    strategy = Gold1MTFBacktest(h4, **strategy_kwargs)
+    strategy = Gold1MTFBacktest(h4, strategy_cls=strategy_cls, **strategy_kwargs)
     engine = BacktestEngine(config)
 
     started = time.perf_counter()
@@ -129,7 +176,7 @@ def main():
     exit_counts = trades["exit_reason"].value_counts().to_dict() if len(trades) else {}
 
     print(f"\nElapsed: {elapsed:.1f}s")
-    print(f"\n--- gold_1 full-history backtest ---")
+    print(f"\n--- {strategy_cls.name} full-history backtest ---")
     print(f"Trades       : {report.n_trades}")
     print(f"Win Rate     : {report.win_rate * 100:.2f}%")
     print(f"Profit Factor: {report.profit_factor}")
@@ -142,7 +189,21 @@ def main():
     print(f"Passes gate  : {report.passes_thresholds()}")
 
     if len(trades):
-        if strategy_kwargs.get("long_zone_touch_limit") is not None:
+        if strategy_cls is Gold2ZeroReversal:
+            suffix = "_zero_reversal_light_confirm"
+            if strategy_kwargs.get("allow_long") is False:
+                suffix += "_short_only"
+            elif strategy_kwargs.get("allow_short") is False:
+                suffix += "_long_only"
+            if "--skip-first-touch" in _sys.argv:
+                suffix += "_skip_first_touch"
+            if "--wider-target" in _sys.argv:
+                suffix += "_wider_target"
+            if "--tighter-stop" in _sys.argv:
+                suffix += "_tighter_stop"
+            if "--hit-and-run" in _sys.argv:
+                suffix += "_hit_and_run"
+        elif strategy_kwargs.get("long_zone_touch_limit") is not None:
             suffix = "_long_only_first_touch"
         elif strategy_kwargs.get("allow_long") is False:
             suffix = "_short_only"

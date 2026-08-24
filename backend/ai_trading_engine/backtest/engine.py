@@ -20,6 +20,16 @@ class BacktestConfig:
     volume_max: float = 100.0
     allow_multiple_open: bool = False
     close_open_trade_at_end: bool = True
+    # Both None by default - existing behaviour for every strategy is
+    # completely unaffected unless a caller opts in. Together they
+    # model a "hit and run" scalp exit (gold_2_zero_reversal, added
+    # 2026-08-24): if price reaches early_exit_r_multiple R within
+    # max_hold_bars of entry, take that instead of waiting for the
+    # full static take_profit; if neither SL nor the early level is
+    # hit within the window, close flat at market rather than let the
+    # position ride indefinitely.
+    max_hold_bars: int | None = None
+    early_exit_r_multiple: float | None = None
 
 
 class BacktestEngine:
@@ -52,7 +62,7 @@ class BacktestEngine:
             bar = df.iloc[i]
 
             if open_trade is not None:
-                exit_price, exit_reason = self._check_exit(open_trade, bar)
+                exit_price, exit_reason = self._check_exit(open_trade, bar, cfg, i)
                 if exit_price is not None:
                     pnl = self._close_trade(open_trade, exit_price, cfg)
                     balance += pnl
@@ -89,7 +99,7 @@ class BacktestEngine:
                 "stop_loss": signal.stop_loss, "take_profit": signal.take_profit,
                 "entry_time": bar.name, "lots": lots, "risk_reward": signal.risk_reward,
                 "setup_reason": signal.setup_reason, "ai_confidence": signal.raw_score,
-                "meta": signal.meta,
+                "meta": signal.meta, "entry_bar_index": i, "risk_distance": stop_distance,
             }
 
         # Don't silently discard the final open position. This exit is clearly
@@ -115,19 +125,46 @@ class BacktestEngine:
         return {"trades": trades_df, "equity_curve": equity_curve, "final_balance": balance}
 
     @staticmethod
-    def _check_exit(trade: dict, bar: pd.Series):
+    def _check_exit(trade: dict, bar: pd.Series, cfg: "BacktestConfig | None" = None, bar_index: int | None = None):
         # If both SL and TP occur in one OHLC bar, choose SL first. This is a
         # conservative convention when tick sequencing is unavailable.
-        if trade["direction"] == "long":
+        long = trade["direction"] == "long"
+        sign = 1 if long else -1
+
+        if long:
             if bar["low"] <= trade["stop_loss"]:
                 return trade["stop_loss"], "stop_loss"
-            if bar["high"] >= trade["take_profit"]:
-                return trade["take_profit"], "take_profit"
         else:
             if bar["high"] >= trade["stop_loss"]:
                 return trade["stop_loss"], "stop_loss"
+
+        # Opt-in "hit and run" early exit (see BacktestConfig docstring):
+        # bank early_exit_r_multiple R the moment it's touched, instead of
+        # waiting for the full static take_profit.
+        if cfg is not None and cfg.early_exit_r_multiple is not None:
+            risk_distance = trade.get("risk_distance")
+            if risk_distance:
+                early_price = trade["entry_price"] + sign * cfg.early_exit_r_multiple * risk_distance
+                touched = bar["high"] >= early_price if long else bar["low"] <= early_price
+                if touched:
+                    return early_price, "early_take_profit"
+
+        if long:
+            if bar["high"] >= trade["take_profit"]:
+                return trade["take_profit"], "take_profit"
+        else:
             if bar["low"] <= trade["take_profit"]:
                 return trade["take_profit"], "take_profit"
+
+        # Opt-in max hold time: refuse to let a "hit and run" scalp ride
+        # indefinitely if it hasn't hit SL or an early/static target yet.
+        if (
+            cfg is not None and cfg.max_hold_bars is not None
+            and bar_index is not None and "entry_bar_index" in trade
+            and (bar_index - trade["entry_bar_index"]) >= cfg.max_hold_bars
+        ):
+            return float(bar["close"]), "time_stop"
+
         return None, None
 
     @staticmethod

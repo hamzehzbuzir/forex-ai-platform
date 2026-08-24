@@ -6,7 +6,7 @@ from .breakout import VolatilitySqueezeBreakout
 from .double_top_bottom import DoubleTopBottomReversal
 from .fx_scalper import FxEmaRsiAtrScalper
 from .gold_scalp_video import GoldScalpVideoStrategy
-from .gold_supply_demand import Gold1SupplyDemand
+from .gold_supply_demand import Gold1SupplyDemand, Gold2ZeroReversal
 from .mean_reversion import RsiBollingerMeanReversion
 from .momentum import MacdMomentum
 from .range_compression import RangeCompressionBreakout
@@ -28,6 +28,7 @@ STRATEGY_REGISTRY: dict[str, type[Strategy]] = {
     DoubleTopBottomReversal.name: DoubleTopBottomReversal,
     FxEmaRsiAtrScalper.name: FxEmaRsiAtrScalper,
     Gold1SupplyDemand.name: Gold1SupplyDemand,
+    Gold2ZeroReversal.name: Gold2ZeroReversal,
 }
 
 

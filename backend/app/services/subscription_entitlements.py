@@ -105,6 +105,16 @@ STRATEGY_ENTITLEMENTS = {
     "fx_ema_rsi_atr_scalper": StrategyEntitlement(
         SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
     ),
+    # Approved for demo 2026-08-24 on real evidence, not a risk-acceptance
+    # override: passed the full validation gate outright after a 7-step
+    # evidence-based tuning arc (short-only, light confirmation, skip
+    # first zone touch, 1.3:1 target, tighter stop) - 72 trades/14mo,
+    # PF 1.238, Sharpe 1.022, consistency 0.833, max DD 2.00%. See
+    # Gold2ZeroReversal's own docstring in gold_supply_demand.py for
+    # the full step-by-step history.
+    "gold_2_zero_reversal": StrategyEntitlement(
+        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
+    ),
 }
 
 
