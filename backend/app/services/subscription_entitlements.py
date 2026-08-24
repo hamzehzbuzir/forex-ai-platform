@@ -53,10 +53,23 @@ class StrategyEntitlement:
 # gate was originally designed to require - deliberately accepted risk on
 # a demo (non-real-money) account to observe live behaviour end-to-end.
 STRATEGY_ENTITLEMENTS = {
-    # Flagship candidate: research access is intentionally available from
-    # Starter upward.
+    # Retired from demo execution 2026-08-24. This strategy (implemented
+    # in xau_ema_rsi_atr_scalper.py, a generic EMA/RSI/ATR crossover
+    # scalper) was built before the course videos were ever transcribed -
+    # it was a guess at what "gold scalp video" might mean, approved for
+    # demo on 2026-08-19 with no backtest evidence at all. Once the
+    # actual course content was transcribed and read, it turned out to
+    # teach a discretionary supply/demand system with no relationship to
+    # EMA/RSI/ATR whatsoever. Real live results confirm the mismatch:
+    # 87 closed trades, 22.99% win rate, PF 0.306, -$392.38 net (queried
+    # from mt5_deals via ai_trade_decisions, 2026-08-24) - not a small-
+    # sample fluke. gold_1 and gold_2_zero_reversal are the actual
+    # faithful implementation of this course, each independently passing
+    # the full validation gate on real backtest evidence - they replace
+    # this strategy rather than "fixing" a system that was never built
+    # on the right methodology to begin with.
     "gold_scalp_video_strategy": StrategyEntitlement(
-        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
+        SubscriptionPlan.STARTER
     ),
     "rsi_bollinger_mean_reversion": StrategyEntitlement(
         SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"

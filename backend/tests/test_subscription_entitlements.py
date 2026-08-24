@@ -55,7 +55,14 @@ def test_all_current_strategies_are_approved_for_demo_execution():
     # evidence yet) - every other strategy already cleared that gate
     # and stays approved. gold_1 passed its own validation (short-only
     # config, 2026-08-24) and moved to the approved set below.
-    unapproved = {"range_compression_breakout", "double_top_bottom_reversal"}
+    # gold_scalp_video_strategy was retired back to RESEARCH on
+    # 2026-08-24 (real live evidence: 87 trades, PF 0.306, -$392.38 -
+    # see subscription_entitlements.py's comment on that entry).
+    unapproved = {
+        "range_compression_breakout",
+        "double_top_bottom_reversal",
+        "gold_scalp_video_strategy",
+    }
     for strategy_name in STRATEGY_ENTITLEMENTS:
         decision = strategy_access_decision(
             plan=SubscriptionPlan.ULTIMATE,
@@ -82,14 +89,19 @@ def test_flagship_candidate_research_is_available_to_every_plan():
         assert decision.allowed is True
 
 
-def test_flagship_candidate_can_execute_once_approved_for_demo():
+def test_flagship_candidate_is_retired_to_research_only():
+    # Retired 2026-08-24 (see subscription_entitlements.py's comment on
+    # this entry): real live evidence (87 trades, PF 0.306, -$392.38)
+    # showed this EMA/RSI/ATR implementation never matched the course it
+    # was named after. gold_1/gold_2_zero_reversal are the strategies
+    # that actually passed validation on that course's methodology.
     decision = strategy_access_decision(
         plan=SubscriptionPlan.STARTER,
         strategy_name="gold_scalp_video_strategy",
     )
 
-    assert decision.allowed is True
-    assert decision.reason_code == "STRATEGY_ALLOWED"
+    assert decision.allowed is False
+    assert decision.reason_code == "STRATEGY_NOT_VALIDATED"
 
 
 def test_starter_cannot_access_ultimate_strategy():
