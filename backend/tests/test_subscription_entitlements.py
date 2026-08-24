@@ -53,8 +53,9 @@ def test_unvalidated_strategy_is_blocked_even_for_ultimate(monkeypatch):
 def test_all_current_strategies_are_approved_for_demo_execution():
     # These are new and intentionally still RESEARCH (no backtest
     # evidence yet) - every other strategy already cleared that gate
-    # and stays approved.
-    unapproved = {"range_compression_breakout", "double_top_bottom_reversal", "gold_1"}
+    # and stays approved. gold_1 passed its own validation (short-only
+    # config, 2026-08-24) and moved to the approved set below.
+    unapproved = {"range_compression_breakout", "double_top_bottom_reversal"}
     for strategy_name in STRATEGY_ENTITLEMENTS:
         decision = strategy_access_decision(
             plan=SubscriptionPlan.ULTIMATE,

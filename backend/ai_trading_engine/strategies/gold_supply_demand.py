@@ -50,6 +50,19 @@ lower-probability *alternative* entry, not a refinement of the
 confirmed-reaction entry this class already uses, so it isn't an
 obvious fix for the confirmed-entry backtest's problems and would
 add a second, differently-risky code path. Left as a stretch goal.
+
+Defaults to short-only (allow_long=False) as of 2026-08-24: the
+14-month backtest showed a real directional split (longs PF 0.88/
+32.9% win rate - losing; shorts PF 1.33/41.8% win rate - profitable),
+plausibly because gold's structural upward drift makes supply-zone
+shorts within a confirmed downtrend more reliable than demand-zone
+dip-buys within an uptrend. Mixed long+short fails the validation
+gate outright (PF 1.06, Sharpe 0.37); short-only alone clears every
+threshold (55 trades, PF 1.32, Sharpe 1.13, consistency 0.67, max DD
+2.9%) - approved for demo on that evidence, at the account owner's
+explicit request, without waiting for the larger (~3.3yr) confirmation
+run that was in progress but killed before completion for time. Pass
+allow_long=True explicitly if re-testing the mixed configuration.
 """
 
 from __future__ import annotations
@@ -76,7 +89,7 @@ class Gold1SupplyDemand(Strategy):
                  require_liquidity_sweep: bool = True, sweep_atr_mult: float = 0.15,
                  sweep_lookback_bars: int = 3,
                  require_high_liquidity_session: bool = True,
-                 allow_long: bool = True, allow_short: bool = True):
+                 allow_long: bool = False, allow_short: bool = True):
         self.structure_swing_window = structure_swing_window
         self.structure_lookback = structure_lookback
         self.impulse_atr_mult = impulse_atr_mult
