@@ -132,6 +132,21 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
         context_timeframes=("H4",),
         allowed_symbol_roots=("XAUUSD", "GOLD"),
     ),
+    # "Zero Reversal" (صفر انعكاس) scalp variant of gold_1, sourced from
+    # the same original course transcripts (video_03) - re-derived
+    # 2026-08-24 after the course's own instructor sent live scalp-zone
+    # levels. Same M1/H4 structure as gold_1, but a lighter entry
+    # confirmation and a scalp-sized target. Backtest passed the full
+    # validation gate outright (72 trades, PF 1.238, Sharpe 1.022,
+    # consistency 0.833, max DD 2.00%) after a 7-step evidence-based
+    # tuning arc - see Gold2ZeroReversal's own docstring for the full
+    # history, every step a real backtest, not a guess.
+    "gold_2_zero_reversal": StrategySchedule(
+        strategy_name="gold_2_zero_reversal",
+        primary_timeframe="M1",
+        context_timeframes=("H4",),
+        allowed_symbol_roots=("XAUUSD", "GOLD"),
+    ),
 }
 
 

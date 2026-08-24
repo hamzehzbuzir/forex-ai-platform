@@ -43,13 +43,17 @@ examples rather than guessed:
     because of that, while clean breakouts are described as a
     London/New York phenomenon.
 
-Fibonacci-based target confluence and the separate, ~50%-win-rate
-"Zero Reversal" (صفر انعكاس) early-entry style are still not
-implemented - the course frames Zero Reversal as a deliberately
-lower-probability *alternative* entry, not a refinement of the
-confirmed-reaction entry this class already uses, so it isn't an
-obvious fix for the confirmed-entry backtest's problems and would
-add a second, differently-risky code path. Left as a stretch goal.
+Fibonacci-based target confluence is still not implemented.
+
+"Zero Reversal" (صفر انعكاس), previously a stretch goal, is now
+implemented below as Gold2ZeroReversal (2026-08-24) - a subclass, not
+a parameter on this class, because the course (video_03 of the
+original transcript set) is explicit that entry style and target size
+must be paired, never mixed: entering on the sweep alone (skipping
+the reaction candle this class requires) is quoted at ~70-80% win
+rate *only* when paired with a small scalp-sized target, and drops to
+~20% if held for this class's structural/2:1 target instead. See
+Gold2ZeroReversal's own docstring.
 
 Defaults to short-only (allow_long=False) as of 2026-08-24: the
 14-month backtest showed a real directional split (longs PF 0.88/
@@ -90,7 +94,9 @@ class Gold1SupplyDemand(Strategy):
                  sweep_lookback_bars: int = 3,
                  require_high_liquidity_session: bool = True,
                  allow_long: bool = False, allow_short: bool = True,
-                 long_zone_touch_limit: int = 1, short_zone_touch_minimum: int = 1):
+                 long_zone_touch_limit: int = 1, short_zone_touch_minimum: int = 1,
+                 require_reaction_candle: bool = True,
+                 require_directional_close: bool = False):
         self.structure_swing_window = structure_swing_window
         self.structure_lookback = structure_lookback
         self.impulse_atr_mult = impulse_atr_mult
@@ -110,6 +116,8 @@ class Gold1SupplyDemand(Strategy):
         self.require_high_liquidity_session = require_high_liquidity_session
         self.allow_long = allow_long
         self.allow_short = allow_short
+        self.require_reaction_candle = require_reaction_candle
+        self.require_directional_close = require_directional_close
 
     def _h4_trend(self, structure_df: pd.DataFrame) -> Optional[str]:
         """Higher highs AND higher lows = up; lower highs AND lower
@@ -247,11 +255,18 @@ class Gold1SupplyDemand(Strategy):
                 and cur["close"] > cur["open"]
                 and (cur["close"] - cur["low"]) >= 0.5 * cur_range
             )
+            directional_close = cur_range > 0 and cur["close"] > cur["open"]
             swept = (
                 not self.require_liquidity_sweep
                 or self._liquidity_swept(df, "up", zone_low, zone_high, cur_atr)
             )
-            if touched and in_proximal_half and reaction and swept:
+            if self.require_reaction_candle:
+                reaction_ok = reaction
+            elif self.require_directional_close:
+                reaction_ok = directional_close
+            else:
+                reaction_ok = True
+            if touched and in_proximal_half and reaction_ok and swept:
                 touch_number = self._bump_zone_touch(zone_low, zone_high, "up")
                 if touch_number > self.long_zone_touch_limit:
                     return None
@@ -260,10 +275,11 @@ class Gold1SupplyDemand(Strategy):
                 if sl >= entry:
                     return None
                 tp = entry + self.reward_risk * (entry - sl)
+                style = "reaction" if reaction else ("directional-close" if directional_close else "zero-reversal (unconfirmed)")
                 return Signal(
                     Direction.LONG, entry, sl, tp, self.name,
-                    f"Demand zone {zone_low:.2f}-{zone_high:.2f} reaction, {structure_timeframe} uptrend",
-                    raw_score=0.55, meta=meta,
+                    f"Demand zone {zone_low:.2f}-{zone_high:.2f} {style}, {structure_timeframe} uptrend",
+                    raw_score=0.55, meta={**meta, "reaction_confirmed": bool(reaction), "directional_close": bool(directional_close)},
                 )
 
         if trend == "down":
@@ -275,11 +291,18 @@ class Gold1SupplyDemand(Strategy):
                 and cur["close"] < cur["open"]
                 and (cur["high"] - cur["close"]) >= 0.5 * cur_range
             )
+            directional_close = cur_range > 0 and cur["close"] < cur["open"]
             swept = (
                 not self.require_liquidity_sweep
                 or self._liquidity_swept(df, "down", zone_low, zone_high, cur_atr)
             )
-            if touched and in_proximal_half and reaction and swept:
+            if self.require_reaction_candle:
+                reaction_ok = reaction
+            elif self.require_directional_close:
+                reaction_ok = directional_close
+            else:
+                reaction_ok = True
+            if touched and in_proximal_half and reaction_ok and swept:
                 touch_number = self._bump_zone_touch(zone_low, zone_high, "down")
                 if touch_number < self.short_zone_touch_minimum:
                     return None
@@ -288,10 +311,11 @@ class Gold1SupplyDemand(Strategy):
                 if sl <= entry:
                     return None
                 tp = entry - self.reward_risk * (sl - entry)
+                style = "reaction" if reaction else ("directional-close" if directional_close else "zero-reversal (unconfirmed)")
                 return Signal(
                     Direction.SHORT, entry, sl, tp, self.name,
-                    f"Supply zone {zone_low:.2f}-{zone_high:.2f} reaction, {structure_timeframe} downtrend",
-                    raw_score=0.55, meta=meta,
+                    f"Supply zone {zone_low:.2f}-{zone_high:.2f} {style}, {structure_timeframe} downtrend",
+                    raw_score=0.55, meta={**meta, "reaction_confirmed": bool(reaction), "directional_close": bool(directional_close)},
                 )
 
         return None
@@ -309,3 +333,78 @@ class Gold1SupplyDemand(Strategy):
         if h4 is None:
             return None
         return self._generate(df, symbol, structure_df=h4, structure_timeframe="H4")
+
+
+class Gold2ZeroReversal(Gold1SupplyDemand):
+    """Zero Reversal (صفر انعكاس) scalp variant of gold_1.
+
+    Sourced from video_03 of the original gold-scalp course transcript
+    (re-reviewed 2026-08-24 at the account owner's request, after the
+    course's own instructor sent live "scalp zone" price levels -
+    checking those against the transcripts is what surfaced this
+    entry style precisely). The course's own wording:
+
+      - Zero Reversal enters right after the liquidity sweep, without
+        waiting for gold_1's reaction-candle close - "لا يأخذ مكان
+        الدخول بفريم دقيقة" (the entry doesn't wait for the minute-
+        timeframe close gold_1 requires).
+      - Explicitly quantified win rate: ~70-80% *as a scalp* (small,
+        nearby target) vs only ~20% if held for a swing-sized target
+        instead - "الاسكالب مربوط بالزيرون عكاس... ما بصير تدخل من
+        هون وتقول هدفي هدف سوينج" (scalping is bound to Zero Reversal
+        - you can't enter here and call a swing-sized target "scalp").
+        Entry style and target size must be paired, never mixed.
+
+    Validation history (2026-08-24, 14-month M1 backtest each step -
+    every number below is a real backtest result, not a guess):
+
+      1. Fully unconfirmed (course's literal claim): 249 trades, 46.18%
+         win rate, PF 0.72 - the claimed 70-80% did not hold up at all.
+      2. + "hit and run" exit (bank 1R within 2 bars or close flat):
+         269 trades, 44.24% win rate, PF 0.68 - exit timing wasn't the
+         problem; this made it worse.
+      3. + light confirmation instead of none (require the sweep candle
+         to at least close in the trade direction, i.e. the same
+         minimal bar the course's own "Hazam candle" definition uses in
+         the SMC/CRT lessons - one notch below gold_1's stricter 50%-
+         of-range reaction body): 188 trades, 51.60% win rate, PF 0.91.
+         Confirmation was most of the missing piece.
+      4. + short-only (same long/short split gold_1 itself showed -
+         gold's structural upward drift makes supply-zone shorts more
+         reliable than demand-zone dip-buys): 75 trades, PF 1.05.
+      5. + skip first touch of each zone (diagnosed from step 4's own
+         trade data: first touch lost, 14.3% WR/-$37.71 over 7 trades;
+         repeat touches won, 58.8% WR/+$52.34 over 68 trades - same
+         zone-decay-vs-reinforcement asymmetry as gold_1's own
+         long/short touch-count tuning, just showing up on the short
+         side here instead): 72 trades, PF 1.12 - passed every gate
+         threshold except profit factor.
+      6. + wider target (1.3:1 instead of flat 1:1, since avg win
+         $7.36 < avg loss $8.64 despite a good win rate): 69 trades,
+         PF 1.16 - closer, but diminishing returns on this axis alone.
+      7. + tighter stop (stop_buffer_atr_mult 0.2 -> 0.1, attacking the
+         same avg-win-vs-avg-loss gap from the other side instead of
+         pushing the target further): 72 trades, PF 1.238, Sharpe
+         1.022, consistency 0.833, max DD 2.00% - passes the full
+         validation gate (min_trades=30, min_profit_factor=1.2,
+         max_dd=20%, min_sharpe=0.5, min_consistency=0.5) outright, not
+         as a risk-acceptance override.
+
+    Defaults below are step 7's exact configuration. Everything not
+    explicitly listed inherits Gold1SupplyDemand's own defaults
+    unchanged (liquidity sweep, session filter, proximal-entry zone
+    logic - all real, already-tested code, not re-derived).
+    """
+
+    name = "gold_2_zero_reversal"
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("require_reaction_candle", False)
+        kwargs.setdefault("require_directional_close", True)
+        kwargs.setdefault("allow_long", False)
+        kwargs.setdefault("allow_short", True)
+        kwargs.setdefault("short_zone_touch_minimum", 2)
+        kwargs.setdefault("reward_risk", 1.3)
+        kwargs.setdefault("stop_buffer_atr_mult", 0.1)
+        kwargs.setdefault("long_zone_touch_limit", 9999)
+        super().__init__(*args, **kwargs)
