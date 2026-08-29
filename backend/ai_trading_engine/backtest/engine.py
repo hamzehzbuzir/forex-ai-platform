@@ -30,6 +30,21 @@ class BacktestConfig:
     # position ride indefinitely.
     max_hold_bars: int | None = None
     early_exit_r_multiple: float | None = None
+    # Both None by default - existing behaviour unaffected unless a
+    # caller opts in. Added 2026-08-29 for carry-style strategies,
+    # whose entire edge is the overnight rollover MT5 itself pays/
+    # charges per symbol (symbol_info().swap_long/swap_short, in MT5
+    # "points" - convert to this engine's pip convention before
+    # passing in: swap_pips = mt5_swap_points / 10 for this account's
+    # broker, since 1 pip = 10 points here for every symbol checked).
+    # Applied once per calendar day a position stays open (comparing
+    # bar dates), so a weekend gap between Friday's last bar and
+    # Monday's first correctly charges/credits multiple days at once -
+    # note this does NOT model the standard "triple swap Wednesday"
+    # convention real brokers use to account for weekend settlement,
+    # a known simplification.
+    swap_pips_long: float | None = None
+    swap_pips_short: float | None = None
 
 
 class BacktestEngine:
@@ -62,6 +77,7 @@ class BacktestEngine:
             bar = df.iloc[i]
 
             if open_trade is not None:
+                self._accrue_swap(open_trade, bar, cfg)
                 exit_price, exit_reason = self._check_exit(open_trade, bar, cfg, i)
                 if exit_price is not None:
                     pnl = self._close_trade(open_trade, exit_price, cfg)
@@ -100,6 +116,7 @@ class BacktestEngine:
                 "entry_time": bar.name, "lots": lots, "risk_reward": signal.risk_reward,
                 "setup_reason": signal.setup_reason, "ai_confidence": signal.raw_score,
                 "meta": signal.meta, "entry_bar_index": i, "risk_distance": stop_distance,
+                "swap_accrued": 0.0, "last_swap_date": pd.Timestamp(bar.name).date(),
             }
 
         # Don't silently discard the final open position. This exit is clearly
@@ -168,8 +185,26 @@ class BacktestEngine:
         return None, None
 
     @staticmethod
+    def _accrue_swap(trade: dict, bar: pd.Series, cfg: BacktestConfig) -> None:
+        """Opt-in (see BacktestConfig.swap_pips_long/short docstring).
+        Charges/credits once per calendar day crossed since the last
+        accrual, so a Friday-close-to-Monday-open gap correctly applies
+        multiple days at once."""
+        if cfg.swap_pips_long is None and cfg.swap_pips_short is None:
+            return
+        swap_pips = cfg.swap_pips_long if trade["direction"] == "long" else cfg.swap_pips_short
+        if not swap_pips:
+            return
+        current_date = pd.Timestamp(bar.name).date()
+        days_passed = (current_date - trade["last_swap_date"]).days
+        if days_passed <= 0:
+            return
+        trade["swap_accrued"] += swap_pips * cfg.pip_value_per_lot * trade["lots"] * days_passed
+        trade["last_swap_date"] = current_date
+
+    @staticmethod
     def _close_trade(trade: dict, exit_price: float, cfg: BacktestConfig) -> float:
         direction_mult = 1 if trade["direction"] == "long" else -1
         price_diff = (exit_price - trade["entry_price"]) * direction_mult
         pips = price_diff / cfg.pip_size
-        return float(pips * cfg.pip_value_per_lot * trade["lots"])
+        return float(pips * cfg.pip_value_per_lot * trade["lots"] + trade.get("swap_accrued", 0.0))

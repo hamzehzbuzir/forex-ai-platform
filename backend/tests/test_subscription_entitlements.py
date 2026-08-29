@@ -68,6 +68,7 @@ def test_all_current_strategies_are_approved_for_demo_execution():
         "gold_2_zero_reversal",
         "smc_hazam",
         "quick_scalp",
+        "carry_trade",
     }
     for strategy_name in STRATEGY_ENTITLEMENTS:
         decision = strategy_access_decision(

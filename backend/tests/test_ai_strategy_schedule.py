@@ -75,6 +75,7 @@ def test_structural_and_trend_strategies_run_only_on_h1_close():
         "ema_trend_following",
         "adaptive_multi_timeframe_breakout",
         "double_top_bottom_reversal",
+        "carry_trade",
     }
 
 

@@ -146,6 +146,14 @@ STRATEGY_ENTITLEMENTS = {
     "quick_scalp": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
+    # New, unvalidated (2026-08-29): stays at the default RESEARCH
+    # status until a real backtest (with swap accrual enabled - see
+    # BacktestEngine's swap_pips_long/short) is run and reported. See
+    # carry_trade.py's module docstring - a genuinely new edge type
+    # (interest-rate differential), not another price-action variant.
+    "carry_trade": StrategyEntitlement(
+        SubscriptionPlan.STARTER
+    ),
 }
 
 

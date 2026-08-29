@@ -3,6 +3,7 @@ from .base import Direction as Direction
 from .base import Signal as Signal
 from .base import Strategy as Strategy
 from .breakout import VolatilitySqueezeBreakout
+from .carry_trade import CarryTrade
 from .double_top_bottom import DoubleTopBottomReversal
 from .fx_scalper import FxEmaRsiAtrScalper
 from .gold_scalp_video import GoldScalpVideoStrategy
@@ -33,6 +34,7 @@ STRATEGY_REGISTRY: dict[str, type[Strategy]] = {
     Gold2ZeroReversal.name: Gold2ZeroReversal,
     SMCHazamCandle.name: SMCHazamCandle,
     QuickScalp.name: QuickScalp,
+    CarryTrade.name: CarryTrade,
 }
 
 
