@@ -182,6 +182,25 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
         context_timeframes=("M15",),
         allowed_symbol_roots=("XAUUSD", "GOLD", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD"),
     ),
+    # Built 2026-08-29 after researching what real AI/quant trading
+    # funds use: the roster covers Trend Following and Mean Reversion
+    # but nothing in the interest-rate-differential ("carry") family.
+    # Scoped to AUDUSD/NZDUSD - real MT5 swap data checked on this
+    # account (2026-08-26) shows only those two have a genuine positive
+    # long-side carry (AUDUSD +6.3, NZDUSD +2.8 points/day); every
+    # other symbol checked (majors + XAUUSD) is negative both
+    # directions, i.e. no real carry edge to trade there. See
+    # carry_trade.py's module docstring. H1 primary since H4 isn't a
+    # valid runner trigger timeframe (SUPPORTED_RUNNER_TIMEFRAMES);
+    # H4 context is declared to satisfy the schedule but not actually
+    # used by the strategy's own logic (same pattern as quick_scalp).
+    # No backtest evidence yet - stays RESEARCH-only.
+    "carry_trade": StrategySchedule(
+        strategy_name="carry_trade",
+        primary_timeframe="H1",
+        context_timeframes=("H4",),
+        allowed_symbol_roots=("AUDUSD", "NZDUSD"),
+    ),
 }
 
 
