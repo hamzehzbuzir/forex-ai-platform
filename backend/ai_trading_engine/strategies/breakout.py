@@ -25,7 +25,8 @@ class VolatilitySqueezeBreakout(Strategy):
     def __init__(self, bb_period: int = 20, bb_std: float = 2.0,
                  squeeze_lookback: int = 100, squeeze_percentile: float = 0.15,
                  channel_period: int = 20, atr_period: int = 14,
-                 atr_stop_mult: float = 1.5, reward_risk: float = 2.5):
+                 atr_stop_mult: float = 1.5, reward_risk: float = 2.5,
+                 squeeze_recency_bars: int = 5):
         self.bb_period = bb_period
         self.bb_std = bb_std
         self.squeeze_lookback = squeeze_lookback
@@ -34,6 +35,7 @@ class VolatilitySqueezeBreakout(Strategy):
         self.atr_period = atr_period
         self.atr_stop_mult = atr_stop_mult
         self.reward_risk = reward_risk
+        self.squeeze_recency_bars = squeeze_recency_bars
 
     def generate_signal(self, df: pd.DataFrame, symbol: str) -> Optional[Signal]:
         if not self.validate_data(df):
@@ -46,7 +48,19 @@ class VolatilitySqueezeBreakout(Strategy):
             return None
 
         bw_threshold = recent_bw.quantile(self.squeeze_percentile)
-        was_squeezed = bandwidth.iloc[-2] <= bw_threshold
+        # Diagnosed 2026-08-26 from real production data: this strategy
+        # logged zero live trades in 7+ days while its regime-matched,
+        # same-timeframe sibling (macd_momentum) fired twice in the
+        # same window. Checking only bandwidth.iloc[-2] (the single bar
+        # immediately before the breakout bar) requires the squeeze and
+        # the breakout to land on consecutive bars - real compressions
+        # build over several bars before price actually breaks out one
+        # or two bars later, which this discarded. Widened to "was
+        # squeezed at any point in the last squeeze_recency_bars bars
+        # before the breakout bar" (excludes the breakout bar itself,
+        # which is expected to be expanding, not squeezed).
+        recency_window = bandwidth.iloc[-(self.squeeze_recency_bars + 1):-1]
+        was_squeezed = bool((recency_window <= bw_threshold).any())
 
         channel_high = df["high"].rolling(self.channel_period).max()
         channel_low = df["low"].rolling(self.channel_period).min()

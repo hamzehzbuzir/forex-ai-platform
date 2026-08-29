@@ -147,6 +147,22 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
         context_timeframes=("H4",),
         allowed_symbol_roots=("XAUUSD", "GOLD"),
     ),
+    # Sourced from a separate 11-video course covering SMC/CRT/Hazam
+    # candle (2026-08-25), confirmed via a dedicated transcript-research
+    # pass to be one integrated system (SMC structure finds the zone,
+    # the Hazam candle - literally the same thing the course calls an
+    # "Order Block" - is the universal entry-trigger inside it), not
+    # three standalone strategies. Unlike gold_1/gold_2, nothing in this
+    # course is gold-specific, so no symbol restriction here - the
+    # account owner explicitly asked this be tested across multiple
+    # symbols, not just gold. No backtest evidence yet as of
+    # registration - stays RESEARCH-only (see subscription_
+    # entitlements.py) until a real multi-symbol backtest is run.
+    "smc_hazam": StrategySchedule(
+        strategy_name="smc_hazam",
+        primary_timeframe="M1",
+        context_timeframes=("H4",),
+    ),
     # Built 2026-08-26 at the account owner's explicit request: real
     # production data showed the account's other approved strategies
     # combined logged only 6 trade decisions in 30 days (excluding
