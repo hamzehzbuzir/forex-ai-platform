@@ -96,7 +96,9 @@ class Gold1SupplyDemand(Strategy):
                  allow_long: bool = False, allow_short: bool = True,
                  long_zone_touch_limit: int = 1, short_zone_touch_minimum: int = 1,
                  require_reaction_candle: bool = True,
-                 require_directional_close: bool = False):
+                 require_directional_close: bool = False,
+                 require_mtf_alignment: bool = False,
+                 mtf_m5_lookback_bars: int = 12, mtf_m15_lookback_bars: int = 8):
         self.structure_swing_window = structure_swing_window
         self.structure_lookback = structure_lookback
         self.impulse_atr_mult = impulse_atr_mult
@@ -118,6 +120,9 @@ class Gold1SupplyDemand(Strategy):
         self.allow_short = allow_short
         self.require_reaction_candle = require_reaction_candle
         self.require_directional_close = require_directional_close
+        self.require_mtf_alignment = require_mtf_alignment
+        self.mtf_m5_lookback_bars = mtf_m5_lookback_bars
+        self.mtf_m15_lookback_bars = mtf_m15_lookback_bars
 
     def _h4_trend(self, structure_df: pd.DataFrame) -> Optional[str]:
         """Higher highs AND higher lows = up; lower highs AND lower
@@ -205,6 +210,46 @@ class Gold1SupplyDemand(Strategy):
         self._zone_touch_counts[key] = count
         return count
 
+    def _mtf_aligned(self, df: pd.DataFrame, direction: str) -> bool:
+        """Opt-in extra confirmation (require_mtf_alignment, off by
+        default - see module docstring): re-reading the original
+        course transcripts (2026-08-26, at the account owner's
+        request) for anything specific to buy vs sell treatment found
+        no direction-identity-based rule, but did find a real
+        trend-relative one: the instructor requires structure to
+        confirm on EVERY timeframe (1m/5m/15m), not just the entry
+        timeframe, before he's comfortable with a trade that isn't
+        clean with the higher-timeframe trend - "ما بجي أبيع لأنه ما في
+        عندي تشكلات، مش بس بفريم الدقيقة - بدي يكون عندي تشكلات على كل
+        الفريمات" (video_06 of the original 9-video transcript set).
+        gold_1 only ever trades WITH the H4 trend by construction, so
+        this rule's literal trigger (counter-trend) never applies here
+        - but longs are the empirically weaker side in real backtests
+        regardless of trend alignment, so this repurposes the same
+        mechanism (multi-timeframe confirmation) as extra scrutiny for
+        that weaker side, rather than assuming the literal trigger
+        condition matters.
+
+        A lightweight momentum proxy, not a full replica of _h4_trend's
+        swing-point method: the bounded M1 window backtests actually
+        use (~220 bars) only resamples to ~14 M15 bars, too few for
+        that method's own structure_lookback requirement. Requires the
+        last resampled M5 and M15 close to be past the close
+        N bars back in the signal's direction."""
+        for rule, lookback in (("5min", self.mtf_m5_lookback_bars), ("15min", self.mtf_m15_lookback_bars)):
+            resampled = df.resample(rule).agg(
+                {"open": "first", "high": "max", "low": "min", "close": "last"}
+            ).dropna()
+            if len(resampled) < lookback + 1:
+                return False
+            recent_close = resampled["close"].iloc[-1]
+            past_close = resampled["close"].iloc[-1 - lookback]
+            if direction == "up" and recent_close <= past_close:
+                return False
+            if direction == "down" and recent_close >= past_close:
+                return False
+        return True
+
     def _generate(self, df: pd.DataFrame, symbol: str, *, structure_df: pd.DataFrame,
                   structure_timeframe: str) -> Optional[Signal]:
         if not self.validate_data(df):
@@ -219,6 +264,8 @@ class Gold1SupplyDemand(Strategy):
         if trend is None:
             return None
         if (trend == "up" and not self.allow_long) or (trend == "down" and not self.allow_short):
+            return None
+        if self.require_mtf_alignment and not self._mtf_aligned(df, trend):
             return None
 
         zone = self._find_zone(structure_df, trend)

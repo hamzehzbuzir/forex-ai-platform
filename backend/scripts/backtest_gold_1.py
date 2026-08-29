@@ -130,6 +130,73 @@ def main():
     elif "--long-only-first-touch" in _sys.argv:
         strategy_kwargs = {"allow_long": True, "allow_short": False, "long_zone_touch_limit": 1}
 
+    if "--strict-impulse" in _sys.argv:
+        # Diagnosed 2026-08-25 from the plain long-only result (17
+        # trades/14mo, 35.29% WR, PF 1.067 - barely above breakeven,
+        # already first-touch-restricted by class default): win rate,
+        # not R:R, is the actual problem here (avg win $15.59 > avg
+        # loss $7.97 despite the low win rate) - entries are the weak
+        # link, not exits. Hypothesis: demand zones formed by only a
+        # borderline-impulsive H4 candle (default impulse_atr_mult=1.5x
+        # ATR) are lower quality for longs specifically; raising the bar
+        # to 2.5x keeps only the strongest H4 breakouts as valid zones.
+        strategy_kwargs["impulse_atr_mult"] = 2.5
+
+    if "--long-unrestricted-touch" in _sys.argv:
+        # Diagnosed 2026-08-26 at the account owner's suggestion: the
+        # live long_zone_touch_limit=1 (first-touch-only) default traces
+        # back to an OLDER mixed long+short backtest (demand-zone longs
+        # decaying with reuse: first touch +$5.88/17, repeats
+        # -$54.37/65 - see gold_supply_demand.py's _bump_zone_touch
+        # docstring). That was diagnosed before the current
+        # require_reaction_candle/liquidity-sweep defaults were
+        # finalized, and the plain long-only test under today's config
+        # (17 trades, 35.29% WR, PF 1.067) is already first-touch-
+        # capped and still weak - worth directly re-checking whether
+        # that cap still holds today, mirroring short's own config
+        # (short_zone_touch_minimum=1, i.e. no cap at all) onto long,
+        # rather than assuming the old diagnosis still applies.
+        strategy_kwargs["long_zone_touch_limit"] = 9999
+
+    if "--deeper-entry" in _sys.argv:
+        # Diagnosed 2026-08-26 from re-reading the original gold-scalp
+        # course transcripts at the account owner's request: the
+        # instructor states (video_07 of the original 9-video set,
+        # ~t684-716s, sell example) that he prefers entering from the
+        # zone's far edge rather than the near edge, for a better risk
+        # ratio and to avoid a "fear phase" of premature stop-outs -
+        # confirmed by the account owner to apply the same way to buys.
+        # Mechanically, gold_1's proximal_fraction=0.5 default ALREADY
+        # implements this far-edge concept symmetrically for both
+        # directions (same formula, mirrored zone_low/zone_high roles -
+        # verified by tracing the actual boolean logic, not assumed),
+        # so this isn't a missing rule. What hasn't been tested: going
+        # further than the existing 50%-depth requirement. Raising
+        # proximal_fraction to 0.75 requires price to reach all the way
+        # to within 25% of the zone's true far edge before a long
+        # entry counts, instead of just the midpoint - a tighter,
+        # closer-to-the-boundary entry, same principle pushed harder.
+        strategy_kwargs["proximal_fraction"] = 0.75
+
+    for arg in _sys.argv:
+        # Explicit override, e.g. --proximal-fraction=0.65, to test
+        # intermediate values along the same real, working axis
+        # --deeper-entry found (0.5 -> 1.226 PF at 0.75) without
+        # needing a new named flag per value tried.
+        if arg.startswith("--proximal-fraction="):
+            strategy_kwargs["proximal_fraction"] = float(arg.split("=", 1)[1])
+
+    if "--mtf-align" in _sys.argv:
+        # 2026-08-26: opt-in multi-timeframe confirmation (see
+        # Gold1SupplyDemand._mtf_aligned's own docstring) - tested here
+        # combined with the deeper-entry finding (0.65, the plateau
+        # value: 0.55-0.75 all gave the identical 18 trades/PF 1.226)
+        # since both real levers found so far are complementary, not
+        # competing (one narrows entry precision, one adds a
+        # cross-timeframe confirmation gate).
+        strategy_kwargs["require_mtf_alignment"] = True
+        strategy_kwargs.setdefault("proximal_fraction", 0.65)
+
     if not mt5.initialize():
         raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}")
     try:
@@ -203,6 +270,8 @@ def main():
                 suffix += "_tighter_stop"
             if "--hit-and-run" in _sys.argv:
                 suffix += "_hit_and_run"
+        elif strategy_kwargs.get("long_zone_touch_limit") == 9999:
+            suffix = "_long_only_unrestricted_touch"
         elif strategy_kwargs.get("long_zone_touch_limit") is not None:
             suffix = "_long_only_first_touch"
         elif strategy_kwargs.get("allow_long") is False:
@@ -211,6 +280,12 @@ def main():
             suffix = "_long_only"
         else:
             suffix = ""
+        if "--strict-impulse" in _sys.argv:
+            suffix += "_strict_impulse"
+        if "proximal_fraction" in strategy_kwargs:
+            suffix += f"_pf{strategy_kwargs['proximal_fraction']:.2f}".replace(".", "")
+        if strategy_kwargs.get("require_mtf_alignment"):
+            suffix += "_mtf_align"
         out_path = Path(__file__).resolve().parent / f"gold_1_backtest_trades{suffix}.csv"
         trades.to_csv(out_path)
         print(f"\nTrades written to {out_path}")
