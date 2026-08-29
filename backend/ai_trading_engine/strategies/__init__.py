@@ -10,6 +10,7 @@ from .gold_supply_demand import Gold1SupplyDemand, Gold2ZeroReversal
 from .mean_reversion import RsiBollingerMeanReversion
 from .momentum import MacdMomentum
 from .range_compression import RangeCompressionBreakout
+from .smc_hazam import SMCHazamCandle
 from .support_resistance import SupportResistanceRejection
 from .trend_following import EmaTrendFollowing
 
@@ -29,6 +30,7 @@ STRATEGY_REGISTRY: dict[str, type[Strategy]] = {
     FxEmaRsiAtrScalper.name: FxEmaRsiAtrScalper,
     Gold1SupplyDemand.name: Gold1SupplyDemand,
     Gold2ZeroReversal.name: Gold2ZeroReversal,
+    SMCHazamCandle.name: SMCHazamCandle,
 }
 
 

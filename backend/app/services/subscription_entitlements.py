@@ -132,6 +132,13 @@ STRATEGY_ENTITLEMENTS = {
     "gold_2_zero_reversal": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
+    # New, unvalidated (2026-08-25): stays at the default RESEARCH status
+    # until a real multi-symbol backtest passes the same gate every
+    # other strategy above went through first. See smc_hazam.py's
+    # module docstring for the source material and mechanic.
+    "smc_hazam": StrategyEntitlement(
+        SubscriptionPlan.STARTER
+    ),
 }
 
 

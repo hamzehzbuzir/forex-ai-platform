@@ -31,7 +31,7 @@ def test_every_registered_strategy_has_one_valid_schedule():
 
 
 def test_gold_1_runs_on_m1_close():
-    assert _names("M1") == {"gold_1", "gold_2_zero_reversal"}
+    assert _names("M1") == {"gold_1", "gold_2_zero_reversal", "smc_hazam"}
 
 
 def test_intraday_strategies_run_only_on_m15_close():
