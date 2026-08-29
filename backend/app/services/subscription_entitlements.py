@@ -139,6 +139,13 @@ STRATEGY_ENTITLEMENTS = {
     "smc_hazam": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
+    # New, unvalidated (2026-08-26): stays at the default RESEARCH
+    # status until a real backtest is run and reported. See
+    # quick_scalp.py's module docstring - built for trade frequency,
+    # not to chase the same profit-factor bar as the other strategies.
+    "quick_scalp": StrategyEntitlement(
+        SubscriptionPlan.STARTER
+    ),
 }
 
 

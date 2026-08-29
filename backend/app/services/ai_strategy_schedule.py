@@ -163,6 +163,25 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
         primary_timeframe="M1",
         context_timeframes=("H4",),
     ),
+    # Built 2026-08-26 at the account owner's explicit request: real
+    # production data showed the account's other approved strategies
+    # combined logged only 6 trade decisions in 30 days (excluding
+    # gold_scalp_video_strategy, since retired) - too quiet for a
+    # monthly-subscription product. This one exists specifically for
+    # trade frequency (a simple RSI recovery-cross, not zone/structure-
+    # based), deliberately risk-controlled with a tight stop and near-
+    # 1:1 target rather than a large asymmetric payoff. No context
+    # timeframe is actually used by the strategy's own logic (plain
+    # generate_signal, same pattern as macd_momentum) - M15 here only
+    # satisfies the schedule's mandatory context requirement. No
+    # backtest evidence yet - stays RESEARCH-only (see subscription_
+    # entitlements.py) until a real backtest is run and reported.
+    "quick_scalp": StrategySchedule(
+        strategy_name="quick_scalp",
+        primary_timeframe="M5",
+        context_timeframes=("M15",),
+        allowed_symbol_roots=("XAUUSD", "GOLD", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD"),
+    ),
 }
 
 

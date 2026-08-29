@@ -48,6 +48,7 @@ def test_zone_strategies_use_m5_confirmation():
         "rsi_bollinger_mean_reversion",
         "support_resistance_rejection",
         "fx_ema_rsi_atr_scalper",
+        "quick_scalp",
     }
 
 
