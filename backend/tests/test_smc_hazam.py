@@ -99,3 +99,33 @@ def test_symmetric_down_break_requires_high_side_sweep():
     assert direction == "down"
     assert zone_low == 99
     assert zone_high == 101
+
+
+def test_zone_cooldown_blocks_a_second_signal_within_the_window():
+    # Diagnosed 2026-08-26 from real XAUUSD trade data: 315 trades came
+    # from only 28 unique zones, with 61% of same-zone repeats landing
+    # within 30 minutes of the previous one - this pins down that the
+    # cooldown actually blocks a same-zone re-signal within its window.
+    strategy = _strategy(zone_cooldown_minutes=20.0)
+    t0 = pd.Timestamp("2026-01-01T00:00:00Z")
+
+    first = strategy._zone_on_cooldown(99.0, 101.0, "up", t0)
+    immediate_retry = strategy._zone_on_cooldown(99.0, 101.0, "up", t0 + pd.Timedelta(minutes=5))
+    after_window = strategy._zone_on_cooldown(99.0, 101.0, "up", t0 + pd.Timedelta(minutes=25))
+
+    assert first is False        # first signal on a fresh zone is never on cooldown
+    assert immediate_retry is True   # 5 min later, still within the 20 min window
+    assert after_window is False     # 25 min later (after_window's own check), window has elapsed
+
+
+def test_zone_cooldown_is_independent_per_direction_and_zone():
+    strategy = _strategy(zone_cooldown_minutes=20.0)
+    t0 = pd.Timestamp("2026-01-01T00:00:00Z")
+
+    strategy._zone_on_cooldown(99.0, 101.0, "up", t0)
+
+    different_direction = strategy._zone_on_cooldown(99.0, 101.0, "down", t0 + pd.Timedelta(minutes=1))
+    different_zone = strategy._zone_on_cooldown(200.0, 201.0, "up", t0 + pd.Timedelta(minutes=1))
+
+    assert different_direction is False
+    assert different_zone is False

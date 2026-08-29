@@ -91,10 +91,37 @@ stating gaps plainly rather than silently improvising):
     gold_1) as a starting point for backtesting, not a transcript-
     sourced number.
 
-No backtest evidence yet as of writing this file - registered at
-default RESEARCH validation status until a real, multi-symbol
-backtest is run and reported honestly, same gate every other strategy
-in this codebase went through.
+First real multi-symbol backtest (2026-08-25/26, 14mo M1 each, 400k
+bars): failed the gate on all 5 symbols tested - XAUUSD (315 trades,
+PF 0.91, -4.76% return), USDJPY (239, PF 0.337, -23.76%), EURUSD (322,
+PF 0.282, -34.29%), GBPUSD (398, PF 0.361, -35.48%), AUDUSD (313,
+PF 0.201, -35.32%). Investigating the USDJPY trades directly (not
+guessing) surfaced a real mechanical bug, not just "the idea doesn't
+work": when price is already hovering right at a zone's edge, entry
+and the zone-based stop can end up only a couple of pips apart -
+smaller than realistic spread+slippage cost alone, guaranteeing a
+loss regardless of direction, and the same zone can then re-trigger
+repeatedly (6 entries on one USDJPY zone within 20 minutes on
+2025-08-19). This explains why the 4 FX pairs failed catastrophically
+while XAUUSD (much larger absolute price units, so naturally wider
+stops even from the same bug) only failed mildly - not a coincidence.
+min_stop_atr_mult (added 2026-08-26) floors the stop distance in ATR
+terms to fix this. Widens, never tightens, so it changes risk sizing
+only, not which setups qualify.
+
+A second real pattern in that same XAUUSD data (2026-08-26): 315
+trades came from only 28 unique zones - one alone fired 44 times.
+Win rate showed no clean trend by touch number (unlike gold_1's real
+first-touch-vs-repeat asymmetry - checked directly, not assumed), but
+61% of same-zone repeat trades landed within 30 minutes of the
+previous one on that same zone - rapid-fire churn on a hovering
+price, not a directional bias. zone_cooldown_minutes (added
+2026-08-26, default 20) blocks a new signal on the same zone until
+that cooldown elapses - see _zone_on_cooldown()'s own docstring.
+
+Re-testing XAUUSD only next, since it was the mild failure closest to
+passing - still RESEARCH status until that comes back with a real
+result.
 """
 
 from __future__ import annotations
@@ -116,12 +143,14 @@ class SMCHazamCandle(Strategy):
     def __init__(self, structure_lookback: int = 60, impulse_atr_mult: float = 1.5,
                  atr_period: int = 14, max_zone_age_bars: int = 30,
                  proximal_fraction: float = 0.5, touch_buffer_atr_mult: float = 0.3,
-                 stop_buffer_atr_mult: float = 0.2, reward_risk: float = 2.0,
+                 stop_buffer_atr_mult: float = 0.2, min_stop_atr_mult: float = 0.5,
+                 reward_risk: float = 2.0,
                  require_liquidity_sweep: bool = True, sweep_atr_mult: float = 0.15,
                  sweep_lookback_bars: int = 3,
                  require_high_liquidity_session: bool = True,
                  allow_long: bool = True, allow_short: bool = True,
                  long_zone_touch_limit: int = 9999, short_zone_touch_minimum: int = 1,
+                 zone_cooldown_minutes: float = 20.0,
                  require_reaction_candle: bool = False,
                  require_directional_close: bool = True):
         self.structure_lookback = structure_lookback
@@ -131,6 +160,7 @@ class SMCHazamCandle(Strategy):
         self.proximal_fraction = proximal_fraction
         self.touch_buffer_atr_mult = touch_buffer_atr_mult
         self.stop_buffer_atr_mult = stop_buffer_atr_mult
+        self.min_stop_atr_mult = min_stop_atr_mult
         self.reward_risk = reward_risk
         self.require_liquidity_sweep = require_liquidity_sweep
         self.sweep_atr_mult = sweep_atr_mult
@@ -140,7 +170,9 @@ class SMCHazamCandle(Strategy):
         self.allow_short = allow_short
         self.long_zone_touch_limit = long_zone_touch_limit
         self.short_zone_touch_minimum = short_zone_touch_minimum
+        self.zone_cooldown_minutes = zone_cooldown_minutes
         self._zone_touch_counts: dict = {}
+        self._zone_last_signal_time: dict = {}
         self.require_reaction_candle = require_reaction_candle
         self.require_directional_close = require_directional_close
 
@@ -196,6 +228,23 @@ class SMCHazamCandle(Strategy):
         count = self._zone_touch_counts.get(key, 0) + 1
         self._zone_touch_counts[key] = count
         return count
+
+    def _zone_on_cooldown(self, zone_low: float, zone_high: float, direction: str,
+                           now: pd.Timestamp) -> bool:
+        """Diagnosed 2026-08-26 from real XAUUSD trade data: 315 trades
+        came from only 28 unique zones (one alone fired 44 times), with
+        61% of same-zone repeat trades landing within 30 minutes of the
+        previous one - rapid-fire churn on a hovering price, not a
+        directional touch-count pattern (win rate showed no clean trend
+        by touch number, unlike gold_1's real asymmetry). A simple
+        cooldown between signals on the same zone directly targets
+        that churn instead of guessing a "good" touch number."""
+        key = (round(float(zone_low), 4), round(float(zone_high), 4), direction)
+        last = self._zone_last_signal_time.get(key)
+        if last is not None and (now - last) < pd.Timedelta(minutes=self.zone_cooldown_minutes):
+            return True
+        self._zone_last_signal_time[key] = now
+        return False
 
     def _generate(self, df: pd.DataFrame, symbol: str, *, structure_df: pd.DataFrame,
                   structure_timeframe: str) -> Optional[Signal]:
@@ -254,8 +303,20 @@ class SMCHazamCandle(Strategy):
                 touch_number = self._bump_zone_touch(zone_low, zone_high, "up")
                 if touch_number > self.long_zone_touch_limit:
                     return None
+                if self._zone_on_cooldown(zone_low, zone_high, "up", pd.Timestamp(df.index[-1])):
+                    return None
                 entry = float(cur["close"])
                 sl = zone_low - self.stop_buffer_atr_mult * cur_atr
+                # Floor the stop distance in ATR terms - diagnosed
+                # 2026-08-26 from real USDJPY trade data: when price is
+                # already hovering right at the zone edge, entry and
+                # the zone-based stop can end up only a couple of pips
+                # apart, smaller than realistic spread+slippage cost
+                # alone, which guarantees a loss regardless of
+                # direction. Widening (never tightening) to at least
+                # min_stop_atr_mult*ATR keeps the same signals but
+                # fixes the risk sizing.
+                sl = min(sl, entry - self.min_stop_atr_mult * cur_atr)
                 if sl >= entry:
                     return None
                 tp = entry + self.reward_risk * (entry - sl)
@@ -290,8 +351,11 @@ class SMCHazamCandle(Strategy):
                 touch_number = self._bump_zone_touch(zone_low, zone_high, "down")
                 if touch_number < self.short_zone_touch_minimum:
                     return None
+                if self._zone_on_cooldown(zone_low, zone_high, "down", pd.Timestamp(df.index[-1])):
+                    return None
                 entry = float(cur["close"])
                 sl = zone_high + self.stop_buffer_atr_mult * cur_atr
+                sl = max(sl, entry + self.min_stop_atr_mult * cur_atr)
                 if sl <= entry:
                     return None
                 tp = entry - self.reward_risk * (sl - entry)
