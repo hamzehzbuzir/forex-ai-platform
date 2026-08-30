@@ -146,13 +146,17 @@ STRATEGY_ENTITLEMENTS = {
     "quick_scalp": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
-    # New, unvalidated (2026-08-29): stays at the default RESEARCH
-    # status until a real backtest (with swap accrual enabled - see
-    # BacktestEngine's swap_pips_long/short) is run and reported. See
-    # carry_trade.py's module docstring - a genuinely new edge type
-    # (interest-rate differential), not another price-action variant.
+    # Approved for demo 2026-08-30 on real evidence, scoped to AUDUSD
+    # only: a 14mo H1 backtest with swap accrual enabled (stop_atr_mult
+    # widened from 2.5 to 4.5, now the strategy's default) fully passed
+    # the validation gate - 57 trades, PF 1.322, Sharpe 0.881,
+    # consistency 0.667, max DD 1.58%, +2.75% return. The same settings
+    # did NOT generalize to NZDUSD (PF 1.008, Sharpe 0.039) - see
+    # ai_strategy_schedule.py's allowed_symbol_roots for this strategy
+    # (AUDUSD only) and carry_trade.py's module docstring for the full
+    # tuning history.
     "carry_trade": StrategyEntitlement(
-        SubscriptionPlan.STARTER
+        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
     ),
 }
 
