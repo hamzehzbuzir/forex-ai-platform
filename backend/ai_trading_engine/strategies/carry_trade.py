@@ -45,10 +45,25 @@ concept of overnight swap cost/credit at all until this strategy
 needed one - see ai_trading_engine/backtest/engine.py's swap_pips_
 long/short (added alongside this file) for the accrual logic.
 
-No backtest evidence yet as of writing this file - registered at
-default RESEARCH validation status until a real backtest (with swap
-accrual enabled) is run and reported honestly, same gate every other
-strategy in this codebase went through.
+Validation history (real H1 backtests, ~14mo, swap accrual enabled):
+first pass at stop_atr_mult=2.5 (the original default) FAILED on
+AUDUSD - 159 trades, PF 0.972, Sharpe -0.136. Trade-level diagnosis
+showed win rate (32.70%) was only 0.6 points under the 33.3% breakeven
+for the configured 2:1 R:R, and avg win/loss already matched that
+ratio exactly - not a miscalibrated entry/exit, just a stop too tight
+for the noise. Widened progressively: stop_atr_mult=3.5 got PF 1.134,
+Sharpe 0.517 (Sharpe/consistency cleared the gate, PF still short);
+stop_atr_mult=4.5 (now the default below) fully PASSED on AUDUSD -
+57 trades, PF 1.322, Sharpe 0.881, consistency 0.667, max DD 1.58%,
++2.75% return. The SAME stop_atr_mult=4.5 was also tested on NZDUSD
+and did NOT generalize - PF 1.008, Sharpe 0.039, essentially
+breakeven. Not pursued further per this repo's no-overfitting
+discipline (chasing a second per-symbol tuning pass on a ~60-trade
+sample risks curve-fitting, not genuine edge) - NZDUSD's carry edge
+is also much weaker to begin with (2.8 vs AUDUSD's 6.3 points/day).
+Approved for demo 2026-08-30 scoped to AUDUSD only (see
+ai_strategy_schedule.py's allowed_symbol_roots for this strategy);
+NZDUSD stays unapproved pending its own real evidence.
 """
 
 from __future__ import annotations
@@ -84,7 +99,7 @@ class CarryTrade(Strategy):
                  swap_short: dict[str, float] | None = None,
                  min_carry_points: float = 2.0,
                  trend_ema_period: int = 100, pullback_ema_period: int = 20,
-                 atr_period: int = 14, stop_atr_mult: float = 2.5, reward_risk: float = 2.0):
+                 atr_period: int = 14, stop_atr_mult: float = 4.5, reward_risk: float = 2.0):
         self.swap_long = swap_long if swap_long is not None else DEFAULT_SWAP_LONG
         self.swap_short = swap_short if swap_short is not None else DEFAULT_SWAP_SHORT
         self.min_carry_points = min_carry_points

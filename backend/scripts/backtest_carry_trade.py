@@ -47,7 +47,8 @@ def rates_to_frame(rates) -> pd.DataFrame:
     return frame.set_index("timestamp").sort_index()
 
 
-def run_one(symbol: str) -> None:
+def run_one(symbol: str, strategy_kwargs: dict | None = None, suffix: str = "") -> None:
+    strategy_kwargs = strategy_kwargs or {}
     if not mt5.initialize():
         raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}")
     try:
@@ -96,6 +97,7 @@ def run_one(symbol: str) -> None:
     strategy = CarryTrade(
         swap_long={symbol: info.swap_long},
         swap_short={symbol: info.swap_short},
+        **strategy_kwargs,
     )
     engine = BacktestEngine(config)
 
@@ -123,7 +125,7 @@ def run_one(symbol: str) -> None:
     if len(trades):
         total_swap = trades["swap_accrued"].sum() if "swap_accrued" in trades.columns else float("nan")
         print(f"Total swap accrued across all trades: ${total_swap:.2f}")
-        out_path = Path(__file__).resolve().parent / f"carry_trade_backtest_trades_{symbol}.csv"
+        out_path = Path(__file__).resolve().parent / f"carry_trade_backtest_trades_{symbol}{suffix}.csv"
         trades.to_csv(out_path)
         print(f"Trades written to {out_path}")
 
@@ -134,8 +136,31 @@ def main():
         if arg.startswith("--symbol="):
             symbols = [arg.split("=", 1)[1]]
 
+    strategy_kwargs = {}
+    suffix = ""
+    if "--wider-stop" in sys.argv:
+        # Diagnosed 2026-08-30 from real AUDUSD trade data (159 trades):
+        # win rate (32.7%) is only 0.6 points under the 33.3% breakeven
+        # for the configured 2:1 R:R, and avg win/loss ($14.17/-$7.08)
+        # already matches that ratio exactly - exits aren't miscalibrated,
+        # entries are just barely short of breakeven. Widening the stop
+        # (keeping the 2:1 ratio fixed, so target widens proportionally)
+        # tests whether trades are getting stopped out by ordinary
+        # pullback noise just before reversing back in favor.
+        strategy_kwargs["stop_atr_mult"] = 3.5
+        suffix = "_wider_stop"
+
+    for arg in sys.argv:
+        # Explicit override to test intermediate/further values along
+        # the same real, working axis --wider-stop found (2.5 -> 3.5
+        # took PF 0.972 -> 1.134, Sharpe/consistency both cleared the
+        # gate - only PF is still short).
+        if arg.startswith("--stop-atr-mult="):
+            strategy_kwargs["stop_atr_mult"] = float(arg.split("=", 1)[1])
+            suffix = f"_stop{arg.split('=', 1)[1]}".replace(".", "")
+
     for symbol in symbols:
-        run_one(symbol)
+        run_one(symbol, strategy_kwargs, suffix=suffix)
 
 
 if __name__ == "__main__":

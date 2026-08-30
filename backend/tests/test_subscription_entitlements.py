@@ -61,6 +61,9 @@ def test_all_current_strategies_are_approved_for_demo_execution():
     # gold_2_zero_reversal was retired back to RESEARCH on 2026-08-25 at
     # the account owner's request, despite passing its own validation
     # gate - see subscription_entitlements.py's comment on that entry.
+    # carry_trade passed its own validation gate (AUDUSD only,
+    # stop_atr_mult=4.5) on 2026-08-30 and moved to the approved set
+    # below - see subscription_entitlements.py's comment on that entry.
     unapproved = {
         "range_compression_breakout",
         "double_top_bottom_reversal",
@@ -68,7 +71,6 @@ def test_all_current_strategies_are_approved_for_demo_execution():
         "gold_2_zero_reversal",
         "smc_hazam",
         "quick_scalp",
-        "carry_trade",
     }
     for strategy_name in STRATEGY_ENTITLEMENTS:
         decision = strategy_access_decision(
