@@ -118,19 +118,21 @@ STRATEGY_ENTITLEMENTS = {
     "fx_ema_rsi_atr_scalper": StrategyEntitlement(
         SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
     ),
-    # Retired from demo execution 2026-08-25, at the account owner's
-    # explicit request. Passed the full validation gate on 2026-08-24
-    # after a 7-step evidence-based tuning arc (short-only, light
-    # confirmation, skip first zone touch, 1.3:1 target, tighter stop -
-    # 72 trades/14mo, PF 1.238, Sharpe 1.022, consistency 0.833, max DD
-    # 2.00%; see Gold2ZeroReversal's own docstring in
-    # gold_supply_demand.py for the full step-by-step history) - that
-    # result stands and is not being walked back, but the margin over
-    # the PF 1.20 gate was thin, and 0 live trades had executed as of
-    # retirement, so nothing about this pause is walking back an active
-    # position. gold_1 remains approved and unaffected.
+    # Re-approved for demo 2026-09-02 at the account owner's request,
+    # on the strength of its own already-standing validation evidence -
+    # it passed the full gate on 2026-08-24 after a 7-step evidence-based
+    # tuning arc (short-only, light confirmation, skip first zone touch,
+    # 1.3:1 target, tighter stop - 72 trades/14mo, PF 1.238, Sharpe
+    # 1.022, consistency 0.833, max DD 2.00%; see Gold2ZeroReversal's own
+    # docstring in gold_supply_demand.py for the full history). It had
+    # been paused from live execution 2026-08-25 as a precaution, not
+    # for any performance reason, and had 0 live trades at the time -
+    # so nothing is being walked back by resuming it. Caveat that stands:
+    # the margin over the PF 1.20 gate is thin (1.238), so this one is
+    # worth watching more closely than gold_1 (PF 1.32) once real live
+    # trades start landing.
     "gold_2_zero_reversal": StrategyEntitlement(
-        SubscriptionPlan.STARTER
+        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
     ),
     # New, unvalidated (2026-08-25): stays at the default RESEARCH status
     # until a real multi-symbol backtest passes the same gate every
