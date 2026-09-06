@@ -37,8 +37,22 @@ from ai_trading_engine.strategies.carry_trade import CarryTrade
 DEFAULT_SYMBOLS = ["AUDUSD", "NZDUSD"]
 H1_COUNT = 10_000  # ~14 months of H1 candles
 
-PIP_SIZE = {"XAUUSD": 0.10, "USDJPY": 0.01}
+PIP_SIZE = {"XAUUSD": 0.10}
 DEFAULT_PIP_SIZE = 0.0001
+JPY_PIP_SIZE = 0.01
+
+
+def pip_size_for(symbol: str) -> float:
+    """Any JPY-quoted pair is 0.01, not just USDJPY.
+
+    Added 2026-09-06 when this script was pointed at cross pairs for the
+    first time: the old dict listed USDJPY explicitly, so AUDJPY (and
+    every other JPY cross) would silently have fallen back to 0.0001 and
+    reported pip figures 100x too large.
+    """
+    if symbol.upper().endswith("JPY"):
+        return JPY_PIP_SIZE
+    return PIP_SIZE.get(symbol, DEFAULT_PIP_SIZE)
 
 
 def rates_to_frame(rates) -> pd.DataFrame:
@@ -68,7 +82,7 @@ def run_one(symbol: str, strategy_kwargs: dict | None = None, suffix: str = "") 
     print(f"{symbol} live swap: long={info.swap_long:.2f} points ({swap_pips_long:.2f} pips/day), "
           f"short={info.swap_short:.2f} points ({swap_pips_short:.2f} pips/day)")
 
-    pip_size = PIP_SIZE.get(symbol, DEFAULT_PIP_SIZE)
+    pip_size = pip_size_for(symbol)
     config = BacktestConfig(
         initial_balance=3_000.0,
         spread_pips=2.0,

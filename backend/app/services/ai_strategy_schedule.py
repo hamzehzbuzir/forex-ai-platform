@@ -50,10 +50,20 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
         primary_timeframe="H1",
         context_timeframes=("H4",),
     ),
+    # Explicitly scoped 2026-09-06. This entry had no symbol restriction,
+    # which was harmless while the runner watched only majors - but the
+    # watchlist is now growing with cross pairs added for carry_trade,
+    # and an unrestricted entry would silently start trading symbols this
+    # strategy has never been measured on. These six are exactly the
+    # symbols it was validated across (74 trades, PF 1.252, Sharpe-
+    # equivalent expectancy +0.163R, through the real live SL/TP path -
+    # see scripts/backtest_precision_sl_tp.py). Widen this list only
+    # after a symbol has its own passing result.
     "macd_momentum": StrategySchedule(
         strategy_name="macd_momentum",
         primary_timeframe="M15",
         context_timeframes=("H1",),
+        allowed_symbol_roots=("EURUSD", "GBPUSD", "USDJPY", "USDCAD", "AUDUSD", "XAUUSD"),
     ),
     "rsi_bollinger_mean_reversion": StrategySchedule(
         strategy_name="rsi_bollinger_mean_reversion",
@@ -189,19 +199,32 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
     # (SUPPORTED_RUNNER_TIMEFRAMES); H4 context is declared to satisfy
     # the schedule but not actually used by the strategy's own logic
     # (same pattern as quick_scalp).
-    # Scoped to AUDUSD ONLY as of 2026-08-30 (narrowed from AUDUSD/
-    # NZDUSD): a real 14mo backtest at stop_atr_mult=4.5 (see carry_
-    # trade.py's module docstring for the full tuning history) fully
-    # passed the validation gate on AUDUSD (57 trades, PF 1.322, Sharpe
-    # 0.881) but the SAME settings did not generalize to NZDUSD (PF
-    # 1.008, Sharpe 0.039 - essentially breakeven). NZDUSD stays out of
-    # live rotation until it has its own real evidence, not a forced
-    # re-tune of one small sample.
+    # Symbol scope is earned per symbol, never assumed: AUDUSD passed on
+    # 2026-08-30 at stop_atr_mult=4.5 (57 trades, PF 1.322, Sharpe 0.881)
+    # while NZDUSD failed the identical settings (PF 1.008), so NZDUSD
+    # was dropped rather than re-tuned.
+    #
+    # Widened 2026-09-06 after checking real MT5 swap rates across 22
+    # cross pairs and finding seven with genuine positive carry, several
+    # stronger than AUDUSD's +6.3 points/day. All seven were backtested
+    # at the same stop_atr_mult=4.5 over ~14 months of real H1 history;
+    # two passed the full gate outright, and both beat AUDUSD:
+    #
+    #   GBPAUD  38 trades  PF 1.686  Sharpe 1.073  +5.81%   <- added
+    #   AUDJPY  44 trades  PF 1.539  Sharpe 1.019  +4.17%   <- added
+    #   AUDUSD  57 trades  PF 1.322  Sharpe 0.881  +2.75%
+    #   EURAUD  23 trades  PF 2.036 - best PF of all, but under the
+    #           30-trade minimum, so it stays out until it has the sample
+    #   AUDCAD (0.985), AUDCHF (0.885), EURNZD (0.684), GBPNZD (0.646)
+    #           all failed and stay out.
+    #
+    # Note the pattern: strong carry alone does not make a symbol
+    # tradeable here - AUDCHF has more carry than AUDJPY and still loses.
     "carry_trade": StrategySchedule(
         strategy_name="carry_trade",
         primary_timeframe="H1",
         context_timeframes=("H4",),
-        allowed_symbol_roots=("AUDUSD",),
+        allowed_symbol_roots=("AUDUSD", "GBPAUD", "AUDJPY"),
     ),
 }
 

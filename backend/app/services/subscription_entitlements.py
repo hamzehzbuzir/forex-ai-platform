@@ -71,8 +71,26 @@ STRATEGY_ENTITLEMENTS = {
     "gold_scalp_video_strategy": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
+    # Retired from demo execution 2026-09-06, four days after being kept
+    # on numbers that turned out to be inflated. The 2026-09-02 sweep
+    # that justified keeping it (PF 1.372) did not model two live gates:
+    # the market-regime filter and the zone-distance recheck. With both
+    # modelled, real PF is 1.040 - marginally profitable, but under the
+    # 1.20 gate that exists precisely to cover costs a backtest doesn't
+    # capture. Widening max_zone_distance_atr to 1.00 was tested as a
+    # rescue: it tripled trade count (62 -> 203) and barely moved profit
+    # factor (1.040 -> 1.069), still under the gate, and did nothing for
+    # the real symptom - 61% of losers still died within 10 minutes, on
+    # an 8-pip average stop.
+    #
+    # Root cause, confirmed across both zone_confirmation strategies:
+    # requiring the live quote to sit within max_zone_distance_atr of the
+    # level means only entries glued to that level ever execute, and a
+    # stop derived from the same level is then necessarily tiny. Compare
+    # macd_momentum, which is not zone-confirmation: 56-pip average stop,
+    # zero losers dead inside 10 minutes, PF 1.252.
     "rsi_bollinger_mean_reversion": StrategyEntitlement(
-        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
+        SubscriptionPlan.STARTER
     ),
     "macd_momentum": StrategyEntitlement(
         SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"

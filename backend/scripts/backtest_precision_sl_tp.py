@@ -17,17 +17,23 @@ the stop actually used live. Six of the nine currently-approved
 strategies run through that path, and four of those six have no
 documented backtest evidence of any kind.
 
-This script reproduces the live sequence exactly: strategy signal ->
-live ask/bid entry -> build_precision_sl_tp_plan() on trailing primary +
-context candles -> the runner's own MIN_RISK_REWARD and
-MAX_SPREAD_STOP_FRACTION gates -> bar-by-bar forward walk to SL or TP,
-no lookahead.
+This script reproduces the live sequence: strategy signal -> market
+regime gate -> live ask/bid entry -> live zone-distance recheck (for
+zone_confirmation strategies) -> build_precision_sl_tp_plan() on
+trailing primary + context candles -> the runner's own MIN_RISK_REWARD
+and MAX_SPREAD_STOP_FRACTION gates -> bar-by-bar forward walk to SL or
+TP, no lookahead.
 
-Known simplification: strategies exposing generate_signal_with_context()
-(support_resistance_rejection, adaptive_multi_timeframe_breakout) are
-called through the plain generate_signal() base contract here, so their
-live context-aware filtering is not reproduced - their real live signal
-count may be lower than this script's.
+Known simplifications, both of which make this script's trade counts an
+UPPER bound on what the live account would take:
+  - strategies exposing generate_signal_with_context() (support_
+    resistance_rejection, adaptive_multi_timeframe_breakout) are called
+    through the plain generate_signal() base contract, so their live
+    context-aware filtering is not reproduced;
+  - the live account also allows only one open position per symbol
+    across every strategy combined, and blocks all AI orders outright
+    while any manual position is open. Neither is modelled here, since
+    both depend on account state rather than on the strategy.
 
 Variants:
   BASELINE  - production logic, unmodified
@@ -51,14 +57,18 @@ from __future__ import annotations
 
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import MetaTrader5 as mt5
+import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.services.ai_strategy_schedule import STRATEGY_SCHEDULES, validate_live_zone_entry
 from app.services.precision_sl_tp import build_precision_sl_tp_plan
+from ai_trading_engine.indicators.technical import adx, atr
 from ai_trading_engine.strategies.adaptive_multi_timeframe_breakout import (
     AdaptiveMultiTimeframeBreakout,
 )
@@ -118,12 +128,44 @@ STRATEGIES = {
 }
 
 SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "USDCAD", "AUDUSD", "XAUUSD"]
+# Cross pairs, evaluated 2026-09-06 as candidates for widening the
+# runner's watchlist. Every JPY-quoted pair needs the 0.01 pip size.
+CROSS_SYMBOLS = ["EURJPY", "GBPJPY", "AUDJPY", "EURGBP", "EURAUD", "GBPAUD", "AUDCAD", "AUDNZD"]
+
+
+ADX_TREND_THRESHOLD = 22.0
+VOL_HIGH_PCT = 0.8
+VOL_LOW_PCT = 0.2
+REGIME_LOOKBACK = 250
 
 
 def rates_to_frame(rates) -> pd.DataFrame:
     frame = pd.DataFrame(rates)
     frame["timestamp"] = pd.to_datetime(frame["time"], unit="s", utc=True)
     return frame.set_index("timestamp").sort_index()
+
+
+def classify_series(df: pd.DataFrame) -> pd.Series:
+    """Vectorised RegimeClassifier, computed once for the whole series.
+
+    Calling RegimeClassifier.classify() per signal recomputes four
+    indicators over a 400-bar window every time; at ~40k signals per
+    symbol that alone made a full sweep take over an hour and balloon to
+    18GB. This is the same trick scripts/check_regime_distribution.py
+    already uses: .rolling(lookback).rank(pct=True) is mathematically
+    the "fraction of the trailing window <= current value" the real
+    classifier computes, and the assignment order below reproduces its
+    volatile-first priority. Still strictly trailing, so no lookahead.
+    """
+    adx_series = adx(df, 14)
+    atr_series = atr(df, 14)
+    atr_pct = atr_series.rolling(REGIME_LOOKBACK).rank(pct=True)
+
+    regime = pd.Series("ranging", index=df.index)
+    regime[atr_pct <= VOL_LOW_PCT] = "quiet"
+    regime[adx_series >= ADX_TREND_THRESHOLD] = "trending"
+    regime[atr_pct >= VOL_HIGH_PCT] = "volatile"  # last write wins, matching the real priority
+    return regime
 
 
 def candles_from_df(df: pd.DataFrame) -> list[dict]:
@@ -155,6 +197,7 @@ def run_symbol(
     strategy_name: str,
     floor_mult: float | None,
     max_stop: float | None = None,
+    zone_mult: float | None = None,
 ) -> dict:
     strategy, primary_tf, context_tf = STRATEGIES[strategy_name]
     primary, context = load_frames(symbol, primary_tf, context_tf)
@@ -163,7 +206,7 @@ def run_symbol(
     if primary is None or len(primary) == 0:
         return empty
 
-    pip_size = PIP_SIZE.get(symbol, DEFAULT_PIP_SIZE)
+    pip_size = 0.01 if symbol.upper().endswith("JPY") else PIP_SIZE.get(symbol, DEFAULT_PIP_SIZE)
     spread_price = ASSUMED_SPREAD_PIPS.get(symbol, DEFAULT_SPREAD_PIPS) * pip_size
     minutes_per_bar = MINUTES_PER_BAR[primary_tf]
 
@@ -174,8 +217,46 @@ def run_symbol(
     # ambiguous between "the strategy never signals" and "it signals
     # constantly but the precision plan rejects every one" - which are
     # completely different problems.
-    counters: dict[str, int] = {"signals": 0, "rr_gate": 0, "spread_gate": 0, "no_exit": 0}
+    counters: dict[str, int] = {
+        "signals": 0,
+        "regime_gate": 0,
+        "zone_gate": 0,
+        "rr_gate": 0,
+        "spread_gate": 0,
+        "no_exit": 0,
+    }
     reject_reasons: dict[str, int] = {}
+
+    schedule = STRATEGY_SCHEDULES[strategy_name]
+    if zone_mult is not None and schedule.trigger_kind == "zone_confirmation":
+        # The zone gate demands the live quote sit within
+        # max_zone_distance_atr of the level. Measured 2026-09-06: that
+        # is what makes zone_confirmation strategies take only entries
+        # glued to the level, which in turn makes their structural stop
+        # tiny (rsi_bollinger 6.4 pips avg, 32/51 losers dead inside 10
+        # minutes; macd_momentum, not a zone strategy, averages 56 pips
+        # and loses none that fast). This override tests whether
+        # loosening it breaks that adverse selection.
+        schedule = replace(schedule, max_zone_distance_atr=zone_mult)
+    suitable = set(getattr(strategy, "suitable_regimes", ()) or ())
+
+    # Everything below is precomputed once per symbol. The previous
+    # version did all of this per candidate - per-signal regime
+    # classification, a fresh .to_dict() per signal, and .iloc[j] row
+    # access during the exit scan - which is what made a sweep take
+    # over an hour.
+    regimes = classify_series(primary).to_numpy() if suitable else None
+    all_candles = primary[["open", "high", "low", "close"]].to_dict("records")
+    highs = primary["high"].to_numpy()
+    lows = primary["low"].to_numpy()
+    closes = primary["close"].to_numpy()
+    index = primary.index
+
+    context_candles_all: list[dict] = []
+    context_index = None
+    if context is not None and len(context):
+        context_candles_all = context[["open", "high", "low", "close"]].to_dict("records")
+        context_index = context.index
 
     i = min_bars
     while i < n - 1:
@@ -188,16 +269,44 @@ def run_symbol(
 
         counters["signals"] += 1
 
+        # Live, ai_engine_adapter.py classifies the regime BEFORE calling
+        # generate_signal and skips the strategy entirely on a mismatch.
+        # Checking it after the signal instead yields the identical trade
+        # set, since both conditions have to hold either way - only the
+        # "raw signals" counter reads differently.
+        if regimes is not None and regimes[i] not in suitable:
+            counters["regime_gate"] += 1
+            i += 1
+            continue
+
         direction = "long" if signal.direction == Direction.LONG else "short"
-        entry_close = float(df_slice["close"].iloc[-1])
         half_spread = spread_price / 2.0
-        entry = entry_close + half_spread if direction == "long" else entry_close - half_spread
+        entry = closes[i] + half_spread if direction == "long" else closes[i] - half_spread
+
+        # Zone-confirmation strategies get re-checked against the live
+        # quote: the zone has to still be within reach when the order is
+        # actually about to go out. signal.meta carries exactly the
+        # indicator values this needs (bb_lower/bb_upper/level + atr).
+        zone_ok, _, _, _ = validate_live_zone_entry(
+            schedule=schedule,
+            direction=direction,
+            indicators=signal.meta,
+            live_entry=entry,
+            spread_price=spread_price,
+        )
+        if not zone_ok:
+            counters["zone_gate"] += 1
+            i += 1
+            continue
 
         context_candles: list[dict] = []
-        if context is not None and len(context):
-            ctx_slice = context[context.index <= df_slice.index[-1]]
-            if len(ctx_slice):
-                context_candles = candles_from_df(ctx_slice.tail(LOOKBACK))
+        if context_index is not None:
+            # searchsorted instead of a boolean mask over the whole
+            # context frame: same "everything at or before this bar"
+            # slice, without rescanning it on every signal.
+            cutoff = int(context_index.searchsorted(index[i], side="right"))
+            if cutoff:
+                context_candles = context_candles_all[max(0, cutoff - LOOKBACK) : cutoff]
 
         plan_kwargs = {}
         if max_stop is not None:
@@ -207,7 +316,7 @@ def run_symbol(
             strategy=strategy_name,
             direction=direction,
             entry=entry,
-            primary_candles=candles_from_df(df_slice.tail(LOOKBACK)),
+            primary_candles=all_candles[max(0, i + 1 - LOOKBACK) : i + 1],
             context_candles=context_candles,
             spread_price=spread_price,
             **plan_kwargs,
@@ -242,20 +351,26 @@ def run_symbol(
             i += 1
             continue
 
-        exit_idx = None
-        exit_reason = None
-        for j in range(i + 1, n):
-            bar = primary.iloc[j]
-            hit_sl = bar["low"] <= sl if direction == "long" else bar["high"] >= sl
-            hit_tp = bar["high"] >= tp if direction == "long" else bar["low"] <= tp
-            # Conservative tie-break: if a single bar spans both levels,
-            # assume the stop was reached first.
-            if hit_sl:
-                exit_idx, exit_reason = j, "sl"
-                break
-            if hit_tp:
-                exit_idx, exit_reason = j, "tp"
-                break
+        # Vectorised first-touch search over numpy slices. The row-at-a-
+        # time pandas version this replaces was the single slowest part
+        # of the whole sweep. Conservative tie-break preserved: a bar
+        # spanning both levels counts as the stop.
+        if direction == "long":
+            sl_hits = np.flatnonzero(lows[i + 1 :] <= sl)
+            tp_hits = np.flatnonzero(highs[i + 1 :] >= tp)
+        else:
+            sl_hits = np.flatnonzero(highs[i + 1 :] >= sl)
+            tp_hits = np.flatnonzero(lows[i + 1 :] <= tp)
+
+        first_sl = sl_hits[0] if sl_hits.size else None
+        first_tp = tp_hits[0] if tp_hits.size else None
+
+        if first_sl is None and first_tp is None:
+            exit_idx, exit_reason = None, None
+        elif first_tp is None or (first_sl is not None and first_sl <= first_tp):
+            exit_idx, exit_reason = i + 1 + int(first_sl), "sl"
+        else:
+            exit_idx, exit_reason = i + 1 + int(first_tp), "tp"
 
         if exit_idx is None:
             counters["no_exit"] += 1
@@ -290,6 +405,8 @@ def summarize(strategy_name: str, results: list[dict]) -> dict:
     all_trades = [t for r in results for t in r["trades"]]
 
     signals = sum(r["counters"]["signals"] for r in results)
+    regime_gate = sum(r["counters"]["regime_gate"] for r in results)
+    zone_gate = sum(r["counters"]["zone_gate"] for r in results)
     rr_gate = sum(r["counters"]["rr_gate"] for r in results)
     spread_gate = sum(r["counters"]["spread_gate"] for r in results)
     merged_rejects: dict[str, int] = {}
@@ -299,11 +416,13 @@ def summarize(strategy_name: str, results: list[dict]) -> dict:
 
     print(f"\n=== {strategy_name} ===")
     print(f"Raw strategy signals   : {signals}")
+    if regime_gate or zone_gate:
+        print(f"Rejected by live gates : regime={regime_gate}, zone distance={zone_gate}")
     if merged_rejects:
         top = sorted(merged_rejects.items(), key=lambda kv: -kv[1])
         print("Rejected by SL/TP plan : " + ", ".join(f"{k}={v}" for k, v in top))
     if rr_gate or spread_gate:
-        print(f"Rejected by live gates : RR<1.5={rr_gate}, spread/stop>15%={spread_gate}")
+        print(f"Rejected post-plan     : RR<1.5={rr_gate}, spread/stop>15%={spread_gate}")
     print(f"Trades that executed   : {len(all_trades)}")
 
     if not all_trades:
@@ -342,6 +461,8 @@ def main():
     args = sys.argv[1:]
     floor_mult = None
     max_stop = None
+    zone_mult = None
+    use_crosses = "--crosses" in args
     symbol_filter = None
     strategy_filter = None
     for arg in args:
@@ -349,6 +470,8 @@ def main():
             floor_mult = float(arg.split("=", 1)[1])
         elif arg.startswith("--max-stop="):
             max_stop = float(arg.split("=", 1)[1])
+        elif arg.startswith("--zone="):
+            zone_mult = float(arg.split("=", 1)[1])
         elif arg.startswith("--symbol="):
             symbol_filter = arg.split("=", 1)[1]
         elif arg.startswith("--strategy="):
@@ -357,6 +480,8 @@ def main():
     parts = []
     if max_stop is not None:
         parts.append(f"max_stop_median_range={max_stop} (default 1.75)")
+    if zone_mult is not None:
+        parts.append(f"max_zone_distance_atr={zone_mult} (default 0.35)")
     if floor_mult is not None:
         parts.append(f"floor={floor_mult}x median range")
     label = " + ".join(parts) if parts else "BASELINE (production logic, unmodified)"
@@ -369,9 +494,9 @@ def main():
         primary_tf = STRATEGIES[strategy_name][1]
         print(f"\n--- {strategy_name} ({primary_tf}) ---")
         results = []
-        for symbol in [symbol_filter] if symbol_filter else SYMBOLS:
+        for symbol in [symbol_filter] if symbol_filter else (CROSS_SYMBOLS if use_crosses else SYMBOLS):
             started = time.perf_counter()
-            result = run_symbol(symbol, strategy_name, floor_mult, max_stop)
+            result = run_symbol(symbol, strategy_name, floor_mult, max_stop, zone_mult)
             print(
                 f"  {symbol}: {len(result['trades'])} trades "
                 f"from {result['n_bars']:,} {primary_tf} bars "
