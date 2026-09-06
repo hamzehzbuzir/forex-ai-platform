@@ -58,19 +58,30 @@ def test_all_current_strategies_are_approved_for_demo_execution():
     # gold_scalp_video_strategy was retired back to RESEARCH on
     # 2026-08-24 (real live evidence: 87 trades, PF 0.306, -$392.38 -
     # see subscription_entitlements.py's comment on that entry).
-    # gold_2_zero_reversal was retired back to RESEARCH on 2026-08-25 at
-    # the account owner's request, despite passing its own validation
-    # gate - see subscription_entitlements.py's comment on that entry.
     # carry_trade passed its own validation gate (AUDUSD only,
     # stop_atr_mult=4.5) on 2026-08-30 and moved to the approved set
     # below - see subscription_entitlements.py's comment on that entry.
+    # gold_2_zero_reversal was paused 2026-08-25 and resumed 2026-09-02
+    # at the account owner's request; its 2026-08-24 validation pass
+    # stood the whole time - see that entry's comment.
+    # ema_trend_following, support_resistance_rejection,
+    # volatility_squeeze_breakout and adaptive_multi_timeframe_breakout
+    # were retired 2026-09-02 after the first backtest ever run against
+    # their real live SL/TP path (precision_sl_tp.py) showed all four
+    # losing; fx_ema_rsi_atr_scalper was retired the same day, its
+    # negative evidence having stood since 2026-08-21. See each entry's
+    # comment in subscription_entitlements.py.
     unapproved = {
         "range_compression_breakout",
         "double_top_bottom_reversal",
         "gold_scalp_video_strategy",
-        "gold_2_zero_reversal",
         "smc_hazam",
         "quick_scalp",
+        "ema_trend_following",
+        "support_resistance_rejection",
+        "volatility_squeeze_breakout",
+        "adaptive_multi_timeframe_breakout",
+        "fx_ema_rsi_atr_scalper",
     }
     for strategy_name in STRATEGY_ENTITLEMENTS:
         decision = strategy_access_decision(

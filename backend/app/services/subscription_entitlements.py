@@ -77,17 +77,36 @@ STRATEGY_ENTITLEMENTS = {
     "macd_momentum": StrategyEntitlement(
         SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
     ),
+    # The four entries below were retired from demo execution 2026-09-02
+    # on the first real evidence any of them has ever had. They run
+    # through precision_sl_tp.py, which rebuilds their SL/TP live and had
+    # never been backtested at all - so their original approvals rested
+    # on nothing that reflected live behaviour. backend/scripts/backtest_
+    # precision_sl_tp.py now reproduces that exact path; across 6 symbols
+    # and real broker spreads all four lose money, at the current
+    # max_stop_median_range and at a widened 3.00 alike:
+    #
+    #   support_resistance_rejection       PF 0.932 / 0.920  (2176 trades)
+    #   volatility_squeeze_breakout        PF 0.752 / 0.819  (  94 trades)
+    #   adaptive_multi_timeframe_breakout  PF 0.739 / 0.813  (  68 trades)
+    #   ema_trend_following                PF 0.220 / 0.171  (   8 trades)
+    #
+    # ema_trend_following is the worst of the four and effectively inert
+    # besides: 454 raw signals over 14 months produced 8 executed trades,
+    # because 85% were rejected as STOP_TOO_FAR_WAIT_OR_REJECT.
+    # rsi_bollinger_mean_reversion and macd_momentum went through the
+    # same sweep and passed, so they stay approved above.
     "volatility_squeeze_breakout": StrategyEntitlement(
-        SubscriptionPlan.PRO, validation_status="APPROVED_FOR_DEMO"
+        SubscriptionPlan.PRO
     ),
     "ema_trend_following": StrategyEntitlement(
-        SubscriptionPlan.PRO, validation_status="APPROVED_FOR_DEMO"
+        SubscriptionPlan.PRO
     ),
     "support_resistance_rejection": StrategyEntitlement(
-        SubscriptionPlan.ULTIMATE, validation_status="APPROVED_FOR_DEMO"
+        SubscriptionPlan.ULTIMATE
     ),
     "adaptive_multi_timeframe_breakout": StrategyEntitlement(
-        SubscriptionPlan.ULTIMATE, validation_status="APPROVED_FOR_DEMO"
+        SubscriptionPlan.ULTIMATE
     ),
     # New, unvalidated: stays at the default RESEARCH status (no
     # validation_status override) until it passes backtest/walk-forward
@@ -108,29 +127,34 @@ STRATEGY_ENTITLEMENTS = {
     "gold_1": StrategyEntitlement(
         SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
     ),
-    # Backtest evidence is negative (PF 0.63-0.67 on all 4 majors tested,
-    # 2026-08-21) - approved for demo anyway at the account owner's
-    # explicit, informed request after seeing those numbers, specifically
-    # to observe live behaviour on the demo account rather than iterate
-    # on backtests further. Not a validation pass; a deliberate risk
-    # acceptance on non-real money, same category as the original 7
-    # strategies' early approval.
+    # Retired from demo execution 2026-09-02. Its backtest evidence was
+    # negative from the start (PF 0.63-0.67 on all 4 majors tested,
+    # 2026-08-21); it was approved anyway at the account owner's explicit,
+    # informed request, as a deliberate risk acceptance on demo money, to
+    # watch live behaviour rather than iterate further on backtests. That
+    # observation period is over: the account owner's priority is now
+    # winning trades, and this strategy has never had evidence it can
+    # produce them. Unlike the four retired above, nothing new was
+    # measured here - the original negative result was always sufficient,
+    # it was simply overridden at the time.
     "fx_ema_rsi_atr_scalper": StrategyEntitlement(
-        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
-    ),
-    # Retired from demo execution 2026-08-25, at the account owner's
-    # explicit request. Passed the full validation gate on 2026-08-24
-    # after a 7-step evidence-based tuning arc (short-only, light
-    # confirmation, skip first zone touch, 1.3:1 target, tighter stop -
-    # 72 trades/14mo, PF 1.238, Sharpe 1.022, consistency 0.833, max DD
-    # 2.00%; see Gold2ZeroReversal's own docstring in
-    # gold_supply_demand.py for the full step-by-step history) - that
-    # result stands and is not being walked back, but the margin over
-    # the PF 1.20 gate was thin, and 0 live trades had executed as of
-    # retirement, so nothing about this pause is walking back an active
-    # position. gold_1 remains approved and unaffected.
-    "gold_2_zero_reversal": StrategyEntitlement(
         SubscriptionPlan.STARTER
+    ),
+    # Re-approved for demo 2026-09-02 at the account owner's request,
+    # on the strength of its own already-standing validation evidence -
+    # it passed the full gate on 2026-08-24 after a 7-step evidence-based
+    # tuning arc (short-only, light confirmation, skip first zone touch,
+    # 1.3:1 target, tighter stop - 72 trades/14mo, PF 1.238, Sharpe
+    # 1.022, consistency 0.833, max DD 2.00%; see Gold2ZeroReversal's own
+    # docstring in gold_supply_demand.py for the full history). It had
+    # been paused from live execution 2026-08-25 as a precaution, not
+    # for any performance reason, and had 0 live trades at the time -
+    # so nothing is being walked back by resuming it. Caveat that stands:
+    # the margin over the PF 1.20 gate is thin (1.238), so this one is
+    # worth watching more closely than gold_1 (PF 1.32) once real live
+    # trades start landing.
+    "gold_2_zero_reversal": StrategyEntitlement(
+        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
     ),
     # New, unvalidated (2026-08-25): stays at the default RESEARCH status
     # until a real multi-symbol backtest passes the same gate every

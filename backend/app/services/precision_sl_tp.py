@@ -57,6 +57,34 @@ GOLD_SCALP_MIN_STOP_DISTANCE = 2.00
 GOLD_SCALP_RISK_REWARD = 2.00
 
 
+# How far the structural stop may sit from entry, as a multiple of the
+# recent median candle range, before the setup is rejected outright
+# (STOP_TOO_FAR_WAIT_OR_REJECT). This is the single most selective gate
+# in this module: on 2026-09-02 it was rejecting 32-85% of every
+# strategy's raw signals, and because only setups whose structure sits
+# very close to entry survive it, it systematically selects for the
+# tightest possible stops - which is why both real live trades that day
+# were stopped out inside two minutes on 1.65 and 2.78 pip stops.
+#
+# Tuned per strategy, not globally, on real backtests across 6 symbols
+# (see backend/scripts/backtest_precision_sl_tp.py, which reproduces this
+# module's exact live behaviour - normal backtests never exercise it,
+# since BacktestEngine takes generate_signal()'s own SL/TP verbatim):
+#
+#   rsi_bollinger_mean_reversion  1.75 -> PF 1.332 / 490 trades
+#                                 3.00 -> PF 1.372 / 524 trades  <- better on both
+#   macd_momentum                 1.75 -> PF 1.269 /  96 trades  <- keep
+#                                 3.00 -> PF 1.049 / 252 trades  (extra trades are net losers)
+#
+# So a single global value is wrong: 3.00 helps mean reversion and
+# breaks momentum. Anything not listed keeps the original 1.75.
+DEFAULT_MAX_STOP_MEDIAN_RANGE = 1.75
+
+STRATEGY_MAX_STOP_MEDIAN_RANGE = {
+    "rsi_bollinger_mean_reversion": 3.00,
+}
+
+
 @dataclass(
     frozen=True,
     slots=True,
@@ -544,7 +572,11 @@ def build_precision_sl_tp_plan(
     # that is too far away.
     #
     # It NEVER widens the SL.
-    max_stop_median_range: float = 1.75,
+    #
+    # None => use the per-strategy tuned value (see
+    # STRATEGY_MAX_STOP_MEDIAN_RANGE above). Pass a float only to
+    # override it explicitly, e.g. when sweeping values in a backtest.
+    max_stop_median_range: float | None = None,
 ) -> PrecisionSLTPPlan:
 
     strategy = (
@@ -564,6 +596,14 @@ def build_precision_sl_tp_plan(
     entry = float(
         entry
     )
+
+    if max_stop_median_range is None:
+        max_stop_median_range = (
+            STRATEGY_MAX_STOP_MEDIAN_RANGE.get(
+                strategy,
+                DEFAULT_MAX_STOP_MEDIAN_RANGE,
+            )
+        )
 
     candles = list(
         primary_candles
