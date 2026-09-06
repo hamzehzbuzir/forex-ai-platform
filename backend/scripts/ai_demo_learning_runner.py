@@ -130,6 +130,12 @@ DEFAULT_ACCOUNT_ID = (
     "14c447f0-134a-4219-a4a7-0f6dcb7cb73e"
 )
 
+# GBPAUD and AUDJPY joined 2026-09-06: both passed carry_trade's full
+# validation gate on real H1 history and both beat AUDUSD doing it
+# (PF 1.686 and 1.539 vs 1.322) - see ai_strategy_schedule.py's
+# carry_trade entry. A symbol listed here is only actually traded by a
+# strategy whose schedule allows it, so widening this tuple never
+# silently exposes a strategy to a symbol it wasn't measured on.
 SYMBOLS = (
     "GBPUSD",
     "EURUSD",
@@ -139,6 +145,8 @@ SYMBOLS = (
     "USDCHF",
     "NZDUSD",
     "XAUUSD",
+    "GBPAUD",
+    "AUDJPY",
 )
 
 

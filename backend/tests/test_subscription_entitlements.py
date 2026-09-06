@@ -71,6 +71,9 @@ def test_all_current_strategies_are_approved_for_demo_execution():
     # losing; fx_ema_rsi_atr_scalper was retired the same day, its
     # negative evidence having stood since 2026-08-21. See each entry's
     # comment in subscription_entitlements.py.
+    # rsi_bollinger_mean_reversion joined them 2026-09-06: the numbers it
+    # was kept on (PF 1.372) omitted the regime and zone-distance gates;
+    # modelling both puts its real PF at 1.040, under the 1.20 bar.
     unapproved = {
         "range_compression_breakout",
         "double_top_bottom_reversal",
@@ -82,6 +85,7 @@ def test_all_current_strategies_are_approved_for_demo_execution():
         "volatility_squeeze_breakout",
         "adaptive_multi_timeframe_breakout",
         "fx_ema_rsi_atr_scalper",
+        "rsi_bollinger_mean_reversion",
     }
     for strategy_name in STRATEGY_ENTITLEMENTS:
         decision = strategy_access_decision(
