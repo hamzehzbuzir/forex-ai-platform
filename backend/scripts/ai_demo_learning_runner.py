@@ -111,6 +111,9 @@ from app.services.mt5_service import (
     MT5PositionData,
     _deal_from_mt5,
 )
+from app.services.ai_signal_evaluation_log import (
+    record_signal_evaluation,
+)
 from app.services.precision_sl_tp import (
     build_precision_sl_tp_plan,
 )
@@ -863,9 +866,43 @@ def build_candidate(
     analysis_data: dict[str, Any],
     schedule: StrategySchedule,
     max_risk_percent: float,
+    evaluation_sink: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
+    """
+    evaluation_sink: if given, one dict is appended describing what
+    happened to this signal - accepted, or which gate rejected it and
+    why. The caller (scan_symbol, which is async) writes them to
+    ai_signal_evaluations afterwards.
+
+    A sink rather than a direct write on purpose: this function is
+    synchronous and sits directly on the live trading path, so it stays
+    free of I/O and of any failure mode that could abort a cycle.
+    """
 
     strategy_name = schedule.strategy_name
+
+    def _log(outcome: str, reason: str | None = None, **extra: Any) -> None:
+        if evaluation_sink is None:
+            return
+        record = {
+            "symbol": getattr(batch, "symbol", None),
+            "strategy": strategy_name,
+            "timeframe": schedule.primary_timeframe,
+            "direction": analysis_data.get("direction", ""),
+            "outcome": outcome,
+            "reject_reason": reason,
+            "market_regime": analysis_data.get("market_regime"),
+            "session": analysis_data.get("session"),
+            "bid": getattr(batch, "bid", None),
+            "ask": getattr(batch, "ask", None),
+            "spread_price": getattr(batch, "spread_price", None),
+            "raw_entry": analysis_data.get("entry_price"),
+            "raw_stop_loss": analysis_data.get("stop_loss"),
+            "raw_take_profit": analysis_data.get("take_profit"),
+            "meta": analysis_data.get("indicators"),
+        }
+        record.update(extra)
+        evaluation_sink.append(record)
 
     # ==================================================
     # 1. VALID STRATEGY SETUP
@@ -981,6 +1018,10 @@ def build_candidate(
             f"max_distance={zone_max_distance}"
         )
 
+        _log(
+            "ZONE_DISTANCE",
+            f"{zone_name}={zone_price} max_distance={zone_max_distance}",
+        )
         return None
 
     structural_context = list(
@@ -1045,6 +1086,7 @@ def build_candidate(
             f"{precision.reason}"
         )
 
+        _log("PRECISION_PLAN", precision.reason)
         return None
 
 
@@ -1133,6 +1175,14 @@ def build_candidate(
             f"RR={actual_rr:.2f}"
         )
 
+        _log(
+            "RR_TOO_LOW",
+            f"RR={actual_rr:.2f} < {MIN_RISK_REWARD}",
+            final_entry=live_entry,
+            final_stop_loss=sl,
+            final_take_profit=tp,
+            final_risk_reward=actual_rr,
+        )
         return None
 
 
@@ -1156,6 +1206,14 @@ def build_candidate(
             f"SPREAD_TOO_LARGE_VS_FINAL_STOP"
         )
 
+        _log(
+            "SPREAD_VS_STOP",
+            f"spread={spread_price} risk_distance={risk_distance}",
+            final_entry=live_entry,
+            final_stop_loss=sl,
+            final_take_profit=tp,
+            final_risk_reward=actual_rr,
+        )
         return None
 
 
@@ -1506,6 +1564,17 @@ def build_candidate(
     # FINAL CANDIDATE
     # ==================================================
 
+    # Survived every gate. Still only a candidate - the ranking step and
+    # the broker-side checks can drop it after this, which is why
+    # `executed` stays False and is set later if an order really goes out.
+    _log(
+        "ACCEPTED",
+        final_entry=live_entry,
+        final_stop_loss=sl,
+        final_take_profit=tp,
+        final_risk_reward=actual_rr,
+    )
+
     return {
         "strategy": (
             strategy_name
@@ -1803,6 +1872,8 @@ async def scan_symbol(
                 )
 
 
+            evaluation_sink: list[dict[str, Any]] = []
+
             candidate = (
                 build_candidate(
                     batch=batch,
@@ -1816,8 +1887,32 @@ async def scan_symbol(
                             "risk_per_trade_percent"
                         ]
                     ),
+
+                    evaluation_sink=evaluation_sink,
                 )
             )
+
+            # Persist what happened to this signal - accepted or
+            # rejected - before acting on it. Rejections used to be
+            # printed and lost; they are the more informative half.
+            #
+            # scan_symbol has no session of its own, so one is opened
+            # just for these inserts and only when there is something to
+            # write. record_signal_evaluation never raises, so a database
+            # problem degrades to missing analytics rather than a stalled
+            # trading cycle.
+            if evaluation_sink:
+                try:
+                    async with AsyncSessionLocal() as evaluation_db:
+                        for evaluation in evaluation_sink:
+                            await record_signal_evaluation(
+                                evaluation_db,
+                                account_id=account_id_from_env(),
+                                candle_time=getattr(batch, "candle_time", None),
+                                **evaluation,
+                            )
+                except Exception as error:  # noqa: BLE001 - never break the cycle
+                    print(f"[signal-log] session unavailable: {error}")
 
 
             if candidate is None:

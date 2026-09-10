@@ -35,7 +35,25 @@ from ai_trading_engine.backtest.metrics import compute_performance
 from ai_trading_engine.strategies.carry_trade import CarryTrade
 
 DEFAULT_SYMBOLS = ["AUDUSD", "NZDUSD"]
-H1_COUNT = 10_000  # ~14 months of H1 candles
+H1_COUNT = 10_000  # ~14 months of H1 candles; override with --bars=
+
+# Why history depth matters here specifically, and where it stops being
+# honest (measured 2026-09-06): carry trades are HELD, ~5-7 days each,
+# and the backtest runs one position at a time - so trade count is
+# bounded by holding period, not by how often the entry triggers.
+# EURAUD produced only 21-23 trades over 14 months no matter how the
+# entry condition was loosened, which is simply the arithmetic of a
+# 6-day average hold. More history is the only real way to reach the
+# 30-trade minimum.
+#
+# The hard limit on that: this script applies TODAY's swap rate to every
+# historical bar. MT5 offers H1 data back to 2010, but running that far
+# would credit today's +9.6 points/day EURAUD carry across the
+# zero-interest years when that differential did not exist - inventing
+# an edge rather than measuring one. ~30k bars reaches late 2021, which
+# keeps the sample inside the rate-hiking era where these differentials
+# are real. Do not extend much past that without modelling historical
+# swap rates properly.
 
 PIP_SIZE = {"XAUUSD": 0.10}
 DEFAULT_PIP_SIZE = 0.0001
@@ -149,6 +167,9 @@ def main():
     for arg in sys.argv[1:]:
         if arg.startswith("--symbol="):
             symbols = [arg.split("=", 1)[1]]
+        if arg.startswith("--bars="):
+            global H1_COUNT
+            H1_COUNT = int(arg.split("=", 1)[1])
 
     strategy_kwargs = {}
     suffix = ""
@@ -172,6 +193,15 @@ def main():
         if arg.startswith("--stop-atr-mult="):
             strategy_kwargs["stop_atr_mult"] = float(arg.split("=", 1)[1])
             suffix = f"_stop{arg.split('=', 1)[1]}".replace(".", "")
+        # Widens how far back the pullback touch may sit. Motivated by
+        # the identical single-bar brittleness found in volatility_
+        # squeeze_breakout, whose fix took it from 0 live trades to 799
+        # backtested ones. Target here is EURAUD, which scored the best
+        # profit factor of every carry symbol tested (2.036) but produced
+        # only 23 trades - seven short of the 30-trade minimum.
+        if arg.startswith("--pullback-bars="):
+            strategy_kwargs["pullback_recency_bars"] = int(arg.split("=", 1)[1])
+            suffix += f"_pb{arg.split('=', 1)[1]}"
 
     for symbol in symbols:
         run_one(symbol, strategy_kwargs, suffix=suffix)

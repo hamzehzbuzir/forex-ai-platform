@@ -99,7 +99,8 @@ class CarryTrade(Strategy):
                  swap_short: dict[str, float] | None = None,
                  min_carry_points: float = 2.0,
                  trend_ema_period: int = 100, pullback_ema_period: int = 20,
-                 atr_period: int = 14, stop_atr_mult: float = 4.5, reward_risk: float = 2.0):
+                 atr_period: int = 14, stop_atr_mult: float = 4.5, reward_risk: float = 2.0,
+                 pullback_recency_bars: int = 1):
         self.swap_long = swap_long if swap_long is not None else DEFAULT_SWAP_LONG
         self.swap_short = swap_short if swap_short is not None else DEFAULT_SWAP_SHORT
         self.min_carry_points = min_carry_points
@@ -108,6 +109,14 @@ class CarryTrade(Strategy):
         self.atr_period = atr_period
         self.stop_atr_mult = stop_atr_mult
         self.reward_risk = reward_risk
+        # How many bars back the pullback touch may have happened. 1
+        # means it must be the immediately preceding bar - the original
+        # behaviour, kept as the default so nothing changes unless a
+        # caller opts in. This is the same brittleness that was found in
+        # volatility_squeeze_breakout, where checking only the single bar
+        # before the breakout meant the strategy logged zero live trades;
+        # a real pullback often forms a few bars before price recovers.
+        self.pullback_recency_bars = max(1, int(pullback_recency_bars))
 
     def _favored_direction(self, symbol: str) -> Optional[str]:
         swap_l = self.swap_long.get(symbol, 0.0)
@@ -139,8 +148,14 @@ class CarryTrade(Strategy):
             return None
 
         cur = df.iloc[-1]
-        prev = df.iloc[-2]
         entry = float(cur["close"])
+        # Bars eligible to contain the pullback touch: the N closed bars
+        # before the current one, each compared against the pullback EMA
+        # as it stood on that bar.
+        window = slice(-(self.pullback_recency_bars + 1), -1)
+        window_lows = df["low"].iloc[window]
+        window_highs = df["high"].iloc[window]
+        window_emas = pullback_ema_series.iloc[window]
         meta = {
             "favored_direction": favored, "trend_ema": round(float(t_ema), 6),
             "pullback_ema": round(float(p_ema), 6),
@@ -150,7 +165,7 @@ class CarryTrade(Strategy):
         if favored == "up":
             if entry <= t_ema:
                 return None
-            touched_pullback = prev["low"] <= prev_p_ema
+            touched_pullback = bool((window_lows <= window_emas).any())
             recovered = entry > p_ema
             if not (touched_pullback and recovered):
                 return None
@@ -168,7 +183,7 @@ class CarryTrade(Strategy):
         if favored == "down":
             if entry >= t_ema:
                 return None
-            touched_pullback = prev["high"] >= prev_p_ema
+            touched_pullback = bool((window_highs >= window_emas).any())
             recovered = entry < p_ema
             if not (touched_pullback and recovered):
                 return None

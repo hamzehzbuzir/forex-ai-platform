@@ -107,6 +107,12 @@ DEFAULT_SPREAD_PIPS = 0.5
 # stretch of real history (~7-14 months) without making the walk
 # needlessly slow.
 BAR_COUNT = {"M5": 60_000, "M15": 25_000, "H1": 10_000}
+# Multiplies every BAR_COUNT entry, for re-checking a result on a much
+# longer sample. Added 2026-09-07 after carry_trade's 14-month results
+# (PF 1.32-2.04 across four symbols) collapsed to breakeven on ~4 years -
+# three of the four had no real edge, one of them live at the time. A
+# ~50-70 trade sample is not evidence, whatever the profit factor says.
+BAR_MULTIPLIER = 1.0
 MINUTES_PER_BAR = {"M5": 5, "M15": 15, "H1": 60}
 CONTEXT_COUNT = 5_000
 LOOKBACK = 60  # trailing candles handed to build_precision_sl_tp_plan (its own windows are <=40)
@@ -179,7 +185,8 @@ def load_frames(symbol: str, primary_tf: str, context_tf: str):
         mt5.symbol_select(symbol, True)
         primary = rates_to_frame(
             mt5.copy_rates_from_pos(
-                symbol, getattr(mt5, f"TIMEFRAME_{primary_tf}"), 0, BAR_COUNT[primary_tf]
+                symbol, getattr(mt5, f"TIMEFRAME_{primary_tf}"), 0,
+                int(BAR_COUNT[primary_tf] * BAR_MULTIPLIER)
             )
         )
         context = rates_to_frame(
@@ -472,6 +479,9 @@ def main():
             max_stop = float(arg.split("=", 1)[1])
         elif arg.startswith("--zone="):
             zone_mult = float(arg.split("=", 1)[1])
+        elif arg.startswith("--bar-multiplier="):
+            global BAR_MULTIPLIER
+            BAR_MULTIPLIER = float(arg.split("=", 1)[1])
         elif arg.startswith("--symbol="):
             symbol_filter = arg.split("=", 1)[1]
         elif arg.startswith("--strategy="):

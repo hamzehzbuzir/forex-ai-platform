@@ -40,7 +40,14 @@ from ai_trading_engine.strategies.base import Strategy
 from ai_trading_engine.strategies.gold_supply_demand import Gold1SupplyDemand, Gold2ZeroReversal
 
 SYMBOL = "XAUUSD"
-M1_COUNT = 400_000  # ~14 months - matches the already-validated short-only sample
+M1_COUNT = 400_000  # ~14 months - matches the already-validated short-only sample; override with --bars=
+
+# Why re-running on more than 14 months matters (2026-09-07): carry_trade
+# was validated on ~14 months across four symbols, scoring PF 1.32-2.04.
+# Re-run on ~4 years, three of those four fell to PF 0.99 - including the
+# symbol that was live at the time. gold_1's own approval rests on a
+# 55-trade sample, which is smaller still, so it deserves the same check.
+# MT5 holds ~1.2M XAUUSD M1 bars (back to 2023-04).
 H4_COUNT = 3_000
 M1_TAIL_WINDOW = 220  # >> min_bars_required(60) and atr_period(14), see module docstring
 MIN_H4_CONTEXT_BARS = 70
@@ -81,7 +88,15 @@ class Gold1MTFBacktest(Strategy):
         )
 
 
+def _apply_bar_override() -> None:
+    global M1_COUNT
+    for arg in sys.argv[1:]:
+        if arg.startswith("--bars="):
+            M1_COUNT = int(arg.split("=", 1)[1])
+
+
 def main():
+    _apply_bar_override()
     import sys as _sys
     strategy_kwargs = {}
     strategy_cls = Gold1SupplyDemand

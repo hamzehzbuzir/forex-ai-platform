@@ -25,9 +25,25 @@ class PerformanceReport:
         return asdict(self)
 
     def passes_thresholds(
-        self, min_trades=30, min_win_rate=0.0, min_profit_factor=1.2,
+        self, min_trades=100, min_win_rate=0.0, min_profit_factor=1.2,
         max_dd_pct=20.0, min_sharpe=0.5, min_consistency=0.5,
     ) -> tuple[bool, list[str]]:
+        """min_trades was raised from 30 to 100 on 2026-09-07, after the
+        old bar let two strategies through that had no edge at all.
+
+        carry_trade was approved on AUDUSD with 57 trades over ~14 months
+        (PF 1.322) and went live. Re-run on ~4 years it scores PF 0.995
+        across 188 trades. The same thing happened on GBPAUD (1.686 ->
+        0.995) and EURAUD (2.036 -> 0.990); only AUDJPY survived (1.539
+        -> 1.212 over 158 trades). rsi_bollinger_mean_reversion had
+        already been retired days earlier for a related reason.
+
+        At 30 trades a profit factor above 2 is comfortably reachable by
+        chance, so the gate was certifying noise. 100 is still not a lot
+        for a trading edge, but it is enough that a result surviving it
+        means something - and every strategy that has actually held up
+        here cleared it on several years of data, not one good window.
+        """
         failures = []
         if self.n_trades < min_trades:
             failures.append(f"too few trades ({self.n_trades} < {min_trades})")
