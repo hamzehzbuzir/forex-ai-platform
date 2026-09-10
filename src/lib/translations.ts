@@ -291,6 +291,14 @@ const en: TranslationDictionary = {
   "outcome.RISK_CAP": "Open risk already at the cap",
   "outcome.NEWS_BLACKOUT": "News blackout",
   "outcome.ERROR": "Error",
+  "trade.currentPrice": "Current price",
+  "trade.exitPrice": "Exit price",
+  "trade.hideDetails": "Hide details",
+  "trade.viewDetails": "View details",
+  "trade.open": "OPEN",
+  "trade.breakEven": "BREAK EVEN",
+  "trade.notSynced": "Not synced",
+  "trade.refresh": "Refresh trades",
 };
 
 const ar: TranslationDictionary = {
@@ -573,6 +581,14 @@ const ar: TranslationDictionary = {
   "outcome.RISK_CAP": "المخاطرة المفتوحة بلغت الحد",
   "outcome.NEWS_BLACKOUT": "حظر بسبب الأخبار",
   "outcome.ERROR": "خطأ",
+  "trade.currentPrice": "السعر الحالي",
+  "trade.exitPrice": "سعر الخروج",
+  "trade.hideDetails": "إخفاء التفاصيل",
+  "trade.viewDetails": "عرض التفاصيل",
+  "trade.open": "مفتوحة",
+  "trade.breakEven": "تعادل",
+  "trade.notSynced": "غير متزامنة",
+  "trade.refresh": "تحديث الصفقات",
 };
 
 const translations: Record<string, TranslationDictionary> = {

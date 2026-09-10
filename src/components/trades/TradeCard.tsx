@@ -1,5 +1,7 @@
 "use client";
 
+import { useLocalization } from "@/components/providers/localization-provider";
+
 import { useState } from "react";
 
 import {
@@ -30,6 +32,7 @@ function formatTradeDate(date: string) {
 }
 
 export default function TradeCard({ trade }: TradeCardProps) {
+  const { t } = useLocalization();
   const [showDetails, setShowDetails] = useState(false);
 
   const isBuy = trade.direction === "BUY";
@@ -127,7 +130,7 @@ export default function TradeCard({ trade }: TradeCardProps) {
 
           <div className="rounded-xl bg-[#091323] p-3">
             <p className="text-[9px] uppercase tracking-wide text-[#8294af]">
-              {isOpen ? "Current price" : "Exit price"}
+              {isOpen ? t("trade.currentPrice") : t("trade.exitPrice")}
             </p>
 
             <p className="mt-1 text-sm font-semibold text-white">
@@ -217,7 +220,7 @@ export default function TradeCard({ trade }: TradeCardProps) {
             onClick={() => setShowDetails((current) => !current)}
             className="ml-3 flex shrink-0 items-center gap-1 text-xs font-semibold text-[#4f8cff]"
           >
-            {showDetails ? "Hide details" : "View details"}
+            {showDetails ? t("trade.hideDetails") : t("trade.viewDetails")}
 
             {showDetails ? (
               <ChevronUp size={15} />
