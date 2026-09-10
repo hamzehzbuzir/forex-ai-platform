@@ -220,11 +220,34 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
     #
     # Note the pattern: strong carry alone does not make a symbol
     # tradeable here - AUDCHF has more carry than AUDJPY and still loses.
+    #
+    # Narrowed to AUDJPY ALONE later the same day, after re-running every
+    # candidate on ~4 years (30k H1 bars) instead of ~14 months. Three of
+    # the four collapsed to breakeven once the sample was large enough,
+    # including the symbol that had been live since 2026-08-30:
+    #
+    #             14mo PF      4yr PF   4yr trades
+    #   EURAUD      2.036       0.990          143
+    #   AUDUSD      1.322       0.995          188   <- was live, removed
+    #   GBPAUD      1.686       0.995          152   <- added hours earlier, removed
+    #   AUDJPY      1.539       1.212          158   <- survives, kept
+    #
+    # The 4-year runs are if anything generous to the strategy: they
+    # apply today's swap rates to 2021-22, crediting carry income that
+    # did not exist then. AUDJPY holding up under that is meaningful, and
+    # economically coherent - it is the textbook carry pair (high-yield
+    # AUD against zero-yield JPY), a differential that was genuinely
+    # persistent across the whole window, unlike AUDUSD where both
+    # central banks were hiking together.
+    #
+    # The wider lesson, which cost two wrong calls this week: a ~50-70
+    # trade sample is not evidence. AUDUSD cleared the 30-trade gate on
+    # 57 trades while having no real edge at all.
     "carry_trade": StrategySchedule(
         strategy_name="carry_trade",
         primary_timeframe="H1",
         context_timeframes=("H4",),
-        allowed_symbol_roots=("AUDUSD", "GBPAUD", "AUDJPY"),
+        allowed_symbol_roots=("AUDJPY",),
     ),
 }
 
