@@ -3,10 +3,11 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.deps import CurrentUser, DatabaseSession
 from app.models.ai_learning_sample import AILearningSample
+from app.models.ai_signal_evaluation import AISignalEvaluation
 from app.models.ai_trade_decision import AITradeDecision
 from app.models.mt5_account import MT5Account
 
@@ -656,4 +657,122 @@ async def runtime_decisions(
         },
 
         "signals": signals,
+    }
+
+
+@router.get(
+    "/mt5-accounts/{account_id}/signal-evaluations"
+)
+async def signal_evaluations(
+    account_id: UUID,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+    limit: int = 100,
+):
+    """Why the engine did or did not trade.
+
+    ai_trade_decisions only ever held signals that reached order
+    placement, so the far larger set - every signal a gate rejected -
+    had no way to be seen outside a manual SQL query. This exposes it:
+    counts per gate, counts per strategy, and the most recent
+    individual rejections with their reasons.
+    """
+
+    account_result = await db.execute(
+        select(MT5Account).where(
+            MT5Account.id == account_id,
+            MT5Account.user_id == current_user.id,
+        )
+    )
+
+    account = account_result.scalar_one_or_none()
+
+    if account is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="MT5 account not found.",
+        )
+
+    by_outcome_result = await db.execute(
+        select(
+            AISignalEvaluation.outcome,
+            func.count().label("total"),
+        )
+        .where(AISignalEvaluation.account_id == account.id)
+        .group_by(AISignalEvaluation.outcome)
+        .order_by(func.count().desc())
+    )
+
+    by_strategy_result = await db.execute(
+        select(
+            AISignalEvaluation.strategy,
+            AISignalEvaluation.outcome,
+            func.count().label("total"),
+        )
+        .where(AISignalEvaluation.account_id == account.id)
+        .group_by(
+            AISignalEvaluation.strategy,
+            AISignalEvaluation.outcome,
+        )
+        .order_by(func.count().desc())
+    )
+
+    recent_result = await db.execute(
+        select(AISignalEvaluation)
+        .where(AISignalEvaluation.account_id == account.id)
+        .order_by(AISignalEvaluation.evaluated_at.desc())
+        .limit(max(1, min(int(limit), 500)))
+    )
+
+    by_outcome = [
+        {"outcome": row.outcome, "count": int(row.total)}
+        for row in by_outcome_result.all()
+    ]
+
+    by_strategy: dict[str, dict[str, int]] = {}
+    for row in by_strategy_result.all():
+        by_strategy.setdefault(row.strategy, {})[row.outcome] = int(row.total)
+
+    total_signals = sum(item["count"] for item in by_outcome)
+    accepted = next(
+        (item["count"] for item in by_outcome if item["outcome"] == "ACCEPTED"),
+        0,
+    )
+
+    recent = [
+        {
+            "id": str(row.id),
+            "evaluated_at": (
+                row.evaluated_at.isoformat() if row.evaluated_at else None
+            ),
+            "symbol": row.symbol,
+            "strategy": row.strategy,
+            "timeframe": row.timeframe,
+            "direction": row.direction,
+            "outcome": row.outcome,
+            "reject_reason": row.reject_reason,
+            "executed": bool(row.executed),
+            "market_regime": row.market_regime,
+            "session": row.session,
+            "spread_price": (
+                float(row.spread_price) if row.spread_price is not None else None
+            ),
+            "final_risk_reward": (
+                float(row.final_risk_reward)
+                if row.final_risk_reward is not None
+                else None
+            ),
+        }
+        for row in recent_result.scalars().all()
+    ]
+
+    return {
+        "totals": {
+            "signals": total_signals,
+            "accepted": accepted,
+            "rejected": total_signals - accepted,
+        },
+        "by_outcome": by_outcome,
+        "by_strategy": by_strategy,
+        "recent": recent,
     }
