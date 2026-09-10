@@ -4,7 +4,10 @@ import {
   Activity,
   BrainCircuit,
   Info,
+  SearchCheck,
 } from "lucide-react";
+
+import Link from "next/link";
 
 import {
   useCallback,
@@ -136,6 +139,14 @@ export default function AiActivity() {
             ))}
           </div>
         )}
+
+        <Link
+          href="/diagnostics"
+          className="mt-3 flex items-center justify-center gap-1.5 rounded-xl border border-[#1d2c45] bg-[#0c1628] px-3 py-2 text-[11px] text-[#8294af] transition hover:text-white"
+        >
+          <SearchCheck size={13} />
+          Why signals didn&apos;t trade
+        </Link>
       </div>
     </section>
   );
