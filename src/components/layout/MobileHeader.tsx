@@ -8,6 +8,7 @@ import {
   UserRound,
 } from "lucide-react";
 
+import { useLocalization } from "@/components/providers/localization-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { useRealtimeStatus } from "@/components/providers/realtime-provider";
 import type { MT5Account } from "@/lib/forex-api";
@@ -114,6 +115,7 @@ function AccountOption({
 }
 
 export default function MobileHeader() {
+  const { t } = useLocalization();
   const realtimeStatus = useRealtimeStatus();
   const {
     accounts,
@@ -162,14 +164,14 @@ export default function MobileHeader() {
 
               <span className="truncate">
                 {isLoading
-                  ? "Loading MT5 account..."
+                  ? t("header.loadingAccount")
                   : selectedAccount
                     ? connected && realtimeStatus === "live"
                       ? "Live · Demo MT5 connected"
                       : connected
-                        ? "Connecting live stream..."
-                      : "Selected MT5 account disconnected"
-                    : "No MT5 account selected"}
+                        ? t("header.connecting")
+                      : t("header.accountDisconnected")
+                    : t("header.noAccountSelected")}
               </span>
             </div>
           </div>
@@ -178,8 +180,8 @@ export default function MobileHeader() {
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            aria-label="Refresh MT5 accounts"
-            title="Refresh MT5 accounts"
+            aria-label={t("header.refreshAccounts")}
+            title={t("header.refreshAccounts")}
             disabled={isLoading}
             onClick={() => void refreshAccounts()}
             className="flex h-10 w-10 items-center justify-center rounded-full border border-[#1d2c45] bg-[#0c1628] text-[#8294af] transition hover:border-[#00d9b5]/50 hover:text-white disabled:opacity-50"
@@ -196,7 +198,7 @@ export default function MobileHeader() {
 
           <a
             href="/profile"
-            aria-label="User profile"
+            aria-label={t("header.userProfile")}
             title="Profile"
             className="flex h-10 w-10 items-center justify-center rounded-full border border-[#1d2c45] bg-[#111e34] text-white transition hover:border-[#00d9b5]/50 active:scale-95"
           >
@@ -263,7 +265,7 @@ export default function MobileHeader() {
 
               <p className="mt-1 text-[10px] text-[#8294af]">
                 {accounts.length === 0
-                  ? "No saved MT5 accounts"
+                  ? t("header.noSavedAccounts")
                   : `${accounts.length} account(s) available`}
               </p>
             </div>

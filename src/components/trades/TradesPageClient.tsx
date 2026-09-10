@@ -506,6 +506,7 @@ function ClosedTradeCard({
 
 
 export default function TradesPageClient() {
+  const { t } = useLocalization();
   const { selectedAccount } =
     useSelectedAccount();
 
@@ -568,7 +569,7 @@ export default function TradesPageClient() {
           onClick={() => void refreshAll()}
           disabled={!selectedAccount || isLoading}
           className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#1d2c45] bg-[#0c1628] text-[#8294af] disabled:opacity-40"
-          aria-label="Refresh trades"
+          aria-label={t("trade.refresh")}
         >
           <RefreshCw
             size={17}
@@ -719,7 +720,7 @@ export default function TradesPageClient() {
               ? new Date(
                   positionSyncAt,
                 ).toLocaleString()
-              : "Not synced"}
+              : t("trade.notSynced")}
           </span>
         </div>
       </div>
