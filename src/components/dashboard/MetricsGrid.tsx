@@ -1,5 +1,7 @@
 "use client";
 
+import { useLocalization } from "@/components/providers/localization-provider";
+
 import type { ReactNode } from "react";
 
 import {
@@ -99,6 +101,7 @@ function MetricCard({
 
 export default function MetricsGrid() {
   const { selectedAccount } = useSelectedAccount();
+  const { t } = useLocalization();
 
   const currency =
     selectedAccount?.currency ?? null;
@@ -133,12 +136,12 @@ export default function MetricsGrid() {
       />
 
       <MetricCard
-        title="Balance"
+        title={t("metrics.balance")}
         value={formatMoney(
           selectedAccount?.balance ?? null,
           currency,
         )}
-        description="Current MT5 account balance"
+        description={t("metrics.balanceDesc")}
         tone="blue"
         icon={<CircleDollarSign size={17} />}
       />
@@ -149,38 +152,38 @@ export default function MetricsGrid() {
           selectedAccount?.equity ?? null,
           currency,
         )}
-        description="Current MT5 account equity"
+        description={t("metrics.equityDesc")}
         tone="profit"
         icon={<WalletCards size={17} />}
       />
 
       <MetricCard
-        title="Free Margin"
+        title={t("metrics.freeMargin")}
         value={formatMoney(
           selectedAccount?.margin_free ?? null,
           currency,
         )}
-        description="Available margin from MT5"
+        description={t("metrics.freeMarginDesc")}
         tone="blue"
         icon={<Activity size={17} />}
       />
 
       <MetricCard
-        title="Open Positions"
+        title={t("metrics.openPositions")}
         value={formatCount(
           selectedAccount?.positions_count ?? null,
         )}
-        description="Latest MT5 snapshot count"
+        description={t("metrics.snapshotCount")}
         tone="blue"
         icon={<CircleDollarSign size={17} />}
       />
 
       <MetricCard
-        title="Pending Orders"
+        title={t("metrics.pendingOrders")}
         value={formatCount(
           selectedAccount?.orders_count ?? null,
         )}
-        description="Latest MT5 snapshot count"
+        description={t("metrics.snapshotCount")}
         tone="warning"
         icon={<ListChecks size={17} />}
       />

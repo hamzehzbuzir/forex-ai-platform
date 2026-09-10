@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 
+import { useLocalization } from "@/components/providers/localization-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { apiRequest } from "@/lib/forex-api";
 import { subscribeToRealtime } from "@/lib/realtime";
@@ -41,6 +42,7 @@ type ActivityResponse = {
 
 export default function AiActivity() {
   const { selectedAccount } = useSelectedAccount();
+  const { t } = useLocalization();
   const [data, setData] = useState<ActivityResponse | null>(null);
   const [error, setError] = useState("");
 
@@ -60,7 +62,7 @@ export default function AiActivity() {
       setError(
         caught instanceof Error
           ? caught.message
-          : "Could not load AI activity.",
+          : t("ai.loadFailed"),
       );
     }
   }, [selectedAccount]);
@@ -103,11 +105,11 @@ export default function AiActivity() {
 
           <div>
             <p className="text-sm font-semibold text-white">
-              No real AI activity yet
+              {t("ai.noActivity")}
             </p>
 
             <p className="mt-1 text-xs leading-5 text-[#8294af]">
-              The AI is connected and waiting for its first runtime decision.
+              {t("ai.waitingFirst")}
             </p>
           </div>
         </div>
@@ -116,7 +118,7 @@ export default function AiActivity() {
             <div className="flex items-center gap-2 text-xs text-[#8294af]">
               <Activity size={14} className="text-[#00d9b5]" />
               <span>
-                {data?.counts.executed ?? 0} executed · {data?.counts.closed ?? 0} closed
+                {data?.counts.executed ?? 0} {t("ai.executedClosed")} · {data?.counts.closed ?? 0} {t("ai.closed")}
               </span>
             </div>
             {latest.map((decision) => (
@@ -145,7 +147,7 @@ export default function AiActivity() {
           className="mt-3 flex items-center justify-center gap-1.5 rounded-xl border border-[#1d2c45] bg-[#0c1628] px-3 py-2 text-[11px] text-[#8294af] transition hover:text-white"
         >
           <SearchCheck size={13} />
-          Why signals didn&apos;t trade
+          {t("ai.whyNoTrade")}
         </Link>
       </div>
     </section>
