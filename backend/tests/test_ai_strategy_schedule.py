@@ -76,6 +76,7 @@ def test_structural_and_trend_strategies_run_only_on_h1_close():
         "adaptive_multi_timeframe_breakout",
         "double_top_bottom_reversal",
         "carry_trade",
+        "fx_overreaction_fade",
     }
 
 

@@ -249,6 +249,18 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
         context_timeframes=("H4",),
         allowed_symbol_roots=("AUDJPY",),
     ),
+    # Built 2026-09-14 from the FX overreaction literature (Larson &
+    # Madura 2001; Parikakis & Syriopoulos 2008) - see overreaction_fade.py's
+    # module docstring. H1 primary; H4 context is declared to satisfy the
+    # schedule and not used by the strategy (same pattern as carry_trade).
+    # No symbol restriction yet: the strategy is RESEARCH-only until its
+    # backtest reports, and symbol scope will be earned per symbol from
+    # that evidence, never assumed.
+    "fx_overreaction_fade": StrategySchedule(
+        strategy_name="fx_overreaction_fade",
+        primary_timeframe="H1",
+        context_timeframes=("H4",),
+    ),
 }
 
 

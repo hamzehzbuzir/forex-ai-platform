@@ -86,6 +86,7 @@ def test_all_current_strategies_are_approved_for_demo_execution():
         "adaptive_multi_timeframe_breakout",
         "fx_ema_rsi_atr_scalper",
         "rsi_bollinger_mean_reversion",
+        "fx_overreaction_fade",
     }
     for strategy_name in STRATEGY_ENTITLEMENTS:
         decision = strategy_access_decision(
