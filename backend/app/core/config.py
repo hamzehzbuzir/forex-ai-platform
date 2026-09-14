@@ -1,7 +1,26 @@
 from functools import lru_cache
+from urllib.parse import parse_qsl, urlencode
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_LIBPQ_SSL_MODES = {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+
+
+def _translate_libpq_query_params(url: str) -> str:
+    # Managed providers (Neon, Supabase, Heroku) hand out libpq-style URLs;
+    # SQLAlchemy forwards the query string to asyncpg.connect(), which
+    # rejects `sslmode` and `channel_binding` as unknown keyword arguments.
+    base, separator, query = url.partition("?")
+    if not separator or not base.startswith("postgresql+asyncpg://"):
+        return url
+    params: list[tuple[str, str]] = []
+    for key, value in parse_qsl(query, keep_blank_values=True):
+        if key == "sslmode":
+            params.append(("ssl", value if value in _LIBPQ_SSL_MODES else "require"))
+        elif key != "channel_binding":
+            params.append((key, value))
+    return f"{base}?{urlencode(params)}" if params else base
 
 
 class Settings(BaseSettings):
@@ -63,12 +82,12 @@ class Settings(BaseSettings):
         """Convert managed PostgreSQL URLs to SQLAlchemy's async driver URL."""
         normalized = value.strip()
         if normalized.startswith("postgres://"):
-            return "postgresql+asyncpg://" + normalized.removeprefix("postgres://")
-        if normalized.startswith("postgresql://"):
-            return "postgresql+asyncpg://" + normalized.removeprefix(
+            normalized = "postgresql+asyncpg://" + normalized.removeprefix("postgres://")
+        elif normalized.startswith("postgresql://"):
+            normalized = "postgresql+asyncpg://" + normalized.removeprefix(
                 "postgresql://"
             )
-        return normalized
+        return _translate_libpq_query_params(normalized)
 
     @field_validator("refresh_cookie_samesite")
     @classmethod
