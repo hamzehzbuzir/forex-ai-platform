@@ -23,6 +23,7 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     ".wrangler/**",
+    ".site-package/**",
     "next-env.d.ts",
     // Non-frontend sources and generated backend artifacts are linted separately.
     "backend/**",

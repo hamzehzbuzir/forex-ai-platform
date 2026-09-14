@@ -65,7 +65,7 @@ export default function AiActivity() {
           : t("ai.loadFailed"),
       );
     }
-  }, [selectedAccount]);
+  }, [selectedAccount, t]);
 
   useEffect(() => {
     void loadActivity();
@@ -86,7 +86,7 @@ export default function AiActivity() {
         />
 
         <h2 className="text-base font-bold">
-          AI Activity
+          {t("ai.title")}
         </h2>
       </div>
 
@@ -95,7 +95,7 @@ export default function AiActivity() {
           <p className="text-xs text-[#ffad32]">{error}</p>
         ) : !selectedAccount ? (
           <p className="text-xs text-[#8294af]">
-            Select an MT5 account to view live AI activity.
+            {t("ai.selectAccount")}
           </p>
         ) : latest.length === 0 ? (
         <div className="flex items-start gap-3">
