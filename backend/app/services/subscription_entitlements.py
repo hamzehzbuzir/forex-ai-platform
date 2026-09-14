@@ -92,8 +92,16 @@ STRATEGY_ENTITLEMENTS = {
     "rsi_bollinger_mean_reversion": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
+    # Retired from demo execution 2026-09-14 by the same sample-size check
+    # that removed three carry_trade symbols on 09-07. Its approval rested
+    # on 74 trades (PF 1.252) over ~14 months; re-run on 5.6 years through
+    # the identical live SL/TP path (scripts/backtest_precision_sl_tp.py
+    # --bar-multiplier=5.6, 140k M15 bars per symbol, six symbols) it
+    # executed 449 trades at a 27.8% win rate, PF 0.952, expectancy
+    # -0.035R. The short sample was noise, not edge. It was, after
+    # PR #28, the only strategy actually able to place a live order.
     "macd_momentum": StrategyEntitlement(
-        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
+        SubscriptionPlan.STARTER
     ),
     # The four entries below were retired from demo execution 2026-09-02
     # on the first real evidence any of them has ever had. They run

@@ -74,7 +74,10 @@ def test_all_current_strategies_are_approved_for_demo_execution():
     # rsi_bollinger_mean_reversion joined them 2026-09-06: the numbers it
     # was kept on (PF 1.372) omitted the regime and zone-distance gates;
     # modelling both puts its real PF at 1.040, under the 1.20 bar.
+    # macd_momentum joined them 2026-09-14: 74 trades at PF 1.252 became
+    # 449 trades at PF 0.952 once the sample covered 5.6 years.
     unapproved = {
+        "macd_momentum",
         "range_compression_breakout",
         "double_top_bottom_reversal",
         "gold_scalp_video_strategy",
