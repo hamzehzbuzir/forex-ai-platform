@@ -121,6 +121,7 @@ from app.services.precision_sl_tp import (
 )
 from app.services.subscription_entitlements import (
     entitlements_for,
+    is_demo_approved,
     strategy_access_decision,
 )
 from app.services.windows_named_mutex import (
@@ -1067,6 +1068,14 @@ def build_candidate(
             context_candles=structural_context,
             spread_price=spread_price,
         )
+
+    elif not is_demo_approved(strategy_name):
+
+        # ALLOW_RESEARCH_DEMO_STRATEGIES lets research strategies past the
+        # governance gate; trading on a strategy's own levels is earned by
+        # passing backtest evidence, which research strategies lack.
+        _log("NOT_VALIDATED", "STRATEGY_OWN_PLAN_REQUIRES_DEMO_APPROVAL")
+        return None
 
     else:
 

@@ -164,6 +164,25 @@ def test_global_rr_floor_still_applies_to_everything_else():
     assert sink[-1]["outcome"] == "RR_TOO_LOW"
 
 
+@pytest.mark.parametrize("strategy", ["smc_hazam", "quick_scalp"])
+def test_research_strategies_do_not_trade_on_their_own_levels(strategy):
+    # The VPS worker runs with ALLOW_RESEARCH_DEMO_STRATEGIES=true, which
+    # waives the governance gate; before this change UNSUPPORTED_STRATEGY
+    # was (accidentally) the only thing keeping research strategies out.
+    sink = []
+    candidate = build_candidate(
+        batch=_gold_batch(),
+        analysis_data=_analysis(
+            direction="short", entry=2400.2, stop_loss=2403.2, take_profit=2394.2,
+        ),
+        schedule=STRATEGY_SCHEDULES[strategy],
+        max_risk_percent=0.25,
+        evaluation_sink=sink,
+    )
+    assert candidate is None
+    assert sink[-1]["outcome"] == "NOT_VALIDATED"
+
+
 def test_precision_strategies_are_untouched():
     sink = []
     candidate = build_candidate(
