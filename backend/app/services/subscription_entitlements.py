@@ -214,6 +214,11 @@ def entitlements_for(plan: SubscriptionPlan) -> PlanEntitlements:
     return PLAN_ENTITLEMENTS[plan]
 
 
+def is_demo_approved(strategy_name: str) -> bool:
+    entitlement = STRATEGY_ENTITLEMENTS.get(strategy_name)
+    return entitlement is not None and entitlement.approved_for_demo
+
+
 def strategy_access_decision(
     *,
     plan: SubscriptionPlan,
