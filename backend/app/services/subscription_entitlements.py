@@ -200,10 +200,11 @@ STRATEGY_ENTITLEMENTS = {
     "carry_trade": StrategyEntitlement(
         SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
     ),
-    # New, unvalidated (2026-09-14): stays at the default RESEARCH status
-    # until scripts/backtest_overreaction_fade.py reports a pass with an
-    # out-of-sample slice and a 300+ trade sample. See overreaction_fade.py's
-    # module docstring for the published research it is built on.
+    # Built and backtested 2026-09-14: 1,108 trades over 2017-2026, PF
+    # 0.914, no symbol passes - the published FX overreaction effect it
+    # is built on is not present in this data (see overreaction_fade.py's
+    # module docstring for the full result). Stays RESEARCH permanently
+    # unless that evidence changes.
     "fx_overreaction_fade": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),

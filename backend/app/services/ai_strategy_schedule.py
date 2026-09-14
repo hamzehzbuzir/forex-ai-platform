@@ -253,9 +253,11 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
     # Madura 2001; Parikakis & Syriopoulos 2008) - see overreaction_fade.py's
     # module docstring. H1 primary; H4 context is declared to satisfy the
     # schedule and not used by the strategy (same pattern as carry_trade).
-    # No symbol restriction yet: the strategy is RESEARCH-only until its
-    # backtest reports, and symbol scope will be earned per symbol from
-    # that evidence, never assumed.
+    # Backtested the same day on 60k H1 bars per symbol and FAILED on every
+    # one (1,108 trades, PF 0.914) - an event study shows the reversal the
+    # papers describe is absent from 2017-2026 data. RESEARCH-only, never
+    # approved; the unrestricted symbol list only matters for that
+    # research logging.
     "fx_overreaction_fade": StrategySchedule(
         strategy_name="fx_overreaction_fade",
         primary_timeframe="H1",

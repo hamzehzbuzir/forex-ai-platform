@@ -26,6 +26,19 @@ window (min_bars_required is sized to fit inside it):
 suitable_regimes is every regime on purpose: the setup IS a volatility
 event, so "volatile"/"trending" is the norm rather than a reason to skip
 it, and backtests never apply the regime gate - live must not either.
+
+RESULT (2026-09-14) - FAILED, stays RESEARCH. scripts/backtest_
+overreaction_fade.py on 60k H1 bars per symbol (2017-2026, the live
+320-candle window, real spreads): 1,108 trades across 9 symbols, win rate
+32.5%, PF 0.914, net -$499 on a $3,000 account; best symbol GBPUSD at PF
+1.17, none clears the gate. scripts/event_study_extreme_day.py shows why
+and why no retuning can help: the mean 24/48-bar return after a first
+crossing of 1.5x ADR is 0 +/- 2 bps with ~50% of moves reversing - the
+anomaly the papers measured in 1990s-2000s data is simply absent from
+this broker's 2017-2026 majors. The continuation that shows up in the
+pooled numbers at 2.0x ADR does not survive a 2017-21 / 2022-26 split
+(per-symbol |t| < 2.5 everywhere, sign flips at 2.5x). Kept registered so
+the negative result is not rediscovered the hard way.
 """
 
 from __future__ import annotations
