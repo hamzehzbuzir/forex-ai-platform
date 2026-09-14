@@ -2,10 +2,6 @@ $ErrorActionPreference = "Stop"
 
 Set-Location -LiteralPath $PSScriptRoot
 
-if (-not (Test-Path ".venv")) {
-    throw "Virtual environment not found. Run .\setup.ps1 first."
-}
-
 $workerEnvironment = ".env.production-worker"
 
 if (-not (Test-Path -LiteralPath $workerEnvironment)) {
@@ -30,6 +26,23 @@ Get-Content -LiteralPath $workerEnvironment | ForEach-Object {
     Set-Item -LiteralPath "Env:$name" -Value $value
 }
 
+# The VPS runs the embeddable CPython build, which cannot create a venv;
+# FOREX_PYTHON (from the worker env file) points at that interpreter.
+$python = if ($env:FOREX_PYTHON) { $env:FOREX_PYTHON } else { ".\.venv\Scripts\python.exe" }
+
+if (-not (Test-Path -LiteralPath $python)) {
+    throw "Python interpreter not found: $python. Run .\setup.ps1 or set FOREX_PYTHON in $workerEnvironment."
+}
+
+if (-not $env:SSL_CERT_FILE) {
+    # Embeddable CPython ships no CA bundle, so every HTTPS call (the
+    # calendar refresh below included) fails CERTIFICATE_VERIFY_FAILED.
+    $certifi = & $python -c "import certifi, sys; sys.stdout.write(certifi.where())" 2>$null
+    if ($LASTEXITCODE -eq 0 -and $certifi) {
+        $env:SSL_CERT_FILE = $certifi
+    }
+}
+
 # Keep the long-running worker log readable even when the developer .env has
 # SQLAlchemy debug logging enabled.
 $env:DEBUG = "false"
@@ -43,9 +56,9 @@ if ($env:ALLOW_RESEARCH_DEMO_STRATEGIES -notin @("1", "true", "yes", "on")) {
 }
 
 Write-Host "Refreshing trusted economic calendar..."
-& ".\.venv\Scripts\python.exe" -m scripts.update_economic_calendar
+& $python -m scripts.update_economic_calendar
 if ($LASTEXITCODE -ne 0) {
     throw "Economic calendar refresh failed. Runner remains fail-closed."
 }
 
-& ".\.venv\Scripts\python.exe" -m scripts.ai_demo_learning_runner @args
+& $python -m scripts.ai_demo_learning_runner @args
