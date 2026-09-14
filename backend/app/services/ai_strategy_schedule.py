@@ -59,6 +59,9 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
     # equivalent expectancy +0.163R, through the real live SL/TP path -
     # see scripts/backtest_precision_sl_tp.py). Widen this list only
     # after a symbol has its own passing result.
+    # Retired 2026-09-14: the same path over 5.6 years gave 449 trades at
+    # PF 0.952 - see subscription_entitlements.py. Schedule kept for
+    # research logging only.
     "macd_momentum": StrategySchedule(
         strategy_name="macd_momentum",
         primary_timeframe="M15",
