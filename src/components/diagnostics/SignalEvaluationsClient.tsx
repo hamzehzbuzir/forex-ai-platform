@@ -59,7 +59,7 @@ export default function SignalEvaluationsClient() {
     } finally {
       setLoading(false);
     }
-  }, [selectedAccount]);
+  }, [selectedAccount, t]);
 
   useEffect(() => {
     void load();
