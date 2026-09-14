@@ -62,6 +62,37 @@ def test_managed_postgres_urls_use_asyncpg(managed_url: str):
     assert settings.database_url.startswith("postgresql+asyncpg://")
 
 
+def test_neon_style_libpq_params_are_translated_for_asyncpg():
+    # asyncpg.connect() rejects sslmode/channel_binding as unknown kwargs.
+    values = _safe_production_settings()
+    values["database_url"] = (
+        "postgresql://forexai:secret@ep-x.eu-central-1.aws.neon.tech/neondb"
+        "?sslmode=require&channel_binding=require"
+    )
+
+    settings = Settings(_env_file=None, **values)
+
+    assert settings.database_url == (
+        "postgresql+asyncpg://forexai:secret@ep-x.eu-central-1.aws.neon.tech/neondb"
+        "?ssl=require"
+    )
+
+
+def test_other_query_params_and_passwords_survive_translation():
+    values = _safe_production_settings()
+    values["database_url"] = (
+        "postgresql://forexai:p%40ss%3Fword@db.example.com/forexai"
+        "?sslmode=verify-full&application_name=forexai"
+    )
+
+    settings = Settings(_env_file=None, **values)
+
+    assert settings.database_url == (
+        "postgresql+asyncpg://forexai:p%40ss%3Fword@db.example.com/forexai"
+        "?ssl=verify-full&application_name=forexai"
+    )
+
+
 def test_unsafe_production_configuration_fails_closed():
     values = _safe_production_settings()
     values.update(
