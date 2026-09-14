@@ -556,6 +556,83 @@ def _reject(
     )
 
 
+def uses_precision_plan(strategy: str) -> bool:
+    return str(strategy).strip().lower() in SUPPORTED_STRATEGIES
+
+
+def build_strategy_own_plan(
+    *,
+    strategy: str,
+    direction: str,
+    entry: float,
+    stop_loss: float | None,
+    take_profit: float | None,
+) -> PrecisionSLTPPlan:
+    """Live plan for strategies validated on their own generate_signal() levels.
+
+    BacktestEngine takes a strategy's stop and target verbatim, so every pass
+    gold_1, gold_2_zero_reversal and carry_trade earned was earned on exactly
+    these levels; rebuilding them structurally would void that evidence.
+    Until 2026-09-14 the runner instead rejected every strategy outside
+    SUPPORTED_STRATEGIES as UNSUPPORTED_STRATEGY, so none of them ever traded.
+    """
+
+    strategy = str(strategy).strip().lower()
+    direction = _normalize_direction(direction)
+    entry = float(entry)
+
+    if stop_loss is None or take_profit is None:
+        return _reject(
+            reason="STRATEGY_PLAN_MISSING_LEVELS",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+        )
+
+    stop = float(stop_loss)
+    target = float(take_profit)
+
+    if not all(math.isfinite(v) and v > 0.0 for v in (entry, stop, target)):
+        return _reject(
+            reason="STRATEGY_PLAN_INVALID_LEVELS",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+        )
+
+    geometry_ok = (
+        stop < entry < target
+        if direction == "long"
+        else target < entry < stop
+    )
+    if not geometry_ok:
+        return _reject(
+            reason="STRATEGY_PLAN_INVALID_GEOMETRY",
+            strategy=strategy,
+            direction=direction,
+            entry=entry,
+            invalidation=stop,
+        )
+
+    stop_distance = abs(entry - stop)
+    target_distance = abs(target - entry)
+
+    return PrecisionSLTPPlan(
+        accepted=True,
+        reason="STRATEGY_OWN_PLAN_OK",
+        strategy=strategy,
+        direction=direction,
+        entry=entry,
+        stop_loss=stop,
+        take_profit=target,
+        risk_reward=target_distance / stop_distance,
+        invalidation=stop,
+        target_basis="STRATEGY_VALIDATED_PLAN",
+        stop_distance=stop_distance,
+        target_distance=target_distance,
+    )
+
+
 def build_precision_sl_tp_plan(
     *,
     strategy: str,

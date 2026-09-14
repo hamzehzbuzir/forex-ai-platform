@@ -116,6 +116,8 @@ from app.services.ai_signal_evaluation_log import (
 )
 from app.services.precision_sl_tp import (
     build_precision_sl_tp_plan,
+    build_strategy_own_plan,
+    uses_precision_plan,
 )
 from app.services.subscription_entitlements import (
     entitlements_for,
@@ -207,6 +209,13 @@ MAX_RISK_PERCENT = 1.00
 MAX_TOTAL_RISK_PERCENT = 1.00
 
 MIN_RISK_REWARD = 1.50
+
+# Strategies validated on their own SL/TP must not be gated on a ratio their
+# backtest never used. gold_2_zero_reversal passed at a fixed 1.3:1 target;
+# 1.25 leaves room for the quote moving between candle close and order.
+STRATEGY_MIN_RISK_REWARD = {
+    "gold_2_zero_reversal": 1.25,
+}
 
 MAX_SPREAD_STOP_FRACTION = 0.15
 
@@ -1048,33 +1057,26 @@ def build_candidate(
     # - Too-far structure => WAIT / REJECT.
     # ==================================================
 
-    precision = (
-        build_precision_sl_tp_plan(
-            strategy=(
-                strategy_name
-            ),
+    if uses_precision_plan(strategy_name):
 
-            direction=(
-                direction
-            ),
-
-            entry=(
-                live_entry
-            ),
-
-            primary_candles=(
-                primary_candles
-            ),
-
-            context_candles=(
-                structural_context
-            ),
-
-            spread_price=(
-                spread_price
-            ),
+        precision = build_precision_sl_tp_plan(
+            strategy=strategy_name,
+            direction=direction,
+            entry=live_entry,
+            primary_candles=primary_candles,
+            context_candles=structural_context,
+            spread_price=spread_price,
         )
-    )
+
+    else:
+
+        precision = build_strategy_own_plan(
+            strategy=strategy_name,
+            direction=direction,
+            entry=live_entry,
+            stop_loss=analysis_data.get("stop_loss"),
+            take_profit=analysis_data.get("take_profit"),
+        )
 
 
     if not precision.accepted:
@@ -1162,9 +1164,14 @@ def build_candidate(
     )
 
 
+    min_risk_reward = STRATEGY_MIN_RISK_REWARD.get(
+        strategy_name,
+        MIN_RISK_REWARD,
+    )
+
     if (
         actual_rr
-        < MIN_RISK_REWARD
+        < min_risk_reward
     ):
 
         print(
@@ -1177,7 +1184,7 @@ def build_candidate(
 
         _log(
             "RR_TOO_LOW",
-            f"RR={actual_rr:.2f} < {MIN_RISK_REWARD}",
+            f"RR={actual_rr:.2f} < {min_risk_reward}",
             final_entry=live_entry,
             final_stop_loss=sl,
             final_take_profit=tp,
@@ -1479,6 +1486,8 @@ def build_candidate(
     )
 
 
+    own_plan = not uses_precision_plan(strategy_name)
+
     decision_explanation = (
         DecisionExplanation(
             decision_type=(
@@ -1486,11 +1495,15 @@ def build_candidate(
             ),
 
             reason_code=(
-                "PRECISION_PLAN_OK"
+                "STRATEGY_PLAN_OK"
+                if own_plan
+                else "PRECISION_PLAN_OK"
             ),
 
             title=(
-                "Precision structural trade plan accepted"
+                "Strategy-validated trade plan accepted"
+                if own_plan
+                else "Precision structural trade plan accepted"
             ),
 
             ai_action=(
@@ -1498,14 +1511,25 @@ def build_candidate(
             ),
 
             passed_checks=(
-                "Strategy produced a valid setup.",
-                "A live executable market entry was available.",
-                "Structural invalidation was identified.",
-                "The structural stop-loss passed distance validation.",
-                "A real market target was identified.",
-                "Spread is acceptable relative to the structural stop.",
-                "Risk/reward meets the DEMO minimum.",
-                "Estimated risk is within the DEMO hard limit.",
+                (
+                    "Strategy produced a valid setup.",
+                    "A live executable market entry was available.",
+                    "Stop-loss and take-profit are the strategy's own backtested levels.",
+                    "Spread is acceptable relative to the stop.",
+                    "Risk/reward meets the strategy's validated minimum.",
+                    "Estimated risk is within the DEMO hard limit.",
+                )
+                if own_plan
+                else (
+                    "Strategy produced a valid setup.",
+                    "A live executable market entry was available.",
+                    "Structural invalidation was identified.",
+                    "The structural stop-loss passed distance validation.",
+                    "A real market target was identified.",
+                    "Spread is acceptable relative to the structural stop.",
+                    "Risk/reward meets the DEMO minimum.",
+                    "Estimated risk is within the DEMO hard limit.",
+                )
             ),
 
             failed_checks=(),
@@ -1523,16 +1547,24 @@ def build_candidate(
             ),
 
             sl_reason=(
-                "Stop-loss is placed beyond structural "
-                f"invalidation at {invalidation_text} "
-                "with only the bounded precision safety "
-                "buffer. The stop was not widened to "
-                "satisfy risk or R:R."
+                f"Stop-loss is the strategy's own backtested level at {invalidation_text}."
+                if own_plan
+                else (
+                    "Stop-loss is placed beyond structural "
+                    f"invalidation at {invalidation_text} "
+                    "with only the bounded precision safety "
+                    "buffer. The stop was not widened to "
+                    "satisfy risk or R:R."
+                )
             ),
 
             tp_reason=(
-                "Take-profit uses the Precision Engine "
-                f"market target: {target_text}."
+                "Take-profit is the strategy's own backtested target."
+                if own_plan
+                else (
+                    "Take-profit uses the Precision Engine "
+                    f"market target: {target_text}."
+                )
             ),
 
             trap_state=(
