@@ -10,6 +10,7 @@ from .gold_scalp_video import GoldScalpVideoStrategy
 from .gold_supply_demand import Gold1SupplyDemand, Gold2ZeroReversal
 from .mean_reversion import RsiBollingerMeanReversion
 from .momentum import MacdMomentum
+from .overreaction_fade import FxOverreactionFade
 from .quick_scalp import QuickScalp
 from .range_compression import RangeCompressionBreakout
 from .smc_hazam import SMCHazamCandle
@@ -35,6 +36,7 @@ STRATEGY_REGISTRY: dict[str, type[Strategy]] = {
     SMCHazamCandle.name: SMCHazamCandle,
     QuickScalp.name: QuickScalp,
     CarryTrade.name: CarryTrade,
+    FxOverreactionFade.name: FxOverreactionFade,
 }
 
 
