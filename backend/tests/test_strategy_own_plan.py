@@ -166,9 +166,8 @@ def test_global_rr_floor_still_applies_to_everything_else():
 
 @pytest.mark.parametrize("strategy", ["smc_hazam", "quick_scalp"])
 def test_research_strategies_do_not_trade_on_their_own_levels(strategy):
-    # The VPS worker runs with ALLOW_RESEARCH_DEMO_STRATEGIES=true, which
-    # waives the governance gate; before this change UNSUPPORTED_STRATEGY
-    # was (accidentally) the only thing keeping research strategies out.
+    # Even with ALLOW_RESEARCH_DEMO_STRATEGIES=true (which waives the
+    # governance gate), a research strategy must not trade on its own levels.
     sink = []
     candidate = build_candidate(
         batch=_gold_batch(),

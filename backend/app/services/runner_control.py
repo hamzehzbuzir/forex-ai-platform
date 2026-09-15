@@ -38,9 +38,12 @@ PID_DIR = DATA_DIR / "runner_pids"
 ENV_FILE = BACKEND_DIR / ".env.production-worker"
 DEFAULT_TERMINAL_PATH = r"C:\Program Files\MetaTrader 5\terminal64.exe"
 
+# ALLOW_RESEARCH_DEMO_STRATEGIES used to be required here too, which forced
+# every worker into research mode: retired strategies such as
+# gold_scalp_video_strategy kept placing demo orders despite their
+# RESEARCH status. It is now an explicit opt-in, never a start condition.
 REQUIRED_ENV_FLAGS = (
     "ALLOW_DEMO_ORDERS",
-    "ALLOW_RESEARCH_DEMO_STRATEGIES",
 )
 
 
@@ -184,8 +187,8 @@ def _load_worker_env() -> dict[str, str]:
     if not ENV_FILE.exists():
         raise RunnerControlError(
             f"{ENV_FILE.name} is missing. Create it with DATABASE_URL, "
-            "APP_ENCRYPTION_KEY, ALLOW_DEMO_ORDERS, and "
-            "ALLOW_RESEARCH_DEMO_STRATEGIES before starting the runner."
+            "APP_ENCRYPTION_KEY and ALLOW_DEMO_ORDERS before starting "
+            "the runner."
         )
 
     values: dict[str, str] = {}

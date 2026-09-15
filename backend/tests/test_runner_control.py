@@ -6,6 +6,8 @@ import pytest
 
 from app.services import runner_control
 
+_REAL_LOAD_WORKER_ENV = runner_control._load_worker_env
+
 
 class _FakeProcess:
     def __init__(self, pid: int = 424242):
@@ -24,6 +26,30 @@ def _isolated_paths(tmp_path, monkeypatch):
 def _bypass_venv_and_env(monkeypatch):
     monkeypatch.setattr(runner_control, "_venv_python", lambda: __import__("pathlib").Path("python"))
     monkeypatch.setattr(runner_control, "_load_worker_env", lambda: {})
+
+
+def test_worker_env_does_not_force_research_mode():
+    # Requiring ALLOW_RESEARCH_DEMO_STRATEGIES=true made every worker waive
+    # the demo-approval gate, so retired strategies kept placing orders.
+    runner_control.ENV_FILE.write_text(
+        "DATABASE_URL=postgresql://x\nAPP_ENCRYPTION_KEY=k\nALLOW_DEMO_ORDERS=true\n",
+        encoding="utf-8",
+    )
+
+    values = _REAL_LOAD_WORKER_ENV()
+
+    assert values["ALLOW_DEMO_ORDERS"] == "true"
+    assert "ALLOW_RESEARCH_DEMO_STRATEGIES" not in values
+
+
+def test_worker_env_still_requires_the_demo_orders_kill_switch():
+    runner_control.ENV_FILE.write_text(
+        "DATABASE_URL=postgresql://x\nAPP_ENCRYPTION_KEY=k\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(runner_control.RunnerControlError, match="ALLOW_DEMO_ORDERS"):
+        _REAL_LOAD_WORKER_ENV()
 
 
 def test_get_status_reports_not_running_when_no_pid_file():
