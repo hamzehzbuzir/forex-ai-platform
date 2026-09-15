@@ -51,8 +51,8 @@ if ($env:ALLOW_DEMO_ORDERS -notin @("1", "true", "yes", "on")) {
     throw "Demo execution is disabled. Set ALLOW_DEMO_ORDERS=true only after the read-only self-test passes."
 }
 
-if ($env:ALLOW_RESEARCH_DEMO_STRATEGIES -notin @("1", "true", "yes", "on")) {
-    throw "Research strategy collection is disabled. Set ALLOW_RESEARCH_DEMO_STRATEGIES=true in .env.production-worker."
+if ($env:ALLOW_RESEARCH_DEMO_STRATEGIES -in @("1", "true", "yes", "on")) {
+    Write-Warning "ALLOW_RESEARCH_DEMO_STRATEGIES is on: strategies that are NOT approved for demo will place orders."
 }
 
 Write-Host "Refreshing trusted economic calendar..."
