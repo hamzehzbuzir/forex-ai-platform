@@ -9,6 +9,7 @@ from app.models.user import User
 __all__ = [
     "AILearningSample",
     "AIModelVersion",
+    "AIShadowOpinion",
     "AISignalEvaluation",
     "AITradeDecision",
     "AuditLog",
@@ -21,5 +22,6 @@ __all__ = [
 ]
 from app.models.ai_learning_sample import AILearningSample
 from app.models.ai_model_version import AIModelVersion
+from app.models.ai_shadow_opinion import AIShadowOpinion
 from app.models.ai_signal_evaluation import AISignalEvaluation
 from app.models.ai_trade_decision import AITradeDecision

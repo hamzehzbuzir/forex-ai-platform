@@ -61,6 +61,24 @@ class Settings(BaseSettings):
     first_admin_password: str = "ChangeMe123!"
     first_admin_full_name: str = "ForexAI Administrator"
 
+    # Falcon shadow advisor: a Kronos forecast plus an optional Claude review
+    # for every trade candidate, stored in ai_shadow_opinions. "shadow" only
+    # records the opinion - it never blocks, places or sizes a trade.
+    falcon_mode: str = "off"
+    kronos_api_url: str | None = None
+    kronos_api_key: str | None = None
+    kronos_timeout_seconds: float = Field(default=45.0, gt=0, le=300)
+    kronos_paths: int = Field(default=16, ge=2, le=32)
+    kronos_horizon_bars: int = Field(default=24, ge=1, le=48)
+    kronos_lookback_bars: int = Field(default=256, ge=64, le=512)
+    # Kronos AGREEs only when its win probability clears break-even by this.
+    falcon_agree_margin: float = Field(default=0.05, ge=0, le=0.5)
+    # The Claude review runs only when a key is configured and Kronos agrees.
+    anthropic_api_key: str | None = None
+    falcon_claude_model: str = "claude-opus-5-5"
+    falcon_claude_effort: str = "low"
+    falcon_claude_daily_budget_usd: float = Field(default=0.65, ge=0, le=100)
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -96,6 +114,24 @@ class Settings(BaseSettings):
         if normalized not in {"lax", "strict", "none"}:
             raise ValueError(
                 "REFRESH_COOKIE_SAMESITE must be lax, strict, or none."
+            )
+        return normalized
+
+    @field_validator("falcon_mode")
+    @classmethod
+    def validate_falcon_mode(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"off", "shadow"}:
+            raise ValueError("FALCON_MODE must be off or shadow.")
+        return normalized
+
+    @field_validator("falcon_claude_effort")
+    @classmethod
+    def validate_falcon_claude_effort(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"low", "medium", "high", "xhigh", "max"}:
+            raise ValueError(
+                "FALCON_CLAUDE_EFFORT must be low, medium, high, xhigh, or max."
             )
         return normalized
 

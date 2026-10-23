@@ -59,6 +59,10 @@ from app.services.ai_model_training import (
 from app.services.notification_service import (
     create_notification,
 )
+from app.services.falcon_advisor import (
+    link_decision_later as link_shadow_opinion_later,
+    schedule_shadow_opinion,
+)
 from app.services.ai_cold_start_confidence import (
     cold_start_confidence,
     load_strategy_regime_history,
@@ -1949,7 +1953,7 @@ async def scan_symbol(
                             await record_signal_evaluation(
                                 evaluation_db,
                                 account_id=account_id_from_env(),
-                                candle_time=getattr(batch, "candle_time", None),
+                                candle_time=getattr(batch, "latest_candle_at", None),
                                 **evaluation,
                             )
                 except Exception as error:  # noqa: BLE001 - never break the cycle
@@ -1959,6 +1963,20 @@ async def scan_symbol(
             if candidate is None:
 
                 continue
+
+
+            # Falcon's second opinion (Kronos forecast + optional Claude
+            # review) runs in the background and is only recorded - it has
+            # no say in whether this candidate trades. Off unless
+            # FALCON_MODE=shadow and KRONOS_API_URL are set.
+            candidate["shadow_opinion_id"] = schedule_shadow_opinion(
+                account_id=account_id_from_env(),
+                symbol=symbol,
+                timeframe=primary_timeframe,
+                candle_time=getattr(batch, "latest_candle_at", None),
+                candles=batch.candles,
+                candidate=candidate,
+            )
 
 
             candidates.append(
@@ -2247,6 +2265,12 @@ async def persist_decision(
                     ),
 
                     "demo_learning_mode": True,
+
+                    # ai_shadow_opinions row holding Falcon's opinion on
+                    # this candidate (None when Falcon is off).
+                    "shadow_opinion_id": candidate.get(
+                        "shadow_opinion_id"
+                    ),
 
                     "confidence_gate": False,
 
@@ -4969,6 +4993,13 @@ async def execute_candidate(
                 candidate
             ),
         )
+    )
+
+    # Bookkeeping only: lets Falcon's opinion be scored against this
+    # decision's result later. Runs in the background and never raises.
+    link_shadow_opinion_later(
+        candidate.get("shadow_opinion_id"),
+        decision_id,
     )
 
     # The market can enter a news blackout after signal selection. Recheck the

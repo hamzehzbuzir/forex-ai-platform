@@ -5,6 +5,7 @@ from app.api.routes import (
     ai,
     auth,
     backtesting,
+    falcon,
     health,
     mt5_accounts,
     notifications,
@@ -29,6 +30,7 @@ api_router.include_router(realtime.router)
 api_router.include_router(ai.router)
 api_router.include_router(backtesting.router)
 api_router.include_router(admin.router)
+api_router.include_router(falcon.router)
 api_router.include_router(strategy_v21.router)
 api_router.include_router(strategy_v22.router)
 api_router.include_router(trend_momentum.router)
