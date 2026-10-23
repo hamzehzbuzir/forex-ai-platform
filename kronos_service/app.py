@@ -33,7 +33,9 @@ MAX_CONTEXT = int(os.getenv("KRONOS_MAX_CONTEXT", "512"))
 MAX_PATHS = int(os.getenv("KRONOS_MAX_PATHS", "32"))
 MAX_HORIZON = int(os.getenv("KRONOS_MAX_HORIZON", "48"))
 
-torch.set_num_threads(int(os.getenv("KRONOS_THREADS", str(os.cpu_count() or 2))))
+# A free Space gets 2 vCPUs, but os.cpu_count() reports the whole host;
+# more threads than cores makes every forecast slower.
+torch.set_num_threads(int(os.getenv("KRONOS_THREADS", "2")))
 
 app = FastAPI(title="Kronos forecast service", version="1.0.0")
 _predictor: KronosPredictor | None = None
@@ -68,6 +70,9 @@ class ForecastRequest(BaseModel):
     entry: float | None = None
     stop_loss: float | None = None
     take_profit: float | None = None
+    # Candles are bid prices (as MT5 reports them). A SELL is closed at the
+    # ask, so its stop and target are tested against bid + spread.
+    spread: float = Field(default=0.0, ge=0)
     seed: int | None = None
 
     @model_validator(mode="after")
@@ -96,13 +101,20 @@ class ForecastResponse(BaseModel):
     elapsed_seconds: float
 
 
-def first_touch(highs: np.ndarray, lows: np.ndarray, direction: str, stop_loss: float, take_profit: float) -> int:
+def first_touch(
+    highs: np.ndarray,
+    lows: np.ndarray,
+    direction: str,
+    stop_loss: float,
+    take_profit: float,
+    spread: float = 0.0,
+) -> int:
     """1 = take-profit first, 0 = stop-loss first (or both in one bar), -1 = neither."""
     for high, low in zip(highs, lows):
         if direction == "BUY":
             hit_sl, hit_tp = low <= stop_loss, high >= take_profit
         else:
-            hit_sl, hit_tp = high >= stop_loss, low <= take_profit
+            hit_sl, hit_tp = high + spread >= stop_loss, low + spread <= take_profit
         if hit_sl:
             return 0
         if hit_tp:
@@ -110,8 +122,51 @@ def first_touch(highs: np.ndarray, lows: np.ndarray, direction: str, stop_loss: 
     return -1
 
 
+def future_timestamps(times: np.ndarray, horizon: int) -> pd.Series:
+    """Timestamps for the next `horizon` bars, skipping the market's closed hours.
+
+    Kronos is conditioned on calendar features, so forecasting into a
+    weekend would feed it bars that never exist. With a week or more of
+    history the open slots (weekday, time of day) are learned from the
+    candles themselves, which works whatever clock the broker uses; with
+    less, only Saturdays - closed in every broker clock - are skipped.
+    """
+
+    step = int(np.median(np.diff(times)))
+    seen = pd.to_datetime(times, unit="s")
+    slot_of = lambda stamp: (stamp.weekday(), (stamp.hour * 3600 + stamp.minute * 60) // step)  # noqa: E731
+    learned = times[-1] - times[0] >= 7 * 86400
+    open_slots = {slot_of(stamp) for stamp in seen} if learned else set()
+
+    stamps: list[pd.Timestamp] = []
+    candidate = seen[-1]
+    for _ in range(horizon * 400):
+        candidate = candidate + pd.Timedelta(seconds=step)
+        if (learned and slot_of(candidate) in open_slots) or (not learned and candidate.weekday() != 5):
+            stamps.append(candidate)
+            if len(stamps) == horizon:
+                break
+    if len(stamps) < horizon:  # irregular history: fall back to a plain grid
+        stamps = list(pd.date_range(seen[-1] + pd.Timedelta(seconds=step), periods=horizon, freq=pd.Timedelta(seconds=step)))
+    return pd.Series(stamps)
+
+
+def anchor_paths(preds: list[pd.DataFrame], last_close: float) -> None:
+    """Shift each sampled path so it starts at the last real close.
+
+    The tokenizer reconstructs prices with an error of up to a sizeable
+    fraction of an ATR, so an unanchored path can begin past a nearby stop
+    and "hit" it in the first bar. FX bars open at the previous close, so
+    each path's first open is moved onto the last close.
+    """
+
+    for path in preds:
+        shift = float(path["open"].iloc[0]) - last_close
+        path[["open", "high", "low", "close"]] -= shift
+
+
 def _check_key(key: str | None) -> None:
-    if API_KEY and not (key and secrets.compare_digest(key, API_KEY)):
+    if API_KEY and not (key and secrets.compare_digest(key.encode("utf-8"), API_KEY.encode("utf-8"))):
         raise HTTPException(status_code=401, detail="invalid api key")
 
 
@@ -125,11 +180,13 @@ def forecast(req: ForecastRequest, x_kronos_key: str | None = Header(default=Non
     _check_key(x_kronos_key)
     started = time.perf_counter()
 
-    candles = sorted(req.candles, key=lambda c: c.time)[-MAX_CONTEXT:]
+    by_time = {c.time: c for c in req.candles}  # last write wins on duplicate bars
+    candles = [by_time[t] for t in sorted(by_time)][-MAX_CONTEXT:]
+    if len(candles) < 64:
+        raise HTTPException(status_code=422, detail="need at least 64 distinct candles")
     hist = pd.DataFrame([c.model_dump() for c in candles])
     ts = pd.to_datetime(hist["time"], unit="s")
-    step = pd.Timedelta(seconds=float(np.median(np.diff(hist["time"].values))))
-    future_ts = pd.Series(pd.date_range(ts.iloc[-1] + step, periods=req.horizon, freq=step))
+    future_ts = future_timestamps(hist["time"].to_numpy(dtype=np.int64), req.horizon)
     frame = hist[["open", "high", "low", "close", "volume"]].reset_index(drop=True)
     ts = ts.reset_index(drop=True)
 
@@ -151,6 +208,7 @@ def forecast(req: ForecastRequest, x_kronos_key: str | None = Header(default=Non
         )
 
     last_close = float(frame["close"].iloc[-1])
+    anchor_paths(preds, last_close)
     finals = np.array([float(p["close"].iloc[-1]) for p in preds])
     quantiles = {f"p{q}": float(np.percentile(finals, q)) for q in (5, 25, 50, 75, 95)}
 
@@ -166,7 +224,17 @@ def forecast(req: ForecastRequest, x_kronos_key: str | None = Header(default=Non
     )
     if req.direction is not None:
         outcomes = np.array(
-            [first_touch(p["high"].values, p["low"].values, req.direction, req.stop_loss, req.take_profit) for p in preds]
+            [
+                first_touch(
+                    p["high"].values,
+                    p["low"].values,
+                    req.direction,
+                    req.stop_loss,
+                    req.take_profit,
+                    req.spread,
+                )
+                for p in preds
+            ]
         )
         response.p_take_profit_first = float((outcomes == 1).mean())
         response.p_stop_loss_first = float((outcomes == 0).mean())

@@ -1,0 +1,122 @@
+"""Tests for the pure helpers and the HTTP contract of the Kronos service.
+
+Run with the Kronos model code on PYTHONPATH, e.g.
+    PYTHONPATH=/path/to/Kronos python -m pytest -q test_app.py
+The forecast test downloads Kronos-mini from Hugging Face on first run.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+pytest.importorskip("torch")
+
+import app as svc  # noqa: E402
+
+HOUR = 3600
+
+
+def _fx_week_hours(start: pd.Timestamp, weeks: int) -> np.ndarray:
+    """Hourly bars Sun 22:00 -> Fri 20:00 (UTC), like OANDA gold."""
+
+    stamps = []
+    t = start
+    end = start + pd.Timedelta(weeks=weeks)
+    while t < end:
+        closed = t.weekday() == 5 or (t.weekday() == 6 and t.hour < 22) or (t.weekday() == 4 and t.hour > 20)
+        if not closed:
+            stamps.append(int(t.timestamp()))
+        t += pd.Timedelta(hours=1)
+    return np.array(stamps, dtype=np.int64)
+
+
+def test_future_timestamps_skip_the_weekend_when_history_covers_a_week():
+    times = _fx_week_hours(pd.Timestamp("2026-09-27 22:00"), weeks=3)
+    # cut the history on a Friday afternoon
+    friday = pd.to_datetime(times, unit="s")
+    last = np.where((friday.day_of_week == 4) & (friday.hour == 14))[0][-1]
+    future = svc.future_timestamps(times[: last + 1], horizon=24)
+
+    assert len(future) == 24
+    assert not any(stamp.weekday() == 5 for stamp in future)
+    # Fri 15:00..20:00 is 6 bars, then the market reopens Sun 22:00.
+    assert future.iloc[5] == pd.Timestamp("2026-10-16 20:00")
+    assert future.iloc[6] == pd.Timestamp("2026-10-18 22:00")
+
+
+def test_future_timestamps_short_history_still_skips_saturday():
+    times = np.arange(0, 100) * 900 + int(pd.Timestamp("2026-10-16 00:00").timestamp())  # Fri M15
+    future = svc.future_timestamps(times, horizon=48)
+    assert len(future) == 48
+    assert not any(stamp.weekday() == 5 for stamp in future)
+
+
+def test_anchor_paths_moves_each_path_to_the_last_close():
+    path = pd.DataFrame({"open": [101.0, 102.0], "high": [103.0, 104.0], "low": [100.0, 101.0], "close": [102.0, 103.0]})
+    svc.anchor_paths([path], last_close=100.0)
+    assert path["open"].tolist() == [100.0, 101.0]
+    assert path["high"].tolist() == [102.0, 103.0]
+    assert path["low"].tolist() == [99.0, 100.0]
+
+
+def test_first_touch_buy_and_sell_with_spread():
+    highs, lows = np.array([100.5, 100.6]), np.array([99.5, 100.2])
+    assert svc.first_touch(highs, lows, "BUY", stop_loss=99.0, take_profit=100.55) == 1
+    assert svc.first_touch(highs, lows, "BUY", stop_loss=99.6, take_profit=100.55) == 0
+    # SELL stop at 100.7: bid high 100.5 alone does not reach it, the ask does.
+    assert svc.first_touch(highs, lows, "SELL", stop_loss=100.7, take_profit=98.0) == -1
+    assert svc.first_touch(highs, lows, "SELL", stop_loss=100.7, take_profit=98.0, spread=0.3) == 0
+    # SELL target at 99.6: bid low 99.5 reaches it, the ask (99.8) does not.
+    assert svc.first_touch(highs, lows, "SELL", stop_loss=105.0, take_profit=99.6) == 1
+    assert svc.first_touch(highs, lows, "SELL", stop_loss=105.0, take_profit=99.6, spread=0.3) == -1
+
+
+def test_auth_rejects_missing_wrong_and_non_ascii_keys(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(svc, "API_KEY", "secret")
+    for key in (None, "nope", "sécret"):
+        with pytest.raises(HTTPException) as error:
+            svc._check_key(key)
+        assert error.value.status_code == 401
+    svc._check_key("secret")
+
+
+def test_forecast_endpoint_end_to_end(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(svc, "API_KEY", "")
+    times = _fx_week_hours(pd.Timestamp("2026-09-27 22:00"), weeks=2)[-200:]
+    rng = np.random.default_rng(0)
+    close = 4000 + np.cumsum(rng.normal(0, 3, len(times)))
+    candles = [
+        {"time": int(t), "open": float(c - 1), "high": float(c + 4), "low": float(c - 4), "close": float(c), "volume": 1000.0}
+        for t, c in zip(times, close)
+    ]
+    body = {
+        "candles": candles + candles[-3:],  # duplicates are collapsed
+        "horizon": 4,
+        "paths": 2,
+        "direction": "SELL",
+        "stop_loss": float(close[-1] + 20),
+        "take_profit": float(close[-1] - 30),
+        "spread": 0.3,
+        "seed": 1,
+    }
+    response = TestClient(svc.app).post("/forecast", json=body)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["paths"] == 2
+    assert data["last_close"] == pytest.approx(close[-1])
+    total = data["p_take_profit_first"] + data["p_stop_loss_first"] + data["p_unresolved"]
+    assert total == pytest.approx(1.0)
+
+
+def test_forecast_rejects_partial_levels():
+    from fastapi.testclient import TestClient
+
+    candles = [{"time": i * HOUR, "open": 1, "high": 1, "low": 1, "close": 1} for i in range(64)]
+    response = TestClient(svc.app).post("/forecast", json={"candles": candles, "direction": "BUY", "stop_loss": 0.9})
+    assert response.status_code == 422

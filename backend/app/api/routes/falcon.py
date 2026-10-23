@@ -84,19 +84,44 @@ async def falcon_summary(
         )
     )
 
+    # Falcon runs inside the trading runner (on the VPS), not in this API
+    # process, so its live state is read from what it last wrote.
+    latest = (
+        await db.execute(
+            select(
+                AIShadowOpinion.created_at,
+                AIShadowOpinion.mode,
+                AIShadowOpinion.kronos_model,
+                AIShadowOpinion.claude_model,
+            )
+            .order_by(AIShadowOpinion.created_at.desc())
+            .limit(1)
+        )
+    ).first()
+
     return {
-        "mode": settings.falcon_mode,
-        "enabled": falcon_enabled(),
         "window_days": days,
+        "runner": {
+            "last_opinion_at": latest.created_at.isoformat() if latest else None,
+            "mode": latest.mode if latest else None,
+            "kronos_model": latest.kronos_model if latest else None,
+            "claude_model": latest.claude_model if latest else None,
+        },
         "by_shadow_verdict": dict(verdict_rows.all()),
         "by_kronos_status": dict(kronos_rows.all()),
         "by_claude_status": dict(claude_rows.all()),
         "realised_by_shadow_verdict": realised,
-        "claude": {
-            "model": settings.falcon_claude_model,
-            "daily_budget_usd": settings.falcon_claude_daily_budget_usd,
-            "spent_today_usd": float(await claude_spent_today_usd(db)),
-            "spent_window_usd": float(Decimal(str(spend_window.scalar_one() or 0))),
+        "claude_spend": {
+            "today_usd": float(await claude_spent_today_usd(db)),
+            "window_usd": float(Decimal(str(spend_window.scalar_one() or 0))),
+        },
+        # This API process's own FALCON_* settings. They match the runner's
+        # only if both were given the same environment.
+        "api_process_config": {
+            "mode": settings.falcon_mode,
+            "enabled": falcon_enabled(),
+            "claude_model": settings.falcon_claude_model,
+            "claude_daily_budget_usd": settings.falcon_claude_daily_budget_usd,
         },
     }
 

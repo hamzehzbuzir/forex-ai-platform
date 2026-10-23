@@ -32,6 +32,7 @@ reaches the take-profit before the stop-loss, based on sampled future paths.
 | `KRONOS_API_KEY` | empty (no auth) | required `X-Kronos-Key` header value |
 | `KRONOS_MAX_PATHS` | `32` | upper bound for sampled paths per request |
 | `KRONOS_MAX_HORIZON` | `48` | upper bound for forecast bars |
+| `KRONOS_THREADS` | `2` | torch threads; match the Space's vCPUs |
 
 ## API
 
@@ -44,9 +45,14 @@ reaches the take-profit before the stop-loss, based on sampled future paths.
   "paths": 16,
   "direction": "BUY",
   "stop_loss": 3990.0,
-  "take_profit": 4045.0
+  "take_profit": 4045.0,
+  "spread": 0.30
 }
 ```
+
+Candles are bid prices; `spread` (price units) is added when testing a SELL's
+stop and target. Each sampled path is shifted to start at the last close, and
+forecast timestamps skip the market's closed hours.
 
 Returns `p_up`, `median_return`, `close_quantiles`, and — when levels are
 given — `p_take_profit_first`, `p_stop_loss_first`, `p_unresolved`.

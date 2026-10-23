@@ -23,7 +23,7 @@ import json
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
@@ -50,12 +50,16 @@ MODEL_PRICES: dict[str, tuple[float, float, float, float]] = {
     "claude-fable-5-1": (10.0, 50.0, 12.5, 0.25),
     "claude-opus-5-5": (4.0, 20.0, 5.0, 0.20),
     "claude-opus-5": (5.0, 25.0, 6.25, 0.50),
+    "claude-opus-4-8": (5.0, 25.0, 6.25, 0.50),
     "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.20),
     "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
 }
 # An unknown or newer model is priced like the most expensive known one,
 # so the daily budget can only be under-used, never overrun.
 UNKNOWN_MODEL_PRICE = MODEL_PRICES["claude-fable-5-1"]
+# The models fallbacks="default" can re-run a declined review on (Claude
+# Opus 5 / Opus 4.8 for Opus 5.5); a declined attempt is billed as well.
+FALLBACK_RESERVE_PRICE = MODEL_PRICES["claude-opus-5"]
 
 # Haiku has no server-side refusal fallback; sending the parameter is a 400.
 MODELS_WITHOUT_FALLBACK = ("claude-haiku",)
@@ -232,39 +236,93 @@ def combine_verdicts(kronos_verdict: str, claude_verdict: str | None) -> str:
 
 
 def model_price(model: str | None) -> tuple[float, float, float, float]:
+    """Price row for a model id, matching dated or suffixed ids by longest prefix."""
+
     if model:
-        for known, price in MODEL_PRICES.items():
-            if model == known or model.startswith(known + "-"):
-                return price
+        matches = [
+            known for known in MODEL_PRICES if model == known or model.startswith(known + "-")
+        ]
+        if matches:
+            return MODEL_PRICES[max(matches, key=len)]
     return UNKNOWN_MODEL_PRICE
 
 
-def estimate_cost_usd(model: str | None, usage: Any) -> Decimal:
-    """Price one response from its usage block."""
+def _field(source: Any, name: str) -> Any:
+    value = getattr(source, name, None)
+    if value is None and isinstance(source, dict):
+        value = source.get(name)
+    return value
 
-    price_in, price_out, price_write, price_read = model_price(model)
 
-    def tokens(name: str) -> int:
-        value = getattr(usage, name, None)
-        if value is None and isinstance(usage, dict):
-            value = usage.get(name)
-        return int(value or 0)
+def _tokens(source: Any, name: str) -> int:
+    return int(_field(source, name) or 0)
 
-    cost = (
-        tokens("input_tokens") * price_in
-        + tokens("output_tokens") * price_out
-        + tokens("cache_creation_input_tokens") * price_write
-        + tokens("cache_read_input_tokens") * price_read
-    ) / 1_000_000
-    return Decimal(str(round(cost, 6)))
+
+def _usage_parts(usage: Any, default_model: str | None) -> list[tuple[str | None, Any]]:
+    """(model, usage) per billed attempt.
+
+    With a server-side fallback the top-level usage covers only the attempt
+    that served the answer; usage.iterations also lists the declined one.
+    An iteration without its own model ran on the model the request named.
+    """
+
+    iterations = _field(usage, "iterations")
+    if iterations:
+        return [(_field(entry, "model") or default_model, entry) for entry in iterations]
+    return [(default_model, usage)]
+
+
+def estimate_cost_usd(model: str | None, usage: Any, requested_model: str | None = None) -> Decimal:
+    """Price one response, including the declined attempt of a fallback.
+
+    `model` is the model that served the response (prices a plain usage
+    block); `requested_model` prices iteration entries that name no model.
+    """
+
+    iterations = _field(usage, "iterations")
+    default_model = (requested_model or model) if iterations else model
+    cost = 0.0
+    for part_model, part in _usage_parts(usage, default_model):
+        price_in, price_out, price_write, price_read = model_price(part_model)
+        cost += (
+            _tokens(part, "input_tokens") * price_in
+            + _tokens(part, "output_tokens") * price_out
+            + _tokens(part, "cache_creation_input_tokens") * price_write
+            + _tokens(part, "cache_read_input_tokens") * price_read
+        )
+    return Decimal(str(round(cost / 1_000_000, 6)))
+
+
+def usage_tokens(usage: Any) -> tuple[int, int]:
+    """(all input tokens incl. cache reads/writes, output tokens) over every attempt."""
+
+    parts = _usage_parts(usage, None)
+    input_total = sum(
+        _tokens(part, "input_tokens")
+        + _tokens(part, "cache_creation_input_tokens")
+        + _tokens(part, "cache_read_input_tokens")
+        for _, part in parts
+    )
+    return input_total, sum(_tokens(part, "output_tokens") for _, part in parts)
+
+
+def _worst_attempt(price: tuple[float, float, float, float]) -> float:
+    price_in, price_out, price_write, _ = price
+    return CLAUDE_MAX_INPUT_TOKENS * max(price_in, price_write) + CLAUDE_MAX_TOKENS * price_out
+
+
+def uses_fallback(model: str) -> bool:
+    return not model.startswith(MODELS_WITHOUT_FALLBACK)
 
 
 def max_review_cost_usd(model: str) -> Decimal:
-    price_in, price_out, price_write, _ = model_price(model)
-    worst = (
-        CLAUDE_MAX_INPUT_TOKENS * max(price_in, price_write) + CLAUDE_MAX_TOKENS * price_out
-    ) / 1_000_000
-    return Decimal(str(round(worst, 6)))
+    """Worst case for one review, used to reserve budget before calling."""
+
+    worst = _worst_attempt(model_price(model))
+    if uses_fallback(model):
+        # a declined attempt is billed and the fallback attempt on top of it
+        worst += _worst_attempt(FALLBACK_RESERVE_PRICE)
+    return Decimal(str(round(worst / 1_000_000, 6)))
 
 
 def snapshot_from_candidate(
@@ -313,7 +371,7 @@ def snapshot_from_candidate(
 
 
 def review_payload(snapshot: CandidateSnapshot, outcome: ShadowOutcome) -> str:
-    """The user turn sent to Claude - deterministic so repeated calls cache."""
+    """The user turn sent to Claude (stable key order, so rows are comparable)."""
 
     recent = snapshot.candles[-12:]
     payload = {
@@ -372,19 +430,16 @@ async def fetch_kronos_forecast(
         "entry": snapshot.entry,
         "stop_loss": snapshot.stop_loss,
         "take_profit": snapshot.take_profit,
+        # MT5 candles are bid prices; a SELL closes at the ask.
+        "spread": max(0.0, float(snapshot.context.get("spread_price") or 0.0)),
     }
     headers = {"X-Kronos-Key": settings.kronos_api_key} if settings.kronos_api_key else {}
     url = settings.kronos_api_url.rstrip("/") + "/forecast"
 
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=settings.kronos_timeout_seconds)
-    try:
-        response = await http.post(url, json=body, headers=headers)
-        response.raise_for_status()
-        data = response.json()
-    finally:
-        if owns_client:
-            await http.aclose()
+    http = client or await _shared_kronos_http()
+    response = await http.post(url, json=body, headers=headers)
+    response.raise_for_status()
+    data = response.json()
 
     if not isinstance(data, dict) or data.get("p_take_profit_first") is None:
         raise ValueError("Kronos response is missing first-touch probabilities")
@@ -401,6 +456,31 @@ def _make_claude_client() -> Any:
     return anthropic.AsyncAnthropic(api_key=_anthropic_key(), timeout=90.0, max_retries=2)
 
 
+# One client of each kind per event loop, built off the loop: importing the
+# SDK and setting up TLS takes long enough (~1 s, ~80 ms) to delay an order
+# that is being placed at the same moment.
+_clients: dict[tuple[int, str], Any] = {}
+
+
+async def _shared(kind: str, factory: Callable[[], Any]) -> Any:
+    key = (id(asyncio.get_running_loop()), kind)
+    client = _clients.get(key)
+    if client is None or getattr(client, "is_closed", False):
+        client = await asyncio.to_thread(factory)
+        _clients[key] = client
+    return client
+
+
+async def _shared_kronos_http() -> httpx.AsyncClient:
+    return await _shared(
+        "kronos", lambda: httpx.AsyncClient(timeout=settings.kronos_timeout_seconds)
+    )
+
+
+async def _shared_claude_client() -> Any:
+    return await _shared("claude", _make_claude_client)
+
+
 async def request_claude_review(
     snapshot: CandidateSnapshot,
     outcome: ShadowOutcome,
@@ -414,22 +494,24 @@ async def request_claude_review(
     request: dict[str, Any] = {
         "model": model,
         "max_tokens": CLAUDE_MAX_TOKENS,
+        # No cache_control: every candidate's user turn is unique and the
+        # system prompt is below the minimum cacheable length, so caching
+        # would only add the cache-write premium.
         "system": CLAUDE_SYSTEM_PROMPT,
-        "cache_control": {"type": "ephemeral"},
         "output_config": {
             "effort": settings.falcon_claude_effort,
             "format": {"type": "json_schema", "schema": CLAUDE_OUTPUT_SCHEMA},
         },
         "messages": [{"role": "user", "content": review_payload(snapshot, outcome)}],
     }
-    if not model.startswith(MODELS_WITHOUT_FALLBACK):
+    if uses_fallback(model):
         # On a safety-classifier decline, retry server-side on the model
         # Anthropic recommends for that refusal category.
         request["betas"] = ["server-side-fallback-2026-07-01"]
         request["fallbacks"] = "default"
 
     try:
-        claude = client or _make_claude_client()
+        claude = client or await _shared_claude_client()
         response = await claude.beta.messages.create(**request)
     except Exception as error:  # noqa: BLE001 - shadow advice must never break the runner
         outcome.claude_status = "ERROR"
@@ -439,9 +521,8 @@ async def request_claude_review(
     served_by = getattr(response, "model", None) or model
     outcome.claude_model = served_by
     usage = getattr(response, "usage", None)
-    outcome.claude_input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
-    outcome.claude_output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
-    outcome.claude_cost_usd = estimate_cost_usd(served_by, usage)
+    outcome.claude_input_tokens, outcome.claude_output_tokens = usage_tokens(usage)
+    outcome.claude_cost_usd = estimate_cost_usd(served_by, usage, requested_model=model)
 
     stop_reason = getattr(response, "stop_reason", None)
     if stop_reason == "refusal":
@@ -488,21 +569,24 @@ async def claude_spent_today_usd(db: AsyncSession, now: datetime | None = None) 
 # ---------------------------------------------------------------------------
 
 _pending_tasks: set[asyncio.Task[Any]] = set()
-# decision links that arrived before the opinion row was written
+# decision links that arrived before the opinion row was committed
 _pending_links: dict[UUID, UUID] = {}
-_kronos_slots: asyncio.Semaphore | None = None
-# Serialises budget check -> review -> insert so two reviews can never both
-# pass the same remaining budget.
-_claude_lock: asyncio.Lock | None = None
+# Claude spend whose opinion row could not be saved, per UTC day. It is added
+# to the database total in the budget check, so reviews still stop at the
+# budget when the database accepts reads but rejects writes.
+_unsaved_spend: dict[date, Decimal] = {}
+# Per event loop: one Kronos request at a time (the service runs one
+# inference at a time, so a second request would only spend its timeout
+# queueing), and a lock serialising budget check -> review -> insert so two
+# reviews can never pass the same remaining budget.
+_loop_primitives: dict[int, tuple[asyncio.Semaphore, asyncio.Lock]] = {}
 
 
 def _primitives() -> tuple[asyncio.Semaphore, asyncio.Lock]:
-    global _kronos_slots, _claude_lock
-    if _kronos_slots is None:
-        _kronos_slots = asyncio.Semaphore(2)
-    if _claude_lock is None:
-        _claude_lock = asyncio.Lock()
-    return _kronos_slots, _claude_lock
+    key = id(asyncio.get_running_loop())
+    if key not in _loop_primitives:
+        _loop_primitives[key] = (asyncio.Semaphore(1), asyncio.Lock())
+    return _loop_primitives[key]
 
 
 def falcon_enabled() -> bool:
@@ -562,13 +646,29 @@ async def _insert(
     opinion_id: UUID,
     snapshot: CandidateSnapshot,
     outcome: ShadowOutcome,
-) -> None:
+) -> bool:
+    """Write the opinion row. Returns whether it was saved; never raises."""
+
+    saved = False
     try:
         async with session_factory() as db:
             db.add(AIShadowOpinion(**_row_values(opinion_id, snapshot, outcome)))
             await db.commit()
+            saved = True
+            # A link that arrived while the INSERT was committing found no
+            # visible row to UPDATE; apply it now that the row exists.
+            late_link = _pending_links.pop(opinion_id, None)
+            if late_link is not None:
+                await db.execute(
+                    update(AIShadowOpinion)
+                    .where(AIShadowOpinion.id == opinion_id)
+                    .values(decision_id=late_link)
+                )
+                await db.commit()
     except Exception as error:  # noqa: BLE001
+        _pending_links.pop(opinion_id, None)
         print(f"[falcon] could not store opinion {opinion_id}: {type(error).__name__}: {error}")
+    return saved
 
 
 async def run_shadow_opinion(
@@ -626,9 +726,11 @@ async def run_shadow_opinion(
         outcome.claude_status = "DISABLED"
     else:
         async with claude_lock:
+            today = datetime.now(UTC).date()
             try:
                 async with session_factory() as db:
                     spent = await claude_spent_today_usd(db)
+                spent += _unsaved_spend.get(today, Decimal("0"))
                 budget = Decimal(str(settings.falcon_claude_daily_budget_usd))
                 affordable = spent + max_review_cost_usd(settings.falcon_claude_model) <= budget
             except Exception as error:  # noqa: BLE001
@@ -644,7 +746,13 @@ async def run_shadow_opinion(
                 outcome.kronos_verdict, outcome.claude_verdict
             )
             # Inside the lock, so the next review's budget check sees this cost.
-            await _insert(session_factory, opinion_id, snapshot, outcome)
+            if not await _insert(session_factory, opinion_id, snapshot, outcome):
+                if outcome.claude_cost_usd:
+                    for day in [d for d in _unsaved_spend if d != today]:
+                        del _unsaved_spend[day]
+                    _unsaved_spend[today] = (
+                        _unsaved_spend.get(today, Decimal("0")) + outcome.claude_cost_usd
+                    )
             return outcome
 
     outcome.shadow_verdict = combine_verdicts(outcome.kronos_verdict, outcome.claude_verdict)

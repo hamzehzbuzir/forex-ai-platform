@@ -318,6 +318,7 @@ async def test_agreeing_forecast_without_key_records_take_and_disabled_claude():
     body = json.loads(request.content)
     assert body["direction"] == "BUY"
     assert body["stop_loss"] == 2090.0 and body["take_profit"] == 2120.0
+    assert body["spread"] == 0.3
     assert len(body["candles"]) == 64
 
     row = await _stored(opinion_id)
@@ -357,6 +358,7 @@ async def test_claude_review_is_recorded_with_cost():
     assert request["betas"] == ["server-side-fallback-2026-07-01"]
     assert request["output_config"]["format"]["type"] == "json_schema"
     assert "thinking" not in request  # Opus 5.5: thinking is always on
+    assert "cache_control" not in request  # nothing shared is long enough to cache
     assert json.loads(request["messages"][0]["content"])["kronos"]["p_take_profit_first"] == 0.6
 
     row = await _stored(opinion_id)
@@ -647,10 +649,12 @@ def test_falcon_endpoints_report_opinions_and_results(client):
     summary = client.get("/api/v1/admin/falcon/summary", headers=headers)
     assert summary.status_code == 200
     body = summary.json()
-    assert body["mode"] == "shadow"
+    assert body["runner"]["mode"] == "shadow"
+    assert body["runner"]["last_opinion_at"] is not None
     assert body["by_shadow_verdict"]["TAKE"] >= 1
     assert body["realised_by_shadow_verdict"]["TAKE"]["wins"] >= 1
-    assert body["claude"]["daily_budget_usd"] == 0.65
+    assert body["api_process_config"]["claude_daily_budget_usd"] == 0.65
+    assert body["claude_spend"]["today_usd"] >= 0
 
     opinions = client.get("/api/v1/admin/falcon/opinions?symbol=xauusd", headers=headers)
     assert opinions.status_code == 200
@@ -659,3 +663,164 @@ def test_falcon_endpoints_report_opinions_and_results(client):
     assert item["trade_result"] == "WIN"
     assert item["trade_net_profit"] == 12.5
     assert item["decision_status"] == "CLOSED"
+
+
+# ---------------------------------------------------------------------------
+# review fixes: fallback billing, late links, spend ledger
+# ---------------------------------------------------------------------------
+
+
+def test_model_price_prefers_the_longest_matching_id():
+    assert falcon.model_price("claude-opus-5-5-20261001") == falcon.MODEL_PRICES["claude-opus-5-5"]
+    assert falcon.model_price("claude-opus-5-20260601") == falcon.MODEL_PRICES["claude-opus-5"]
+
+
+def test_fallback_billing_counts_the_declined_attempt():
+    usage = SimpleNamespace(
+        input_tokens=1400,
+        output_tokens=150,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=0,
+        iterations=[
+            SimpleNamespace(
+                type="message",
+                model=None,
+                input_tokens=1400,
+                output_tokens=900,
+                cache_creation_input_tokens=0,
+                cache_read_input_tokens=0,
+            ),
+            SimpleNamespace(
+                type="fallback_message",
+                model="claude-opus-4-8",
+                input_tokens=1400,
+                output_tokens=150,
+                cache_creation_input_tokens=0,
+                cache_read_input_tokens=0,
+            ),
+        ],
+    )
+    cost = estimate_cost_usd("claude-opus-4-8", usage, requested_model="claude-opus-5-5")
+    # declined Opus 5.5 attempt: 1400*4 + 900*20; served Opus 4.8: 1400*5 + 150*25
+    assert cost == Decimal(str(round((1400 * 4 + 900 * 20 + 1400 * 5 + 150 * 25) / 1e6, 6)))
+    assert falcon.usage_tokens(usage) == (2800, 1050)
+
+
+def test_input_tokens_include_cache_reads_and_writes():
+    usage = {
+        "input_tokens": 3,
+        "output_tokens": 10,
+        "cache_creation_input_tokens": 1400,
+        "cache_read_input_tokens": 7,
+    }
+    assert falcon.usage_tokens(usage) == (1410, 10)
+
+
+def test_budget_reserve_covers_a_fallback_attempt():
+    single = Decimal(
+        str(round(falcon._worst_attempt(falcon.MODEL_PRICES["claude-opus-5-5"]) / 1e6, 6))
+    )
+    assert max_review_cost_usd("claude-opus-5-5") > single
+    haiku_single = falcon._worst_attempt(falcon.MODEL_PRICES["claude-haiku-5-5"]) / 1e6
+    assert max_review_cost_usd("claude-haiku-5-5") == Decimal(str(round(haiku_single, 6)))
+
+
+class _CommitHookSession:
+    """AsyncSessionLocal wrapper that runs a hook just before each commit."""
+
+    def __init__(self, before_commit=None, fail_commit=False):
+        self.before_commit = before_commit
+        self.fail_commit = fail_commit
+
+    def __call__(self):
+        outer = self
+
+        class _Ctx:
+            async def __aenter__(self):
+                self.session = AsyncSessionLocal()
+                real = await self.session.__aenter__()
+                original_commit = real.commit
+
+                async def commit():
+                    if outer.before_commit:
+                        hook, outer.before_commit = outer.before_commit, None
+                        hook()
+                    if outer.fail_commit:
+                        raise RuntimeError("disk quota exceeded")
+                    await original_commit()
+
+                real.commit = commit
+                return real
+
+            async def __aexit__(self, *exc):
+                return await self.session.__aexit__(*exc)
+
+        return _Ctx()
+
+
+async def test_link_arriving_while_the_insert_commits_is_not_lost():
+    account_id = await _account_id()
+    opinion_id, decision_id = uuid.uuid4(), uuid.uuid4()
+
+    def link_arrives():
+        # what link_decision does when its UPDATE ran before this commit
+        falcon._pending_links[opinion_id] = decision_id
+
+    await run_shadow_opinion(
+        opinion_id,
+        _snapshot(account_id),
+        kronos_client=_kronos_client(),
+        session_factory=_CommitHookSession(before_commit=link_arrives),
+    )
+
+    assert (await _stored(opinion_id)).decision_id == decision_id
+    assert opinion_id not in falcon._pending_links
+
+
+async def test_failed_insert_drops_its_pending_link():
+    account_id = await _account_id()
+    opinion_id = uuid.uuid4()
+    falcon._pending_links[opinion_id] = uuid.uuid4()
+
+    await run_shadow_opinion(
+        opinion_id,
+        _snapshot(account_id),
+        kronos_client=_kronos_client(),
+        session_factory=_CommitHookSession(fail_commit=True),
+    )
+
+    assert opinion_id not in falcon._pending_links
+
+
+async def test_spend_is_capped_even_when_rows_fail_to_save(monkeypatch):
+    falcon._unsaved_spend.clear()
+    # room for exactly one worst-case review on top of what is already spent
+    async with AsyncSessionLocal() as db:
+        already = await falcon.claude_spent_today_usd(db)
+    reserve = max_review_cost_usd("claude-opus-5-5")
+    monkeypatch.setattr(
+        settings, "falcon_claude_daily_budget_usd", float(already + reserve + Decimal("0.005"))
+    )
+    account_id = await _account_id()
+    claude, messages = _claude_client("TAKE")
+    failing_writes = _CommitHookSession(fail_commit=True)
+
+    first = await run_shadow_opinion(
+        uuid.uuid4(),
+        _snapshot(account_id),
+        kronos_client=_kronos_client(),
+        claude_client=claude,
+        session_factory=failing_writes,
+    )
+    second = await run_shadow_opinion(
+        uuid.uuid4(),
+        _snapshot(account_id),
+        kronos_client=_kronos_client(),
+        claude_client=claude,
+        session_factory=failing_writes,
+    )
+
+    assert first.claude_status == "OK"
+    assert second.claude_status == "BUDGET"  # the lost row's cost still counts
+    assert len(messages.calls) == 1
+    falcon._unsaved_spend.clear()
