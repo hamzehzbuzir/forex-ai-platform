@@ -98,6 +98,48 @@ def test_learned_calendar_skips_a_daily_break():
     assert pd.Timestamp("2026-10-13 22:00") in set(future)
 
 
+def _broker_gold_bars(start: pd.Timestamp, end: pd.Timestamp, step_minutes: int, holidays=()) -> np.ndarray:
+    """Gold in a UTC+2 MT5 clock: Mon 01:00 - Fri 23:55, daily break 00:00-01:00."""
+
+    stamps = pd.date_range(start, end, freq=f"{step_minutes}min")
+    keep = (stamps.dayofweek < 5) & (stamps.hour != 0) & ~stamps.normalize().isin(pd.DatetimeIndex(holidays))
+    return np.array([int(t.timestamp()) for t in stamps[keep]], dtype=np.int64)
+
+
+def test_two_friday_holidays_do_not_swallow_the_next_friday():
+    # Dec 25 2026 and Jan 1 2027 are both Fridays.
+    times = _broker_gold_bars(
+        pd.Timestamp("2026-12-21 01:00"), pd.Timestamp("2027-01-07 13:00"), 60,
+        holidays=["2026-12-25", "2027-01-01"],
+    )
+    future = svc.future_timestamps(times[-256:], horizon=24)
+    assert pd.Timestamp("2027-01-08 05:00") in set(future)  # Friday is a trading day
+    assert pd.Timestamp("2027-01-08 00:00") not in set(future)  # daily break
+
+
+def test_short_m15_history_learns_the_daily_break():
+    times = _broker_gold_bars(pd.Timestamp("2026-10-12 01:00"), pd.Timestamp("2026-10-14 21:00"), 15)
+    future = svc.future_timestamps(times[-256:], horizon=24)
+    assert all(stamp.hour != 0 for stamp in future)
+    assert future.iloc[0] == pd.Timestamp("2026-10-14 21:15")
+    assert pd.Timestamp("2026-10-15 01:00") in set(future)
+
+
+@pytest.mark.parametrize("step_minutes", [5, 15])
+def test_short_history_calendar_matches_synthetic_broker_gold(step_minutes):
+    times = _broker_gold_bars(pd.Timestamp("2026-08-03 01:00"), pd.Timestamp("2026-10-30 23:55"), step_minutes)
+    exact = total = 0
+    for origin in range(300, len(times) - 30, 53):
+        future = svc.future_timestamps(times[origin - 255 : origin + 1], horizon=24)
+        actual = pd.to_datetime(times[origin + 1 : origin + 25], unit="s")
+        exact += int((future.values == actual.values).all())
+        total += 1
+    # 256 M5 bars are ~21 h: a history that sits entirely inside one session
+    # never shows the daily break, so it cannot be learned from the candles.
+    minimum = 0.90 if step_minutes == 5 else 0.97
+    assert exact / total >= minimum, f"{exact}/{total}"
+
+
 def test_learned_calendar_matches_real_gold_bars():
     import glob
 

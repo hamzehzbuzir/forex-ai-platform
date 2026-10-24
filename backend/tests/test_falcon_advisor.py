@@ -43,7 +43,10 @@ def _falcon_settings(monkeypatch):
     monkeypatch.setattr(settings, "kronos_timeout_seconds", 5.0)
     monkeypatch.setattr(settings, "anthropic_api_key", None)
     monkeypatch.setattr(settings, "falcon_claude_model", "claude-opus-5-5")
-    monkeypatch.setattr(settings, "falcon_claude_daily_budget_usd", 0.65)
+    # Generous by default: every test shares one database, and reviews that
+    # keep their reservation would otherwise use up "today" for later tests.
+    # Budget tests set their own limit relative to what is already spent.
+    monkeypatch.setattr(settings, "falcon_claude_daily_budget_usd", 100.0)
     monkeypatch.setattr(settings, "falcon_agree_margin", 0.05)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     falcon._pending_links.clear()
@@ -652,11 +655,11 @@ def test_falcon_endpoints_report_opinions_and_results(client):
     body = summary.json()
     assert body["runner"]["mode"] == "shadow"
     assert body["runner"]["last_opinion_at"] is not None
-    assert body["runner"]["config"]["claude_daily_budget_usd"] == 0.65
+    assert body["runner"]["config"]["claude_daily_budget_usd"] == 100.0
     assert body["runner"]["last_kronos_model"] == "NeoQuasar/Kronos-mini"
     assert body["by_shadow_verdict"]["TAKE"] >= 1
     assert body["realised_by_shadow_verdict"]["TAKE"]["wins"] >= 1
-    assert body["api_process_config"]["claude_daily_budget_usd"] == 0.65
+    assert body["api_process_config"]["claude_daily_budget_usd"] == 100.0
     assert body["claude_spend"]["today_usd"] >= 0
 
     opinions = client.get("/api/v1/admin/falcon/opinions?symbol=xauusd", headers=headers)
@@ -938,3 +941,64 @@ async def test_shared_claude_client_is_reused(monkeypatch):
     second = await falcon._shared_claude_client()
     assert first is second
     assert len(built) == 1
+
+
+# ---------------------------------------------------------------------------
+# third review: SDK retries, transport errors, links during a review
+# ---------------------------------------------------------------------------
+
+
+def test_claude_client_does_not_retry(monkeypatch):
+    monkeypatch.setattr(settings, "anthropic_api_key", "sk-test")
+    client = falcon._make_claude_client()
+    assert client.max_retries == 0  # one budget reservation covers one request
+
+
+async def test_dropped_connection_keeps_its_reservation():
+    import anthropic
+    import httpx2
+
+    account_id = await _account_id()
+    error = anthropic.APIConnectionError(
+        request=httpx2.Request("POST", "https://api.anthropic.com")
+    )
+    dropping, _ = _claude_client(error=error)
+    opinion_id = uuid.uuid4()
+
+    await run_shadow_opinion(
+        opinion_id, _snapshot(account_id), kronos_client=_kronos_client(), claude_client=dropping
+    )
+
+    row = await _stored(opinion_id)
+    assert row.claude_status == "ERROR"
+    assert row.claude_cost_usd == max_review_cost_usd("claude-opus-5-5")
+
+
+async def test_link_that_failed_during_the_review_is_applied_when_it_finishes():
+    account_id = await _account_id()
+    opinion_id, decision_id = uuid.uuid4(), uuid.uuid4()
+    claude, messages = _claude_client("TAKE")
+    real_create = messages.create
+
+    class BrokenSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, *args, **kwargs):
+            raise ConnectionError("database restarting")
+
+    async def create_with_failed_link(**kwargs):
+        # the decision is saved while Claude is thinking, but its UPDATE fails
+        await falcon.link_decision(opinion_id, decision_id, session_factory=BrokenSession)
+        return await real_create(**kwargs)
+
+    messages.create = create_with_failed_link
+    await run_shadow_opinion(
+        opinion_id, _snapshot(account_id), kronos_client=_kronos_client(), claude_client=claude
+    )
+
+    assert (await _stored(opinion_id)).decision_id == decision_id
+    assert opinion_id not in falcon._pending_links

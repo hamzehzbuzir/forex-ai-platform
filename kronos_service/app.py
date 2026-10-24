@@ -126,23 +126,31 @@ def first_touch(
 # A run of closed slots at least this long is the weekend. Holidays (about a
 # day) and daily breaks (about an hour) are shorter.
 WEEKEND_MIN_SECONDS = 36 * 3600
+# In every clock MT5 candles come in (UTC-5 to UTC+3) the weekend closure
+# lies between Friday 12:00 and Monday 06:00, so a long gap is treated as
+# the weekend only there; elsewhere it is a holiday or a data outage.
+WEEKEND_WINDOW_START = 4 * 86400 + 12 * 3600  # Friday 12:00, seconds since Monday 00:00
+WEEKEND_WINDOW_END = 6 * 3600  # Monday 06:00 (the window wraps around the week)
+# A daily break must be a gap on each of its last this-many occurrences.
 DAILY_BREAK_DAYS = 3
 
 
+def _seconds_of_week(stamp: pd.Timestamp) -> int:
+    return stamp.dayofweek * 86400 + stamp.hour * 3600 + stamp.minute * 60 + stamp.second
+
+
 def _week_slot(stamp: pd.Timestamp, step: int) -> int:
-    return (stamp.dayofweek * 86400 + stamp.hour * 3600 + stamp.minute * 60 + stamp.second) // step
+    return _seconds_of_week(stamp) // step
 
 
-def _closed_week_slots(seen: pd.DatetimeIndex, step: int) -> np.ndarray:
-    """Weekly slots the market is closed in, learned from >= 7 days of bars.
+def _in_weekend_window(seconds_of_week: int) -> bool:
+    return seconds_of_week >= WEEKEND_WINDOW_START or seconds_of_week < WEEKEND_WINDOW_END
 
-    Closed means part of the long weekend gap, or a time of day missing on
-    each of the last few full weekdays (a daily break). A slot missing only
-    because of a one-off holiday stays open.
-    """
+
+def _weekend_slots(seen: pd.DatetimeIndex, step: int) -> np.ndarray:
+    """Weekly slots inside the long weekend gap of >= 7 days of bars."""
 
     week_slots = max(1, 7 * 86400 // step)
-    day_slots = max(1, 86400 // step)
     present = np.zeros(week_slots, dtype=bool)
     present[[_week_slot(stamp, step) % week_slots for stamp in seen]] = True
     closed = np.zeros(week_slots, dtype=bool)
@@ -158,38 +166,54 @@ def _closed_week_slots(seen: pd.DatetimeIndex, step: int) -> np.ndarray:
             run.append(index)
             continue
         if len(run) * step >= WEEKEND_MIN_SECONDS:
-            closed[run] = True
+            closed[[i for i in run if _in_weekend_window(i * step)]] = True
         run = []
-
-    # Daily break: a time of day missing on each of the last few full
-    # weekdays. Recent days only, because the break moves by an hour when
-    # daylight saving starts or ends; the last (possibly partial) day and
-    # days without bars (holidays) are left out.
-    stamps = pd.Series(seen)
-    days = stamps.dt.normalize()
-    recent = [day for day in days.unique()[:-1] if day.dayofweek < 5][-DAILY_BREAK_DAYS:]
-    if len(recent) == DAILY_BREAK_DAYS:
-        seen_times = [
-            {(s.hour * 3600 + s.minute * 60 + s.second) // step for s in stamps[days == day]}
-            for day in recent
-        ]
-        for time_of_day in range(day_slots):
-            if not any(time_of_day in times for times in seen_times):
-                for d in range(5):
-                    closed[(d * day_slots + time_of_day) % week_slots] = True
     return closed
+
+
+def _daily_break_times(seen: pd.DatetimeIndex, step: int) -> set[int]:
+    """Times of day (as step indexes) the market is closed on weekdays.
+
+    Every weekday time of day the history passes through is either a bar
+    or a slot inside a short gap between two bars (shorter than the
+    weekend: a daily break or a holiday). A time of day is a break if its
+    most recent DAILY_BREAK_DAYS occurrences were all gaps - recent ones
+    only, because the break moves by an hour when daylight saving starts or
+    ends, and a holiday among them is outvoted by the days with bars.
+    """
+
+    day_slots = max(1, 86400 // step)
+    recent: dict[int, list[bool]] = {}  # time of day -> [was_gap, ...] oldest first
+
+    def visit(stamp: pd.Timestamp, gap: bool) -> None:
+        if stamp.dayofweek < 5:
+            recent.setdefault((_seconds_of_week(stamp) % 86400) // step % day_slots, []).append(gap)
+
+    gap_step = pd.Timedelta(seconds=step)
+    for previous, current in zip(seen[:-1], seen[1:]):
+        visit(previous, gap=False)
+        if gap_step < current - previous < pd.Timedelta(seconds=WEEKEND_MIN_SECONDS):
+            slot = previous + gap_step
+            while slot < current:
+                visit(slot, gap=True)
+                slot += gap_step
+    if len(seen):
+        visit(seen[-1], gap=False)
+
+    return {tod for tod, history in recent.items() if all(history[-DAILY_BREAK_DAYS:])}
 
 
 def future_timestamps(times: np.ndarray, horizon: int) -> pd.Series:
     """Timestamps for the next `horizon` bars, skipping the market's closed hours.
 
     Kronos is conditioned on calendar features, so forecasting into a
-    weekend would feed it bars that never exist. Candles may be in UTC or in
-    a broker clock (MT5 servers usually run UTC+2/+3), so closed hours are
-    learned from the candles: with a week or more of history from the gaps
-    in it; with less, Saturday is treated as closed and Sunday as open only
-    from the earliest Sunday time the history shows (broker clocks have no
-    Sunday session; UTC ones reopen Sunday evening).
+    weekend or a daily break would feed it bars that never exist. Candles
+    may be in UTC or in a broker clock (MT5 servers usually run UTC+2/+3),
+    so closed hours are learned from the candles. The weekend comes from
+    the long gap when the history spans a week; with less, Saturday is
+    treated as closed and Sunday as open only from the earliest Sunday time
+    the history shows (broker clocks have no Sunday session; UTC ones reopen
+    Sunday evening). Daily breaks are learned from recent weekdays.
     """
 
     step = int(np.median(np.diff(times)))
@@ -197,12 +221,17 @@ def future_timestamps(times: np.ndarray, horizon: int) -> pd.Series:
         raise ValueError("candle times must increase")
     seen = pd.to_datetime(times, unit="s")
     week_slots = max(1, 7 * 86400 // step)
+    day_slots = max(1, 86400 // step)
+    breaks = _daily_break_times(seen, step)
+
+    def in_break(stamp: pd.Timestamp) -> bool:
+        return stamp.dayofweek < 5 and (_seconds_of_week(stamp) % 86400) // step % day_slots in breaks
 
     if times[-1] - times[0] >= 7 * 86400:
-        closed = _closed_week_slots(seen, step)
+        weekend = _weekend_slots(seen, step)
 
         def is_open(stamp: pd.Timestamp) -> bool:
-            return not closed[_week_slot(stamp, step) % week_slots]
+            return not weekend[_week_slot(stamp, step) % week_slots] and not in_break(stamp)
     else:
         sunday_seconds = [s.hour * 3600 + s.minute * 60 for s in seen if s.dayofweek == 6]
         sunday_opens = min(sunday_seconds) if sunday_seconds else None
@@ -212,7 +241,7 @@ def future_timestamps(times: np.ndarray, horizon: int) -> pd.Series:
                 return False
             if stamp.dayofweek == 6:
                 return sunday_opens is not None and stamp.hour * 3600 + stamp.minute * 60 >= sunday_opens
-            return True
+            return not in_break(stamp)
 
     stamps: list[pd.Timestamp] = []
     candidate = seen[-1]

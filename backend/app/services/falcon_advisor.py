@@ -461,7 +461,9 @@ def _anthropic_key() -> str | None:
 def _make_claude_client() -> Any:
     import anthropic  # imported lazily: optional dependency of the runner only
 
-    return anthropic.AsyncAnthropic(api_key=_anthropic_key(), timeout=90.0, max_retries=2)
+    # No SDK retries: each retry is a new, separately billed request, and a
+    # budget reservation covers exactly one. A shadow review can be skipped.
+    return anthropic.AsyncAnthropic(api_key=_anthropic_key(), timeout=90.0, max_retries=0)
 
 
 # One client of each kind per event loop, built off the loop: importing the
@@ -490,6 +492,12 @@ async def _shared_kronos_http() -> httpx.AsyncClient:
 
 async def _shared_claude_client() -> Any:
     return await _shared("claude", _make_claude_client)
+
+
+def _may_have_been_billed(error: BaseException) -> bool:
+    names = {cls.__name__ for cls in type(error).__mro__}
+    # anthropic.APITimeoutError subclasses APIConnectionError
+    return bool(names & {"APIConnectionError", "APITimeoutError", "TimeoutError"})
 
 
 async def request_claude_review(
@@ -527,9 +535,10 @@ async def request_claude_review(
     except Exception as error:  # noqa: BLE001 - shadow advice must never break the runner
         outcome.claude_status = "ERROR"
         outcome.errors.append(f"claude: {type(error).__name__}: {error}"[:500])
-        # A timeout may still have been processed (and billed), so its
-        # reserved cost stays counted; any other failure cost nothing.
-        if "Timeout" not in type(error).__name__:
+        # A request lost in transport (timeout, dropped connection) may still
+        # have been processed and billed, so its reservation stays counted;
+        # a rejected request (4xx/5xx status, bad input) cost nothing.
+        if not _may_have_been_billed(error):
             outcome.claude_cost_usd = Decimal("0")
         return
 
@@ -769,6 +778,8 @@ async def _finish_review(
                 .values(**_outcome_values(snapshot, outcome))
             )
             await db.commit()
+            # a link whose own UPDATE failed while the review was running
+            await _apply_late_link(db, opinion_id)
     except Exception as error:  # noqa: BLE001
         print(f"[falcon] could not finish opinion {opinion_id}: {type(error).__name__}: {error}")
 
