@@ -7,6 +7,8 @@ The forecast test downloads Kronos-mini from Hugging Face on first run.
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -16,6 +18,7 @@ pytest.importorskip("torch")
 import app as svc  # noqa: E402
 
 HOUR = 3600
+GOLD_DIR = os.getenv("GOLD_H1_DIR", "")
 
 
 def _fx_week_hours(start: pd.Timestamp, weeks: int) -> np.ndarray:
@@ -51,6 +54,72 @@ def test_future_timestamps_short_history_still_skips_saturday():
     future = svc.future_timestamps(times, horizon=48)
     assert len(future) == 48
     assert not any(stamp.weekday() == 5 for stamp in future)
+
+
+def test_short_broker_clock_history_jumps_from_friday_to_monday():
+    # M15 in a UTC+2 broker clock: no Sunday session, trading resumes Monday.
+    end = pd.Timestamp("2026-10-16 23:45")  # Friday
+    times = np.array([int((end - pd.Timedelta(minutes=15 * i)).timestamp()) for i in range(255, -1, -1)])
+    future = svc.future_timestamps(times, horizon=24)
+    assert future.iloc[0] == pd.Timestamp("2026-10-19 00:00")  # Monday
+    assert all(stamp.dayofweek < 5 for stamp in future)
+
+
+def test_short_utc_history_keeps_the_sunday_evening_session():
+    stamps = [pd.Timestamp("2026-10-18 22:00") + pd.Timedelta(minutes=15 * i) for i in range(200)]
+    times = np.array([int(t.timestamp()) for t in stamps if t.dayofweek != 5])
+    # 20 bars starting Sunday 22:00: the history itself shows a Sunday session.
+    future = svc.future_timestamps(times[:20], horizon=4)
+    assert all(stamp.dayofweek in (6, 0) for stamp in future)
+
+
+def test_learned_calendar_keeps_a_weekday_that_followed_two_holidays():
+    # Hourly bars Mon-Fri with Dec 25 and Jan 1 (both Thursdays) closed.
+    times = _fx_week_hours(pd.Timestamp("2025-12-14 22:00"), weeks=4)
+    stamps = pd.to_datetime(times, unit="s")
+    keep = ~(((stamps.month == 12) & (stamps.day == 25)) | ((stamps.month == 1) & (stamps.day == 1)))
+    times = times[keep]
+    history = times[pd.to_datetime(times, unit="s") <= pd.Timestamp("2026-01-07 12:00")]
+    future = svc.future_timestamps(history, horizon=24)
+    # Thursday 2026-01-08 is a normal trading day and must be forecast.
+    assert pd.Timestamp("2026-01-08 05:00") in set(future)
+
+
+def test_learned_calendar_skips_a_daily_break():
+    stamps = [pd.Timestamp("2026-09-27 22:00") + pd.Timedelta(hours=i) for i in range(24 * 21)]
+    open_hours = [
+        t for t in stamps
+        if not (t.dayofweek == 5 or (t.dayofweek == 6 and t.hour < 22) or (t.dayofweek == 4 and t.hour > 20))
+        and t.hour != 21  # one-hour daily break, like gold
+    ]
+    times = np.array([int(t.timestamp()) for t in open_hours])
+    future = svc.future_timestamps(times[times <= int(pd.Timestamp("2026-10-13 18:00").timestamp())], horizon=10)
+    assert pd.Timestamp("2026-10-13 21:00") not in set(future)
+    assert pd.Timestamp("2026-10-13 22:00") in set(future)
+
+
+def test_learned_calendar_matches_real_gold_bars():
+    import glob
+
+    files = sorted(glob.glob(os.path.join(GOLD_DIR, "*.parquet")))
+    if not files:
+        pytest.skip("OANDA gold data not available")
+    times = pd.concat([pd.read_parquet(f) for f in files])["time"].drop_duplicates().sort_values().to_numpy()
+    exact = total = wrong_bars = grid_wrong_bars = 0
+    for origin in range(400, len(times) - 30, 37):
+        history = times[origin - 255 : origin + 1]
+        future = svc.future_timestamps(history, horizon=24)
+        actual = pd.to_datetime(times[origin + 1 : origin + 25], unit="s")
+        grid = pd.date_range(pd.to_datetime(history[-1], unit="s") + pd.Timedelta(hours=1), periods=24, freq="h")
+        exact += int((future.values == actual.values).all())
+        wrong_bars += int((future.values != actual.values).sum())
+        grid_wrong_bars += int((grid.values != actual.values).sum())
+        total += 1
+    # What is left are holidays and the days right after a daylight-saving
+    # change, which the candles alone cannot predict.
+    assert exact / total >= 0.90, f"{exact}/{total} origins forecast the exact next 24 bar times"
+    assert wrong_bars / (24 * total) <= 0.05
+    assert wrong_bars * 5 < grid_wrong_bars  # far better than a plain hourly grid
 
 
 def test_anchor_paths_moves_each_path_to_the_last_close():
@@ -120,3 +189,17 @@ def test_forecast_rejects_partial_levels():
     candles = [{"time": i * HOUR, "open": 1, "high": 1, "low": 1, "close": 1} for i in range(64)]
     response = TestClient(svc.app).post("/forecast", json={"candles": candles, "direction": "BUY", "stop_loss": 0.9})
     assert response.status_code == 422
+
+
+def test_busy_service_answers_503(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(svc, "BUSY_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(svc, "API_KEY", "")
+    candles = [{"time": i * HOUR, "open": 1, "high": 1.1, "low": 0.9, "close": 1} for i in range(64)]
+    assert svc._inference_lock.acquire(timeout=1)
+    try:
+        response = TestClient(svc.app).post("/forecast", json={"candles": candles, "horizon": 2, "paths": 2})
+    finally:
+        svc._inference_lock.release()
+    assert response.status_code == 503

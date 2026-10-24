@@ -32,6 +32,7 @@ API_KEY = os.getenv("KRONOS_API_KEY", "")
 MAX_CONTEXT = int(os.getenv("KRONOS_MAX_CONTEXT", "512"))
 MAX_PATHS = int(os.getenv("KRONOS_MAX_PATHS", "32"))
 MAX_HORIZON = int(os.getenv("KRONOS_MAX_HORIZON", "48"))
+BUSY_WAIT_SECONDS = float(os.getenv("KRONOS_BUSY_WAIT_SECONDS", "2"))
 
 # A free Space gets 2 vCPUs, but os.cpu_count() reports the whole host;
 # more threads than cores makes every forecast slower.
@@ -122,32 +123,109 @@ def first_touch(
     return -1
 
 
+# A run of closed slots at least this long is the weekend. Holidays (about a
+# day) and daily breaks (about an hour) are shorter.
+WEEKEND_MIN_SECONDS = 36 * 3600
+DAILY_BREAK_DAYS = 3
+
+
+def _week_slot(stamp: pd.Timestamp, step: int) -> int:
+    return (stamp.dayofweek * 86400 + stamp.hour * 3600 + stamp.minute * 60 + stamp.second) // step
+
+
+def _closed_week_slots(seen: pd.DatetimeIndex, step: int) -> np.ndarray:
+    """Weekly slots the market is closed in, learned from >= 7 days of bars.
+
+    Closed means part of the long weekend gap, or a time of day missing on
+    each of the last few full weekdays (a daily break). A slot missing only
+    because of a one-off holiday stays open.
+    """
+
+    week_slots = max(1, 7 * 86400 // step)
+    day_slots = max(1, 86400 // step)
+    present = np.zeros(week_slots, dtype=bool)
+    present[[_week_slot(stamp, step) % week_slots for stamp in seen]] = True
+    closed = np.zeros(week_slots, dtype=bool)
+    if present.all() or not present.any():
+        return closed
+
+    # circular runs of missing slots, scanned from a present slot
+    first = int(np.argmax(present))
+    run: list[int] = []
+    for offset in range(1, week_slots + 1):
+        index = (first + offset) % week_slots
+        if not present[index]:
+            run.append(index)
+            continue
+        if len(run) * step >= WEEKEND_MIN_SECONDS:
+            closed[run] = True
+        run = []
+
+    # Daily break: a time of day missing on each of the last few full
+    # weekdays. Recent days only, because the break moves by an hour when
+    # daylight saving starts or ends; the last (possibly partial) day and
+    # days without bars (holidays) are left out.
+    stamps = pd.Series(seen)
+    days = stamps.dt.normalize()
+    recent = [day for day in days.unique()[:-1] if day.dayofweek < 5][-DAILY_BREAK_DAYS:]
+    if len(recent) == DAILY_BREAK_DAYS:
+        seen_times = [
+            {(s.hour * 3600 + s.minute * 60 + s.second) // step for s in stamps[days == day]}
+            for day in recent
+        ]
+        for time_of_day in range(day_slots):
+            if not any(time_of_day in times for times in seen_times):
+                for d in range(5):
+                    closed[(d * day_slots + time_of_day) % week_slots] = True
+    return closed
+
+
 def future_timestamps(times: np.ndarray, horizon: int) -> pd.Series:
     """Timestamps for the next `horizon` bars, skipping the market's closed hours.
 
     Kronos is conditioned on calendar features, so forecasting into a
-    weekend would feed it bars that never exist. With a week or more of
-    history the open slots (weekday, time of day) are learned from the
-    candles themselves, which works whatever clock the broker uses; with
-    less, only Saturdays - closed in every broker clock - are skipped.
+    weekend would feed it bars that never exist. Candles may be in UTC or in
+    a broker clock (MT5 servers usually run UTC+2/+3), so closed hours are
+    learned from the candles: with a week or more of history from the gaps
+    in it; with less, Saturday is treated as closed and Sunday as open only
+    from the earliest Sunday time the history shows (broker clocks have no
+    Sunday session; UTC ones reopen Sunday evening).
     """
 
     step = int(np.median(np.diff(times)))
+    if step <= 0:
+        raise ValueError("candle times must increase")
     seen = pd.to_datetime(times, unit="s")
-    slot_of = lambda stamp: (stamp.weekday(), (stamp.hour * 3600 + stamp.minute * 60) // step)  # noqa: E731
-    learned = times[-1] - times[0] >= 7 * 86400
-    open_slots = {slot_of(stamp) for stamp in seen} if learned else set()
+    week_slots = max(1, 7 * 86400 // step)
+
+    if times[-1] - times[0] >= 7 * 86400:
+        closed = _closed_week_slots(seen, step)
+
+        def is_open(stamp: pd.Timestamp) -> bool:
+            return not closed[_week_slot(stamp, step) % week_slots]
+    else:
+        sunday_seconds = [s.hour * 3600 + s.minute * 60 for s in seen if s.dayofweek == 6]
+        sunday_opens = min(sunday_seconds) if sunday_seconds else None
+
+        def is_open(stamp: pd.Timestamp) -> bool:
+            if stamp.dayofweek == 5:
+                return False
+            if stamp.dayofweek == 6:
+                return sunday_opens is not None and stamp.hour * 3600 + stamp.minute * 60 >= sunday_opens
+            return True
 
     stamps: list[pd.Timestamp] = []
     candidate = seen[-1]
     for _ in range(horizon * 400):
         candidate = candidate + pd.Timedelta(seconds=step)
-        if (learned and slot_of(candidate) in open_slots) or (not learned and candidate.weekday() != 5):
+        if is_open(candidate):
             stamps.append(candidate)
             if len(stamps) == horizon:
                 break
-    if len(stamps) < horizon:  # irregular history: fall back to a plain grid
-        stamps = list(pd.date_range(seen[-1] + pd.Timedelta(seconds=step), periods=horizon, freq=pd.Timedelta(seconds=step)))
+    if len(stamps) < horizon:  # nothing looked open: fall back to a plain grid
+        stamps = list(
+            pd.date_range(seen[-1] + pd.Timedelta(seconds=step), periods=horizon, freq=pd.Timedelta(seconds=step))
+        )
     return pd.Series(stamps)
 
 
@@ -191,7 +269,12 @@ def forecast(req: ForecastRequest, x_kronos_key: str | None = Header(default=Non
     ts = ts.reset_index(drop=True)
 
     predictor = get_predictor()
-    with _inference_lock:
+    # One inference at a time. A request that cannot start soon is told the
+    # service is busy (the backend retries) instead of queueing behind
+    # others and timing out after the server has already done the work.
+    if not _inference_lock.acquire(timeout=BUSY_WAIT_SECONDS):
+        raise HTTPException(status_code=503, detail="busy", headers={"Retry-After": "2"})
+    try:
         if req.seed is not None:
             torch.manual_seed(req.seed)
         # sample_count=1 per batch row keeps each sampled path separate
@@ -206,6 +289,8 @@ def forecast(req: ForecastRequest, x_kronos_key: str | None = Header(default=Non
             sample_count=1,
             verbose=False,
         )
+    finally:
+        _inference_lock.release()
 
     last_close = float(frame["close"].iloc[-1])
     anchor_paths(preds, last_close)

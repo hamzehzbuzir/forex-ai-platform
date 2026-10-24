@@ -47,6 +47,7 @@ def _falcon_settings(monkeypatch):
     monkeypatch.setattr(settings, "falcon_agree_margin", 0.05)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     falcon._pending_links.clear()
+    falcon._clients.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -651,6 +652,8 @@ def test_falcon_endpoints_report_opinions_and_results(client):
     body = summary.json()
     assert body["runner"]["mode"] == "shadow"
     assert body["runner"]["last_opinion_at"] is not None
+    assert body["runner"]["config"]["claude_daily_budget_usd"] == 0.65
+    assert body["runner"]["last_kronos_model"] == "NeoQuasar/Kronos-mini"
     assert body["by_shadow_verdict"]["TAKE"] >= 1
     assert body["realised_by_shadow_verdict"]["TAKE"]["wins"] >= 1
     assert body["api_process_config"]["claude_daily_budget_usd"] == 0.65
@@ -792,35 +795,146 @@ async def test_failed_insert_drops_its_pending_link():
     assert opinion_id not in falcon._pending_links
 
 
-async def test_spend_is_capped_even_when_rows_fail_to_save(monkeypatch):
-    falcon._unsaved_spend.clear()
-    # room for exactly one worst-case review on top of what is already spent
+async def test_no_paid_review_without_a_saved_reservation():
+    # The database answers reads but rejects writes: the review's budget
+    # cannot be reserved, so Claude must not be called at all.
+    account_id = await _account_id()
+    claude, messages = _claude_client("TAKE")
+
+    outcome = await run_shadow_opinion(
+        uuid.uuid4(),
+        _snapshot(account_id),
+        kronos_client=_kronos_client(),
+        claude_client=claude,
+        session_factory=_CommitHookSession(fail_commit=True),
+    )
+
+    assert outcome.claude_status == "ERROR"
+    assert outcome.claude_cost_usd == 0
+    assert messages.calls == []
+    assert outcome.shadow_verdict == "TAKE"  # Kronos alone still agrees
+
+
+async def test_concurrent_reviews_cannot_share_the_last_reservation(monkeypatch):
     async with AsyncSessionLocal() as db:
         already = await falcon.claude_spent_today_usd(db)
     reserve = max_review_cost_usd("claude-opus-5-5")
+    # room for exactly one reservation
     monkeypatch.setattr(
-        settings, "falcon_claude_daily_budget_usd", float(already + reserve + Decimal("0.005"))
+        settings, "falcon_claude_daily_budget_usd", float(already + reserve + Decimal("0.001"))
     )
     account_id = await _account_id()
     claude, messages = _claude_client("TAKE")
-    failing_writes = _CommitHookSession(fail_commit=True)
+    real_create = messages.create
 
-    first = await run_shadow_opinion(
-        uuid.uuid4(),
-        _snapshot(account_id),
-        kronos_client=_kronos_client(),
-        claude_client=claude,
-        session_factory=failing_writes,
-    )
-    second = await run_shadow_opinion(
-        uuid.uuid4(),
-        _snapshot(account_id),
-        kronos_client=_kronos_client(),
-        claude_client=claude,
-        session_factory=failing_writes,
+    async def slow_create(**kwargs):
+        await asyncio.sleep(0.05)  # the second review checks while the first is in flight
+        return await real_create(**kwargs)
+
+    messages.create = slow_create
+    first, second = await asyncio.gather(
+        run_shadow_opinion(
+            uuid.uuid4(),
+            _snapshot(account_id),
+            kronos_client=_kronos_client(),
+            claude_client=claude,
+        ),
+        run_shadow_opinion(
+            uuid.uuid4(),
+            _snapshot(account_id),
+            kronos_client=_kronos_client(),
+            claude_client=claude,
+        ),
     )
 
-    assert first.claude_status == "OK"
-    assert second.claude_status == "BUDGET"  # the lost row's cost still counts
+    assert sorted([first.claude_status, second.claude_status]) == ["BUDGET", "OK"]
     assert len(messages.calls) == 1
-    falcon._unsaved_spend.clear()
+
+
+async def test_reserved_row_is_replaced_by_the_real_review():
+    account_id = await _account_id()
+    opinion_id = uuid.uuid4()
+    claude, messages = _claude_client("TAKE")
+    seen_during_call: list[AIShadowOpinion] = []
+    real_create = messages.create
+
+    async def create_and_peek(**kwargs):
+        seen_during_call.append(await _stored(opinion_id))
+        return await real_create(**kwargs)
+
+    messages.create = create_and_peek
+    await run_shadow_opinion(
+        opinion_id, _snapshot(account_id), kronos_client=_kronos_client(), claude_client=claude
+    )
+
+    reserved = seen_during_call[0]
+    assert reserved.claude_status == "PENDING"
+    assert reserved.claude_cost_usd == max_review_cost_usd("claude-opus-5-5")
+    final = await _stored(opinion_id)
+    assert final.claude_status == "OK"
+    assert final.claude_cost_usd == Decimal("0.0128")
+    assert final.context["falcon"]["claude_model"] == "claude-opus-5-5"
+
+
+async def test_timeouts_keep_their_reservation_other_errors_cost_nothing():
+    account_id = await _account_id()
+
+    class APITimeoutError(Exception):
+        pass
+
+    timing_out, _ = _claude_client(error=APITimeoutError("read timeout"))
+    timed_out_id = uuid.uuid4()
+    await run_shadow_opinion(
+        timed_out_id,
+        _snapshot(account_id),
+        kronos_client=_kronos_client(),
+        claude_client=timing_out,
+    )
+    assert (await _stored(timed_out_id)).claude_cost_usd == max_review_cost_usd("claude-opus-5-5")
+
+    failing, _ = _claude_client(error=RuntimeError("connection refused"))
+    failed_id = uuid.uuid4()
+    await run_shadow_opinion(
+        failed_id, _snapshot(account_id), kronos_client=_kronos_client(), claude_client=failing
+    )
+    assert (await _stored(failed_id)).claude_cost_usd == 0
+
+
+async def test_kronos_busy_answers_are_retried(monkeypatch):
+    monkeypatch.setattr(falcon, "KRONOS_BUSY_RETRY_SECONDS", 0.01)
+    account_id = await _account_id()
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return httpx.Response(503, json={"detail": "busy"})
+        return httpx.Response(
+            200,
+            json={
+                "model": "k",
+                "p_take_profit_first": 0.6,
+                "p_stop_loss_first": 0.3,
+                "p_unresolved": 0.1,
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    outcome = await run_shadow_opinion(uuid.uuid4(), _snapshot(account_id), kronos_client=client)
+
+    assert calls["n"] == 3
+    assert outcome.kronos_status == "OK"
+
+
+async def test_shared_claude_client_is_reused(monkeypatch):
+    built = []
+
+    class FakeAnthropic:
+        def is_closed(self):  # a method, as on the real SDK client
+            return False
+
+    monkeypatch.setattr(falcon, "_make_claude_client", lambda: built.append(1) or FakeAnthropic())
+    first = await falcon._shared_claude_client()
+    second = await falcon._shared_claude_client()
+    assert first is second
+    assert len(built) == 1

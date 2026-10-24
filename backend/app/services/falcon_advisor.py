@@ -23,13 +23,13 @@ import json
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -39,6 +39,8 @@ from app.models.ai_shadow_opinion import AIShadowOpinion
 # Below this share of paths that hit TP or SL inside the horizon the
 # forecast says too little about this trade to agree or disagree.
 MIN_RESOLVED_SHARE = 0.25
+
+KRONOS_BUSY_RETRY_SECONDS = 2.0
 
 CLAUDE_MAX_TOKENS = 3000
 # Generous ceiling on what one review sends: the system prompt plus a
@@ -437,7 +439,13 @@ async def fetch_kronos_forecast(
     url = settings.kronos_api_url.rstrip("/") + "/forecast"
 
     http = client or await _shared_kronos_http()
-    response = await http.post(url, json=body, headers=headers)
+    while True:
+        response = await http.post(url, json=body, headers=headers)
+        # 503 = the service is running another request (e.g. from another
+        # account's runner); the caller's overall timeout bounds the retries.
+        if response.status_code != 503:
+            break
+        await asyncio.sleep(KRONOS_BUSY_RETRY_SECONDS)
     response.raise_for_status()
     data = response.json()
 
@@ -465,7 +473,10 @@ _clients: dict[tuple[int, str], Any] = {}
 async def _shared(kind: str, factory: Callable[[], Any]) -> Any:
     key = (id(asyncio.get_running_loop()), kind)
     client = _clients.get(key)
-    if client is None or getattr(client, "is_closed", False):
+    closed = getattr(client, "is_closed", False)
+    if callable(closed):  # a method on the Anthropic client, a property on httpx
+        closed = closed()
+    if client is None or closed:
         client = await asyncio.to_thread(factory)
         _clients[key] = client
     return client
@@ -516,6 +527,10 @@ async def request_claude_review(
     except Exception as error:  # noqa: BLE001 - shadow advice must never break the runner
         outcome.claude_status = "ERROR"
         outcome.errors.append(f"claude: {type(error).__name__}: {error}"[:500])
+        # A timeout may still have been processed (and billed), so its
+        # reserved cost stays counted; any other failure cost nothing.
+        if "Timeout" not in type(error).__name__:
+            outcome.claude_cost_usd = Decimal("0")
         return
 
     served_by = getattr(response, "model", None) or model
@@ -571,15 +586,14 @@ async def claude_spent_today_usd(db: AsyncSession, now: datetime | None = None) 
 _pending_tasks: set[asyncio.Task[Any]] = set()
 # decision links that arrived before the opinion row was committed
 _pending_links: dict[UUID, UUID] = {}
-# Claude spend whose opinion row could not be saved, per UTC day. It is added
-# to the database total in the budget check, so reviews still stop at the
-# budget when the database accepts reads but rejects writes.
-_unsaved_spend: dict[date, Decimal] = {}
 # Per event loop: one Kronos request at a time (the service runs one
 # inference at a time, so a second request would only spend its timeout
-# queueing), and a lock serialising budget check -> review -> insert so two
-# reviews can never pass the same remaining budget.
+# queueing), and a lock around the budget reservation.
 _loop_primitives: dict[int, tuple[asyncio.Semaphore, asyncio.Lock]] = {}
+# PostgreSQL advisory lock taken while a review's budget is reserved. Every
+# runner process (one per MT5 account) shares the same daily budget, so the
+# check-then-reserve must be serialised in the database, not in memory.
+BUDGET_LOCK_KEY = 0x46414C434F4E  # "FALCON"
 
 
 def _primitives() -> tuple[asyncio.Semaphore, asyncio.Lock]:
@@ -593,28 +607,24 @@ def falcon_enabled() -> bool:
     return settings.falcon_mode == "shadow" and bool(settings.kronos_api_url)
 
 
-def _row_values(
-    opinion_id: UUID, snapshot: CandidateSnapshot, outcome: ShadowOutcome
-) -> dict[str, Any]:
+def _runner_config() -> dict[str, Any]:
+    """The runner's own Falcon settings, stored with each row for the summary."""
+
     return {
-        "id": opinion_id,
-        "account_id": snapshot.account_id,
-        "decision_id": _pending_links.pop(opinion_id, None),
-        "requested_at": snapshot.requested_at,
-        "created_at": datetime.now(UTC),
+        "claude_model": settings.falcon_claude_model,
+        "claude_review_enabled": bool(_anthropic_key()),
+        "claude_daily_budget_usd": settings.falcon_claude_daily_budget_usd,
+        "agree_margin": settings.falcon_agree_margin,
+        "kronos_paths": settings.kronos_paths,
+        "kronos_horizon_bars": settings.kronos_horizon_bars,
+    }
+
+
+def _outcome_values(snapshot: CandidateSnapshot, outcome: ShadowOutcome) -> dict[str, Any]:
+    """Columns that depend on the advisor's result (everything but identity)."""
+
+    return {
         "mode": settings.falcon_mode,
-        "symbol": snapshot.symbol,
-        "timeframe": snapshot.timeframe,
-        "strategy": snapshot.strategy,
-        "direction": snapshot.direction,
-        "candle_time": snapshot.candle_time,
-        "entry_price": Decimal(str(snapshot.entry)),
-        "stop_loss": Decimal(str(snapshot.stop_loss)),
-        "take_profit": Decimal(str(snapshot.take_profit)),
-        "risk_reward": Decimal(str(round(snapshot.risk_reward, 4))),
-        "final_confidence": snapshot.final_confidence,
-        "market_regime": snapshot.market_regime,
-        "session": snapshot.session,
         "kronos_status": outcome.kronos_status,
         "kronos_model": outcome.kronos_model,
         "kronos_p_take_profit_first": outcome.kronos_p_take_profit_first,
@@ -637,8 +647,56 @@ def _row_values(
         "claude_cost_usd": outcome.claude_cost_usd,
         "shadow_verdict": outcome.shadow_verdict,
         "error": "; ".join(outcome.errors)[:4000] or None,
-        "context": snapshot.context or None,
+        "context": {**snapshot.context, "falcon": _runner_config()},
     }
+
+
+def _row_values(
+    opinion_id: UUID, snapshot: CandidateSnapshot, outcome: ShadowOutcome
+) -> dict[str, Any]:
+    return {
+        "id": opinion_id,
+        "account_id": snapshot.account_id,
+        # Read, not popped: the entry is removed only once a commit succeeds
+        # (_apply_late_link), so a failed reservation does not lose it.
+        "decision_id": _pending_links.get(opinion_id),
+        "requested_at": snapshot.requested_at,
+        "created_at": datetime.now(UTC),
+        "symbol": snapshot.symbol,
+        "timeframe": snapshot.timeframe,
+        "strategy": snapshot.strategy,
+        "direction": snapshot.direction,
+        "candle_time": snapshot.candle_time,
+        "entry_price": Decimal(str(snapshot.entry)),
+        "stop_loss": Decimal(str(snapshot.stop_loss)),
+        "take_profit": Decimal(str(snapshot.take_profit)),
+        "risk_reward": Decimal(str(round(snapshot.risk_reward, 4))),
+        "final_confidence": snapshot.final_confidence,
+        "market_regime": snapshot.market_regime,
+        "session": snapshot.session,
+        **_outcome_values(snapshot, outcome),
+    }
+
+
+async def _apply_late_link(db: AsyncSession, opinion_id: UUID) -> None:
+    """Settle the pending link once the row is committed.
+
+    Covers a link that arrived while the INSERT was committing (its UPDATE
+    found no visible row); re-applying one already written is harmless.
+    """
+
+    late_link = _pending_links.pop(opinion_id, None)
+    if late_link is None:
+        return
+    try:
+        await db.execute(
+            update(AIShadowOpinion)
+            .where(AIShadowOpinion.id == opinion_id)
+            .values(decision_id=late_link)
+        )
+        await db.commit()
+    except Exception as error:  # noqa: BLE001
+        print(f"[falcon] could not link decision to {opinion_id}: {type(error).__name__}: {error}")
 
 
 async def _insert(
@@ -649,26 +707,70 @@ async def _insert(
 ) -> bool:
     """Write the opinion row. Returns whether it was saved; never raises."""
 
-    saved = False
     try:
         async with session_factory() as db:
             db.add(AIShadowOpinion(**_row_values(opinion_id, snapshot, outcome)))
             await db.commit()
-            saved = True
-            # A link that arrived while the INSERT was committing found no
-            # visible row to UPDATE; apply it now that the row exists.
-            late_link = _pending_links.pop(opinion_id, None)
-            if late_link is not None:
-                await db.execute(
-                    update(AIShadowOpinion)
-                    .where(AIShadowOpinion.id == opinion_id)
-                    .values(decision_id=late_link)
-                )
-                await db.commit()
+            await _apply_late_link(db, opinion_id)
+        return True
     except Exception as error:  # noqa: BLE001
         _pending_links.pop(opinion_id, None)
         print(f"[falcon] could not store opinion {opinion_id}: {type(error).__name__}: {error}")
-    return saved
+        return False
+
+
+async def _reserve_review(
+    session_factory: Callable[[], Any],
+    opinion_id: UUID,
+    snapshot: CandidateSnapshot,
+    outcome: ShadowOutcome,
+) -> bool:
+    """Check today's spend and, if a worst-case review still fits, write the
+    opinion row with that worst case as its cost - all under one database
+    lock, so every runner process sees the reservation before it checks.
+
+    Returns False when over budget. Raises on database errors (the caller
+    then skips the review: no reservation, no paid call).
+    """
+
+    reserve = max_review_cost_usd(settings.falcon_claude_model)
+    budget = Decimal(str(settings.falcon_claude_daily_budget_usd))
+    async with session_factory() as db:
+        if db.get_bind().dialect.name == "postgresql":
+            # released by the commit/rollback that ends this transaction
+            await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": BUDGET_LOCK_KEY})
+        if await claude_spent_today_usd(db) + reserve > budget:
+            await db.rollback()
+            return False
+        outcome.claude_status = "PENDING"
+        outcome.claude_cost_usd = reserve
+        outcome.shadow_verdict = combine_verdicts(outcome.kronos_verdict, None)
+        db.add(AIShadowOpinion(**_row_values(opinion_id, snapshot, outcome)))
+        await db.commit()
+        await _apply_late_link(db, opinion_id)
+    return True
+
+
+async def _finish_review(
+    session_factory: Callable[[], Any],
+    opinion_id: UUID,
+    snapshot: CandidateSnapshot,
+    outcome: ShadowOutcome,
+) -> None:
+    """Replace the reserved row's placeholder with the real review. If this
+    fails, the worst-case reservation stays counted - an over-count, never
+    an under-count."""
+
+    try:
+        async with session_factory() as db:
+            await db.execute(
+                update(AIShadowOpinion)
+                .where(AIShadowOpinion.id == opinion_id)
+                .values(**_outcome_values(snapshot, outcome))
+            )
+            await db.commit()
+    except Exception as error:  # noqa: BLE001
+        print(f"[falcon] could not finish opinion {opinion_id}: {type(error).__name__}: {error}")
 
 
 async def run_shadow_opinion(
@@ -682,7 +784,7 @@ async def run_shadow_opinion(
     """Produce and store one opinion. Never raises."""
 
     outcome = ShadowOutcome()
-    kronos_slots, claude_lock = _primitives()
+    kronos_slots, reserve_lock = _primitives()
 
     # ---- Kronos ----
     started = asyncio.get_running_loop().time()
@@ -719,40 +821,32 @@ async def run_shadow_opinion(
     )
 
     # ---- Claude, only for candidates Kronos already likes ----
-    wants_review = outcome.kronos_verdict == "AGREE"
-    if not wants_review:
+    if outcome.kronos_verdict != "AGREE":
         outcome.claude_status = "SKIPPED"
     elif not _anthropic_key() and claude_client is None:
         outcome.claude_status = "DISABLED"
     else:
-        async with claude_lock:
-            today = datetime.now(UTC).date()
-            try:
-                async with session_factory() as db:
-                    spent = await claude_spent_today_usd(db)
-                spent += _unsaved_spend.get(today, Decimal("0"))
-                budget = Decimal(str(settings.falcon_claude_daily_budget_usd))
-                affordable = spent + max_review_cost_usd(settings.falcon_claude_model) <= budget
-            except Exception as error:  # noqa: BLE001
-                affordable = False
-                outcome.errors.append(f"budget check failed: {type(error).__name__}: {error}"[:300])
-
-            if affordable:
-                await request_claude_review(snapshot, outcome, client=claude_client)
-            else:
+        try:
+            async with reserve_lock:
+                reserved = await _reserve_review(session_factory, opinion_id, snapshot, outcome)
+        except Exception as error:  # noqa: BLE001
+            # Could not reserve, so no paid call: fail closed.
+            reserved = False
+            outcome.claude_status = "ERROR"
+            outcome.claude_cost_usd = Decimal("0")
+            outcome.errors.append(
+                f"budget reservation failed: {type(error).__name__}: {error}"[:300]
+            )
+        else:
+            if not reserved:
                 outcome.claude_status = "BUDGET"
 
+        if reserved:
+            await request_claude_review(snapshot, outcome, client=claude_client)
             outcome.shadow_verdict = combine_verdicts(
                 outcome.kronos_verdict, outcome.claude_verdict
             )
-            # Inside the lock, so the next review's budget check sees this cost.
-            if not await _insert(session_factory, opinion_id, snapshot, outcome):
-                if outcome.claude_cost_usd:
-                    for day in [d for d in _unsaved_spend if d != today]:
-                        del _unsaved_spend[day]
-                    _unsaved_spend[today] = (
-                        _unsaved_spend.get(today, Decimal("0")) + outcome.claude_cost_usd
-                    )
+            await _finish_review(session_factory, opinion_id, snapshot, outcome)
             return outcome
 
     outcome.shadow_verdict = combine_verdicts(outcome.kronos_verdict, outcome.claude_verdict)

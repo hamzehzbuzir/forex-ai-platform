@@ -86,26 +86,37 @@ async def falcon_summary(
 
     # Falcon runs inside the trading runner (on the VPS), not in this API
     # process, so its live state is read from what it last wrote.
+    async def latest_value(column: Any) -> Any:
+        """Newest non-null value: most rows skip Kronos or Claude, so the
+        single newest row often has no model recorded."""
+
+        return (
+            await db.execute(
+                select(column)
+                .where(column.is_not(None))
+                .order_by(AIShadowOpinion.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
     latest = (
         await db.execute(
-            select(
-                AIShadowOpinion.created_at,
-                AIShadowOpinion.mode,
-                AIShadowOpinion.kronos_model,
-                AIShadowOpinion.claude_model,
-            )
+            select(AIShadowOpinion.created_at, AIShadowOpinion.mode, AIShadowOpinion.context)
             .order_by(AIShadowOpinion.created_at.desc())
             .limit(1)
         )
     ).first()
+    runner_config = ((latest.context or {}).get("falcon") if latest else None) or {}
 
     return {
         "window_days": days,
         "runner": {
             "last_opinion_at": latest.created_at.isoformat() if latest else None,
             "mode": latest.mode if latest else None,
-            "kronos_model": latest.kronos_model if latest else None,
-            "claude_model": latest.claude_model if latest else None,
+            # the runner's own settings, as stored with its newest opinion
+            "config": runner_config or None,
+            "last_kronos_model": await latest_value(AIShadowOpinion.kronos_model),
+            "last_claude_model": await latest_value(AIShadowOpinion.claude_model),
         },
         "by_shadow_verdict": dict(verdict_rows.all()),
         "by_kronos_status": dict(kronos_rows.all()),
