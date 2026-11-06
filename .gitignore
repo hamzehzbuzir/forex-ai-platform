@@ -53,6 +53,7 @@ backend/tests/test_forexai.db
 backend/data/news/economic_calendar.json
 backend/data/runner_heartbeat/
 backend/logs/
+backend/data/history/
 *.log
 
 # local safety backups and generated review snapshots

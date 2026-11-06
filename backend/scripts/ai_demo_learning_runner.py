@@ -8,6 +8,7 @@ import os
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -90,6 +91,9 @@ from app.services.ai_trade_excursion_tracker import (
 )
 from app.services.economic_news_calendar_ingestion import (
     refresh_or_use_valid_calendar,
+)
+from app.services.economic_news_calendar_refresh import (
+    EconomicCalendarRefreshScheduler,
 )
 from app.services.economic_news_guard import (
     EconomicNewsGuard,
@@ -186,6 +190,12 @@ PRIMARY_CANDLES = 320
 # Broker execution is fail-closed when the trusted economic calendar is
 # missing, malformed, stale, or inside a configured news blackout window.
 NEWS_GUARD = EconomicNewsGuard.from_env()
+
+# Fetches the next calendar while the runner stays up (lead time + interval,
+# backoff on failure). It never allows a trade itself - NEWS_GUARD decides.
+NEWS_CALENDAR_REFRESH = EconomicCalendarRefreshScheduler.from_env(
+    NEWS_GUARD.calendar_path
+)
 
 CONTEXT_CANDLES = 160
 
@@ -4996,6 +5006,8 @@ async def execute_candidate(
             f"{news_decision.message}"
         )
 
+        NEWS_CALENDAR_REFRESH.report_block(symbol, news_decision)
+
         return
 
 
@@ -5555,6 +5567,24 @@ async def self_test():
     )
 
 
+async def notify_account_owner(
+    account_info,
+    **notification,
+):
+
+    async with AsyncSessionLocal() as db:
+
+        await create_notification(
+            db,
+            user_id=account_info[
+                "user_id"
+            ],
+            **notification,
+        )
+
+        await db.commit()
+
+
 async def run_live(
     *,
     max_trades: int | None = None,
@@ -5635,6 +5665,12 @@ async def run_live(
 
     account_info = (
         await load_demo_account()
+    )
+
+    # A calendar that goes stale mid-run raises an app notification.
+    NEWS_CALENDAR_REFRESH.notifier = partial(
+        notify_account_owner,
+        account_info,
     )
 
 
@@ -5777,6 +5813,11 @@ async def run_live(
     )
 
     print(
+        "News calendar :",
+        NEWS_CALENDAR_REFRESH.describe(),
+    )
+
+    print(
         "=============================================="
     )
 
@@ -5854,6 +5895,11 @@ async def run_live(
     while True:
 
         heartbeat.beat()
+
+
+        # Fetch the next economic calendar before this one expires.
+        # Never raises; NEWS_GUARD stays fail-closed either way.
+        await NEWS_CALENDAR_REFRESH.tick()
 
 
         # ------------------------------------------
@@ -6178,6 +6224,8 @@ async def run_live(
                     f"{news_decision.reason_code} | "
                     f"{news_decision.message}"
                 )
+
+                NEWS_CALENDAR_REFRESH.report_block(symbol, news_decision)
 
                 continue
 
