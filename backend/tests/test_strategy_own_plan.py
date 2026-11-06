@@ -7,6 +7,8 @@ gold_2_zero_reversal and carry_trade (the three with the strongest
 backtest evidence) could never place a live trade.
 """
 
+import inspect
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +23,8 @@ from scripts.ai_demo_learning_runner import (
     MIN_RISK_REWARD,
     STRATEGY_MIN_RISK_REWARD,
     build_candidate,
+    execute_candidate,
+    min_risk_reward_for,
 )
 
 
@@ -147,6 +151,23 @@ def test_gold_2_scalp_target_clears_its_own_rr_floor():
     assert candidate is not None
     assert candidate["risk_reward"] == pytest.approx(1.3)
     assert sink[-1]["outcome"] == "ACCEPTED"
+
+
+def test_rr_floor_is_per_strategy_with_a_global_default():
+    assert min_risk_reward_for("gold_2_zero_reversal") == 1.25
+    assert min_risk_reward_for("gold_1") == MIN_RISK_REWARD
+    assert min_risk_reward_for("carry_trade") == MIN_RISK_REWARD
+    assert min_risk_reward_for(None) == MIN_RISK_REWARD
+
+
+def test_order_time_recheck_uses_the_strategy_floor():
+    # gold_2 cleared build_candidate at 1.25, then execute_candidate
+    # rechecked the fresh quote against a flat MIN_RISK_REWARD (1.5) and
+    # rejected every order. execute_candidate needs MT5 and the database to
+    # run, so this guards the call site structurally.
+    source = inspect.getsource(execute_candidate)
+    assert "min_risk_reward_for(" in source
+    assert not re.search(r"min_risk_reward=\(\s*MIN_RISK_REWARD\s*\)", source)
 
 
 def test_global_rr_floor_still_applies_to_everything_else():

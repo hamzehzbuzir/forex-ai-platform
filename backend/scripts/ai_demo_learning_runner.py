@@ -218,6 +218,15 @@ STRATEGY_MIN_RISK_REWARD = {
     "gold_2_zero_reversal": 1.25,
 }
 
+
+def min_risk_reward_for(strategy_name: str | None) -> float:
+    """R:R floor a strategy's trade must clear.
+
+    Used both when the candidate is built and when the order is rechecked
+    against the fresh quote, so the two checks cannot disagree.
+    """
+    return STRATEGY_MIN_RISK_REWARD.get(strategy_name, MIN_RISK_REWARD)
+
 MAX_SPREAD_STOP_FRACTION = 0.15
 
 # Candidate ranking granularity for risk.
@@ -1173,10 +1182,7 @@ def build_candidate(
     )
 
 
-    min_risk_reward = STRATEGY_MIN_RISK_REWARD.get(
-        strategy_name,
-        MIN_RISK_REWARD,
-    )
+    min_risk_reward = min_risk_reward_for(strategy_name)
 
     if (
         actual_rr
@@ -2292,7 +2298,9 @@ async def persist_decision(
                     ),
 
                     "min_risk_reward": (
-                        MIN_RISK_REWARD
+                        min_risk_reward_for(
+                            candidate.get("strategy")
+                        )
                     ),
                 },
 
@@ -5083,9 +5091,16 @@ async def execute_candidate(
                 ),
 
                 # Recheck against the fresh MT5 quote
-                # immediately before order_check/order_send.
+                # immediately before order_check/order_send,
+                # using the same per-strategy minimum the
+                # candidate was built with. A flat 1.50 here
+                # rejected every gold_2_zero_reversal order
+                # (validated at 1.3:1) after it had passed
+                # candidate building at 1.25.
                 min_risk_reward=(
-                    MIN_RISK_REWARD
+                    min_risk_reward_for(
+                        candidate["strategy"]
+                    )
                 ),
 
                 max_risk_percent=(
