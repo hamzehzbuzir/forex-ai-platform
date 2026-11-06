@@ -119,6 +119,9 @@ from app.services.precision_sl_tp import (
     build_strategy_own_plan,
     uses_precision_plan,
 )
+from app.services.runner_heartbeat import (
+    RunnerHeartbeat,
+)
 from app.services.subscription_entitlements import (
     entitlements_for,
     is_demo_approved,
@@ -168,8 +171,13 @@ WATCH_TIMEFRAMES = watcher_timeframes()
 # imported, so this always reflects the account this process belongs to.
 # Still blocks a *second* process for the *same* account from starting
 # (the actual safety property this mutex exists for).
+#
+# Global\, not Local\: the autostart task runs the supervised runner in
+# session 0 (it starts before anyone logs on), while a runner started from
+# the app's Run button lives in the desktop session. Local\ is per-session,
+# so those two would never see each other and both would trade.
 RUNNER_MUTEX_NAME = (
-    r"Local\ForexAIPlatformDemoLearningRunner_"
+    r"Global\ForexAIPlatformDemoLearningRunner_"
     + os.getenv("AI_MT5_ACCOUNT_ID", DEFAULT_ACCOUNT_ID).strip()
 )
 
@@ -5838,7 +5846,14 @@ async def run_live(
     )
 
 
+    # Liveness file for runner_supervisor.py / check_runner_heartbeat.py:
+    # rewritten once per loop, so a dead or hung loop goes stale.
+    heartbeat = RunnerHeartbeat()
+
+
     while True:
+
+        heartbeat.beat()
 
 
         # ------------------------------------------
@@ -5871,6 +5886,11 @@ async def run_live(
                     exc,
                 )
 
+                heartbeat.record_error(
+                    f"[{active_symbol}] trade pipeline: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+
 
             del active_tasks[
                 active_symbol
@@ -5901,6 +5921,10 @@ async def run_live(
             print(
                 "Watcher error:",
                 exc,
+            )
+
+            heartbeat.record_error(
+                f"Watcher error: {exc}"
             )
 
             await asyncio.sleep(

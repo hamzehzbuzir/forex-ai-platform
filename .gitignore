@@ -51,6 +51,8 @@ next-env.d.ts
 backend/.venv/
 backend/tests/test_forexai.db
 backend/data/news/economic_calendar.json
+backend/data/runner_heartbeat/
+backend/logs/
 *.log
 
 # local safety backups and generated review snapshots

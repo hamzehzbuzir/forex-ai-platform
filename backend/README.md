@@ -182,6 +182,100 @@ The runner does not scan every strategy every 15 minutes: zone-confirmation
 strategies use M5 plus a fresh live-price zone check, intraday momentum and
 squeeze strategies use M15, and trend/adaptive strategies use H1.
 
+## Keeping the demo runner alive 24/7 / تشغيل الروبوت على مدار الساعة
+
+### English
+
+**How it works.** Task Scheduler starts `scripts\runner_supervisor.py`, which
+runs the runner through `run-demo-worker-autostart.ps1` ->
+`start-demo-runner.ps1` (the same path as a manual start). When the runner
+exits, the supervisor starts it again after a doubling wait (5s, 10s, 20s ...
+capped at 5 minutes, reset after 10 minutes of uptime). When the runner hangs
+(its heartbeat file `data\runner_heartbeat\default.json` is not rewritten for
+10 minutes, or 15 minutes after a start) the supervisor kills it and starts it
+again. Everything, runner output included, goes to
+`logs\demo-runner-supervisor.log` (UTF-8, rotated at 5 MB, 5 old files kept).
+
+**Install** (PowerShell opened with *Run as administrator*, in `backend`):
+
+```powershell
+.\install-demo-runner-autostart.ps1                          # at boot + at sign-in, survives sign-out
+.\install-demo-runner-autostart.ps1 -LogonType Interactive   # only while signed in, no admin needed
+Start-ScheduledTask -TaskName "ForexAI Demo Learning Runner" # start now instead of at next boot
+```
+
+Before installing: `.env.production-worker` exists, the MT5 desktop terminal
+is open and logged into the demo account, and Windows sleep is set to *Never*.
+The default mode (S4U, "run whether user is logged on or not") runs in session
+0 without a desktop; whether MT5 attaches from there is not verified yet. If
+the log shows MT5 initialize errors, reinstall with `-LogonType Interactive`
+and turn on automatic Windows sign-in.
+
+**Check health:**
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.check_runner_heartbeat   # ALIVE or DEAD + heartbeat age; exit 0 = alive
+Get-Content .\logs\demo-runner-supervisor.log -Tail 50
+Get-ScheduledTaskInfo -TaskName "ForexAI Demo Learning Runner"
+```
+
+**Stop:**
+
+```powershell
+Stop-ScheduledTask -TaskName "ForexAI Demo Learning Runner"     # stops the supervisor and the runner now
+Disable-ScheduledTask -TaskName "ForexAI Demo Learning Runner"  # and keeps it from starting at next boot
+.\uninstall-demo-runner-autostart.ps1                           # removes the task completely
+```
+
+To run it in a window instead (for testing):
+`.\.venv\Scripts\python.exe -m scripts.runner_supervisor` - Ctrl+C stops the
+supervisor and the runner cleanly. Add `--dry-run` to only print what it would
+run.
+
+### بالعربية
+
+**كيف يعمل:** يشغّل «مُجدول المهام» في ويندوز المشرف `scripts\runner_supervisor.py`،
+والمشرف يشغّل الروبوت عبر `run-demo-worker-autostart.ps1` ثم `start-demo-runner.ps1`
+(نفس طريقة التشغيل اليدوي). إذا توقّف الروبوت يعيد المشرف تشغيله بعد انتظار يتضاعف
+(5 ثوانٍ، 10، 20 ... حتى 5 دقائق كحد أقصى، ويعود للبداية بعد 10 دقائق من العمل المستقر).
+وإذا تجمّد الروبوت، أي لم يُحدّث ملف النبض `data\runner_heartbeat\default.json` لمدة
+10 دقائق (أو 15 دقيقة بعد بدء التشغيل)، يوقفه المشرف ويشغّله من جديد. كل شيء، ومنه
+مخرجات الروبوت، يُكتب في `logs\demo-runner-supervisor.log`.
+
+**التثبيت** (افتح PowerShell بخيار «تشغيل كمسؤول» داخل مجلد `backend`):
+
+```powershell
+.\install-demo-runner-autostart.ps1                          # يعمل عند إقلاع الجهاز وعند تسجيل الدخول، ويستمر بعد تسجيل الخروج
+.\install-demo-runner-autostart.ps1 -LogonType Interactive   # يعمل فقط أثناء تسجيل الدخول، بدون صلاحيات مسؤول
+Start-ScheduledTask -TaskName "ForexAI Demo Learning Runner" # لتشغيله الآن بدل انتظار الإقلاع القادم
+```
+
+قبل التثبيت تأكّد من: وجود ملف `.env.production-worker`، وأن منصة MT5 مفتوحة ومسجّلة
+في الحساب التجريبي، وأن وضع السكون في إعدادات الطاقة مضبوط على «أبداً». الوضع الافتراضي
+(S4U) يعمل حتى قبل تسجيل الدخول لكنه يعمل في الجلسة 0 بدون سطح مكتب، ولم نتحقق بعد من أن
+MT5 يتصل من هناك. إذا ظهرت في السجل أخطاء في تهيئة MT5، أعد التثبيت باستخدام
+`-LogonType Interactive` وفعّل تسجيل الدخول التلقائي في ويندوز.
+
+**فحص الحالة:**
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.check_runner_heartbeat   # يطبع ALIVE (يعمل) أو DEAD (متوقف) مع عمر آخر نبضة
+Get-Content .\logs\demo-runner-supervisor.log -Tail 50         # آخر 50 سطراً من السجل
+```
+
+رمز الخروج 0 يعني أن الروبوت يعمل، وأي رمز آخر يعني أنه متوقف أو متجمّد.
+
+**الإيقاف:**
+
+```powershell
+Stop-ScheduledTask -TaskName "ForexAI Demo Learning Runner"     # يوقف المشرف والروبوت فوراً
+Disable-ScheduledTask -TaskName "ForexAI Demo Learning Runner"  # ويمنع تشغيله عند الإقلاع القادم
+.\uninstall-demo-runner-autostart.ps1                           # يحذف المهمة نهائياً
+```
+
+للتجربة داخل نافذة: `.\.venv\Scripts\python.exe -m scripts.runner_supervisor`،
+والضغط على Ctrl+C يوقف المشرف والروبوت بشكل نظيف.
+
 ## Frontend integration
 
 Read:
