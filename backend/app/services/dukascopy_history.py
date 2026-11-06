@@ -19,8 +19,9 @@ Datafeed facts (verified 2026-11-06):
         1e5 for other FX pairs. A full day has 1440 records; minutes
         without trading are flat candles with volume 0.
 
-Storage layout under the history root (default backend/data/history/dukascopy,
-git-ignored; override with FOREXAI_DUKASCOPY_HISTORY_DIR):
+Storage layout under the history root (default backend/data/history/dukascopy
+of the MAIN checkout, even when the code runs from a linked git worktree such
+as .claude/worktrees/...; git-ignored; override with FOREXAI_DUKASCOPY_HISTORY_DIR):
   raw/{SYMBOL}/{SIDE}/{YYYY}/{YYYY-MM-DD}.bi5  the exact bytes served; source of truth
   state/{SYMBOL}.json                          known-empty days, per side
   compiled/{SYMBOL}/{SIDE}/{YYYY}.npz          one compact minute table per year
@@ -42,11 +43,15 @@ Each file also records which raw days it was built from, so the loader can
 rebuild a year automatically when new raw days arrive.
 
 Politeness: single-threaded, a minimum delay between requests (default
-1.5 s), and exponential backoff with jitter (30 s doubling to a 10 min
-cap) on 429, 5xx, timeouts and connection errors. Every file is written
-atomically (temp file + rename), cached days are never fetched again,
-and days the feed has no data for are remembered so a restart does not
-ask for them twice.
+1.5 s, counted from the END of the previous answer), and exponential
+backoff with jitter (30 s doubling to a 10 min cap) on 429, 5xx, timeouts,
+connection, redirect and decoding errors. A day that still fails after
+every retry is skipped for this run (after one more max-length pause) so
+it cannot block the days and symbols behind it; several such days in a
+row stop the run, since the feed is then probably blocking us. Every file
+is written atomically (temp file + rename), cached days are never fetched
+again, and days the feed has no data for are remembered so a restart does
+not ask for them twice.
 """
 
 from __future__ import annotations
@@ -57,6 +62,8 @@ import lzma
 import os
 import random
 import time
+import zipfile
+import zlib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -144,6 +151,25 @@ COMPILED_PRICE_COLUMNS = ("open", "high", "low", "close")
 
 RETRYABLE_STATUS_CODES = frozenset({403, 408, 425, 429}) | frozenset(range(500, 600))
 EMPTY_STATUS_CODES = frozenset({404, 410})
+# httpx.RequestError, not just TransportError: TooManyRedirects (the host
+# already bounces some paths http -> https) and DecodingError (a bad
+# Content-Encoding) are RequestErrors too and deserve the same backoff.
+RETRYABLE_REQUEST_ERRORS: tuple[type[BaseException], ...] = (httpx.RequestError, OSError)
+# What reading a damaged compiled .npz can raise (truncated, bit-flipped,
+# half-copied). Any of these means "rebuild from raw", never "crash".
+COMPILED_READ_ERRORS: tuple[type[BaseException], ...] = (
+    OSError,
+    KeyError,
+    ValueError,
+    EOFError,
+    zipfile.BadZipFile,
+    zlib.error,
+)
+# Windows refuses to rename onto a file another handle has open (a backtest's
+# np.load mid-read, an indexer, antivirus). Those handles live milliseconds,
+# so the rename is retried briefly before giving up (~3 s in total).
+REPLACE_RETRY_DELAYS_SECONDS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6)
+RETRY_REPLACE_ON_PERMISSION_ERROR = os.name == "nt"
 
 
 class DukascopyHistoryError(RuntimeError):
@@ -156,6 +182,11 @@ class DukascopyDecodeError(DukascopyHistoryError):
 
 class DukascopyRetryExhausted(DukascopyHistoryError):
     """The feed kept refusing or failing after every allowed backoff."""
+
+    def __init__(self, message: str, *, retries: int = 0, problem: str = "") -> None:
+        super().__init__(message)
+        self.retries = retries
+        self.problem = problem
 
 
 class DukascopyUnexpectedStatus(DukascopyHistoryError):
@@ -261,11 +292,56 @@ def iter_days(start: date, end: date, *, skip_saturdays: bool = True) -> Iterato
 # ---------------------------------------------------------------------------
 
 
+def main_checkout_dir(checkout_dir: Path) -> Path:
+    """The main working tree when checkout_dir is a linked git worktree, else itself.
+
+    A 15+ hour download kept inside a disposable worktree (.claude/worktrees/...)
+    would be deleted without a prompt by `git worktree remove` - it is
+    git-ignored - and no other checkout could see it. Only git's own link
+    files are read, so no git executable is needed: a linked worktree has a
+    .git FILE "gitdir: <common .git>/worktrees/<name>", and that folder's
+    "commondir" file points back to the shared .git folder.
+    """
+    dot_git = checkout_dir / ".git"
+    if not dot_git.is_file():
+        return checkout_dir  # the main checkout itself, or not a git checkout
+    try:
+        text = dot_git.read_text(encoding="utf-8").strip()
+        if not text.startswith("gitdir:"):
+            return checkout_dir
+        gitdir = Path(text[len("gitdir:") :].strip())
+        if not gitdir.is_absolute():
+            gitdir = checkout_dir / gitdir
+        common = Path((gitdir / "commondir").read_text(encoding="utf-8").strip())
+        if not common.is_absolute():
+            common = gitdir / common
+        common = common.resolve()
+    except OSError:
+        return checkout_dir  # e.g. a submodule: no commondir file
+    if common.name != ".git" or not common.is_dir():
+        return checkout_dir  # bare repository or an unusual layout
+    return common.parent
+
+
 def default_history_root() -> Path:
     configured = os.getenv("FOREXAI_DUKASCOPY_HISTORY_DIR", "").strip()
     if configured:
         return Path(configured)
-    return Path(__file__).resolve().parents[2] / "data" / "history" / "dukascopy"
+    backend_dir = Path(__file__).resolve().parents[2]
+    shared_backend = main_checkout_dir(backend_dir.parent) / backend_dir.name
+    if not shared_backend.is_dir():
+        shared_backend = backend_dir
+    return shared_backend / "data" / "history" / "dukascopy"
+
+
+def _replace(source: Path, target: Path) -> None:
+    for delay in REPLACE_RETRY_DELAYS_SECONDS if RETRY_REPLACE_ON_PERMISSION_ERROR else ():
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(source, target)
 
 
 def _atomic_write(path: Path, write: Callable[[BinaryIO], None]) -> None:
@@ -282,7 +358,7 @@ def _atomic_write(path: Path, write: Callable[[BinaryIO], None]) -> None:
             write(handle)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
@@ -432,11 +508,13 @@ class HttpxDayFetcher:
         connect_timeout_seconds: float = 20.0,
         read_timeout_seconds: float = 60.0,
         user_agent: str = USER_AGENT,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._client = httpx.Client(
             follow_redirects=True,
             timeout=httpx.Timeout(read_timeout_seconds, connect=connect_timeout_seconds),
             headers={"User-Agent": user_agent},
+            transport=transport,
         )
 
     def fetch(self, url: str) -> FetchResponse:
@@ -487,7 +565,9 @@ def _retry_after_seconds(headers: Mapping[str, str]) -> float | None:
 @dataclass(frozen=True)
 class DayResult:
     day: date
-    outcome: str  # "cached" | "known_empty" | "fetched" | "empty"
+    # "cached" | "known_empty" | "fetched" | "empty" | "failed" (every retry
+    # used up; skipped for this run only - the next run asks again)
+    outcome: str
     retries: int = 0
     reason: str | None = None
     records: int = 0
@@ -495,11 +575,22 @@ class DayResult:
 
     @property
     def used_network(self) -> bool:
-        return self.outcome in {"fetched", "empty"}
+        return self.outcome in {"fetched", "empty", "failed"}
+
+
+def _eta_seconds(
+    to_fetch: int, network_days: int, network_seconds: float, min_delay_seconds: float
+) -> float:
+    remaining = max(0, to_fetch - network_days)
+    per_day = network_seconds / network_days if network_days else 0.0
+    # Every request after the first waits at least the minimum delay.
+    return remaining * max(per_day, min_delay_seconds)
 
 
 @dataclass
 class DownloadStats:
+    """Counters for one symbol and side."""
+
     symbol: str
     side: str
     total: int = 0
@@ -508,18 +599,40 @@ class DownloadStats:
     fetched: int = 0
     cached: int = 0
     empty: int = 0
+    failed: int = 0
     retries: int = 0
     network_days: int = 0
     network_seconds: float = 0.0
     min_delay_seconds: float = 1.5
 
     def eta_seconds(self) -> float:
-        remaining = max(0, self.to_fetch - self.network_days)
-        if self.network_days:
-            per_day = self.network_seconds / self.network_days
-        else:
-            per_day = self.min_delay_seconds
-        return remaining * per_day
+        return _eta_seconds(
+            self.to_fetch, self.network_days, self.network_seconds, self.min_delay_seconds
+        )
+
+
+@dataclass(frozen=True)
+class FailedDay:
+    symbol: str
+    side: str
+    day: date
+    reason: str
+
+
+@dataclass
+class RunProgress:
+    """Counters across every symbol and side of one run, for the overall ETA."""
+
+    to_fetch: int = 0
+    network_days: int = 0
+    network_seconds: float = 0.0
+    min_delay_seconds: float = 1.5
+    failed_days: list[FailedDay] = field(default_factory=list)
+
+    def eta_seconds(self) -> float:
+        return _eta_seconds(
+            self.to_fetch, self.network_days, self.network_seconds, self.min_delay_seconds
+        )
 
 
 class DukascopyDownloader:
@@ -534,6 +647,7 @@ class DukascopyDownloader:
         backoff: BackoffPolicy | None = None,
         skip_saturdays: bool = True,
         unsettled_days: int = 3,
+        max_failed_days_in_a_row: int = 3,
         base_url: str = DATAFEED_BASE_URL,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
@@ -543,6 +657,8 @@ class DukascopyDownloader:
     ) -> None:
         if min_delay_seconds < 0:
             raise ValueError("min_delay_seconds cannot be negative.")
+        if max_failed_days_in_a_row < 0:
+            raise ValueError("max_failed_days_in_a_row cannot be negative (0 = never stop).")
         self.store = store
         self.fetcher = fetcher
         self.min_delay_seconds = float(min_delay_seconds)
@@ -551,14 +667,21 @@ class DukascopyDownloader:
         # An empty answer for a very recent day may just mean "not
         # published yet", so it is not remembered as permanently empty.
         self.unsettled_days = unsettled_days
+        # A day that fails after every retry is skipped so it cannot block the
+        # rest of the run; this many in a row means the feed is refusing us
+        # as a whole, so the run stops instead (0 = never stop).
+        self.max_failed_days_in_a_row = max_failed_days_in_a_row
         self.base_url = base_url
         self._sleep = sleep
         self._clock = clock
         self._rng = rng
         self._today = today or (lambda: datetime.now(UTC).date())
         self._log = log or logger.warning
-        self._last_request_at: float | None = None
+        self._last_response_at: float | None = None
+        self._pause_before_next_seconds = 0.0
+        self._failed_in_a_row = 0
         self._known_empty: dict[str, KnownEmptyDays] = {}
+        self.run = RunProgress(min_delay_seconds=self.min_delay_seconds)
 
     def known_empty(self, symbol: str) -> KnownEmptyDays:
         key = normalize_symbol(symbol)
@@ -574,12 +697,33 @@ class DukascopyDownloader:
             return False
         return not self.known_empty(symbol).contains(side, day)
 
-    def _throttle(self) -> None:
-        if self._last_request_at is not None:
-            wait = self._last_request_at + self.min_delay_seconds - self._clock()
+    def plan(
+        self, symbols: list[str], sides: list[str], start: date, end: date
+    ) -> RunProgress:
+        """Count the day files the whole run still has to ask for (overall ETA)."""
+        days = self.candidate_days(start, end)
+        self.run.to_fetch = sum(
+            1
+            for symbol in symbols
+            for side in sides
+            for day in days
+            if self.needs_fetch(symbol, side, day)
+        )
+        return self.run
+
+    def _fetch(self, url: str) -> FetchResponse:
+        # The pause runs from the END of the previous answer: slow answers
+        # are when the server struggles, and it still gets the full gap.
+        if self._last_response_at is not None:
+            gap = max(self.min_delay_seconds, self._pause_before_next_seconds)
+            wait = self._last_response_at + gap - self._clock()
             if wait > 0:
                 self._sleep(wait)
-        self._last_request_at = self._clock()
+        self._pause_before_next_seconds = 0.0
+        try:
+            return self.fetcher.fetch(url)
+        finally:
+            self._last_response_at = self._clock()
 
     def _empty(
         self, symbol: str, side: str, day: date, reason: str, retries: int
@@ -603,11 +747,10 @@ class DukascopyDownloader:
         retries = 0
         waited = 0.0
         while True:
-            self._throttle()
             retry_after: float | None = None
             try:
-                response = self.fetcher.fetch(url)
-            except (httpx.TransportError, OSError) as exc:
+                response = self._fetch(url)
+            except RETRYABLE_REQUEST_ERRORS as exc:
                 problem = f"{type(exc).__name__}: {exc}".rstrip(": ")
             else:
                 status = response.status_code
@@ -637,8 +780,9 @@ class DukascopyDownloader:
 
             if retries >= self.backoff.max_retries:
                 raise DukascopyRetryExhausted(
-                    f"{symbol} {side} {day}: still failing after {retries} retries "
-                    f"({problem}). Rerun later; finished days are kept."
+                    f"{symbol} {side} {day}: still failing after {retries} retries ({problem}).",
+                    retries=retries,
+                    problem=problem,
                 )
             delay = self.backoff.delay(retries, self._rng)
             if retry_after is not None:
@@ -647,7 +791,9 @@ class DukascopyDownloader:
             if limit is not None and waited + delay > limit:
                 raise DukascopyRetryExhausted(
                     f"{symbol} {side} {day}: still failing after {retries} retries and "
-                    f"{waited:.0f}s of backoff ({problem}). Rerun later; finished days are kept."
+                    f"{waited:.0f}s of backoff ({problem}).",
+                    retries=retries,
+                    problem=problem,
                 )
             self._log(
                 f"[{symbol} {side}] {day} {problem}; backing off {delay:.0f}s "
@@ -666,6 +812,12 @@ class DukascopyDownloader:
         *,
         on_day: Callable[[DayResult, DownloadStats], None] | None = None,
     ) -> DownloadStats:
+        """Download every missing day; a day that never succeeds is skipped.
+
+        Skipped days are listed in self.run.failed_days and asked for again
+        by the next run. Raises DukascopyRetryExhausted only when
+        max_failed_days_in_a_row days fail back to back.
+        """
         symbol = normalize_symbol(symbol)
         side = normalize_side(side)
         days = self.candidate_days(start, end)
@@ -678,21 +830,53 @@ class DukascopyDownloader:
         )
         for day in days:
             started = self._clock()
-            result = self.download_day(symbol, side, day)
+            try:
+                result = self.download_day(symbol, side, day)
+            except DukascopyRetryExhausted as exc:
+                result = self._skip_failed_day(symbol, side, day, exc)
+            else:
+                if result.used_network:
+                    self._failed_in_a_row = 0
             stats.done += 1
             stats.retries += result.retries
             if result.outcome == "cached":
                 stats.cached += 1
             elif result.outcome == "fetched":
                 stats.fetched += 1
+            elif result.outcome == "failed":
+                stats.failed += 1
             else:
                 stats.empty += 1
             if result.used_network:
+                elapsed = self._clock() - started
                 stats.network_days += 1
-                stats.network_seconds += self._clock() - started
+                stats.network_seconds += elapsed
+                self.run.network_days += 1
+                self.run.network_seconds += elapsed
             if on_day is not None:
                 on_day(result, stats)
         return stats
+
+    def _skip_failed_day(
+        self, symbol: str, side: str, day: date, exc: DukascopyRetryExhausted
+    ) -> DayResult:
+        self._failed_in_a_row += 1
+        self.run.failed_days.append(FailedDay(symbol, side, day, str(exc)))
+        limit = self.max_failed_days_in_a_row
+        if limit and self._failed_in_a_row >= limit:
+            raise DukascopyRetryExhausted(
+                f"{self._failed_in_a_row} days in a row still failing after every retry "
+                f"(last: {exc}) - the feed looks blocked.",
+                retries=exc.retries,
+                problem=exc.problem,
+            ) from exc
+        # One more full-length pause before anything else is asked for.
+        self._pause_before_next_seconds = self.backoff.max_seconds
+        self._log(
+            f"{exc} Skipping it for this run (the next run asks again); "
+            f"pausing {self.backoff.max_seconds:.0f}s before the next request."
+        )
+        return DayResult(day, "failed", retries=exc.retries, reason=exc.problem or str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -718,7 +902,12 @@ def _day_code(day: date) -> int:
 
 def _read_compiled(path: Path, names: tuple[str, ...]) -> dict[str, np.ndarray]:
     with np.load(path, allow_pickle=False) as data:
-        return {name: data[name] for name in names}
+        arrays = {name: data[name] for name in names}
+    for name, value in arrays.items():
+        # NpzFile hands back raw bytes for a member that lost its .npy header.
+        if not isinstance(value, np.ndarray):
+            raise ValueError(f"{path.name}: member {name!r} is not a NumPy array")
+    return arrays
 
 
 def compiled_is_current(store: HistoryStore, symbol: str, side: str, year: int) -> bool:
@@ -732,8 +921,8 @@ def compiled_is_current(store: HistoryStore, symbol: str, side: str, year: int) 
         return False
     try:
         meta = _read_compiled(path, ("format_version", "source_days"))
-    except (OSError, KeyError, ValueError):
-        return False
+    except COMPILED_READ_ERRORS:
+        return False  # damaged: rebuild it from raw
     if int(meta["format_version"]) != COMPILED_FORMAT_VERSION:
         return False
     on_disk = {_day_code(day) for day in store.raw_days(symbol, side, year)}
@@ -848,6 +1037,48 @@ def _shift_seconds(
     return times + offset if offset else times
 
 
+def _load_compiled_year(
+    store: HistoryStore,
+    symbol: str,
+    side: str,
+    year: int,
+    names: tuple[str, ...],
+    *,
+    auto_compile: bool,
+) -> dict[str, np.ndarray] | None:
+    path = store.compiled_path(symbol, side, year)
+    if auto_compile and not compiled_is_current(store, symbol, side, year):
+        try:
+            compile_year(store, symbol, side, year)
+        except PermissionError as exc:
+            # Windows: another process (a download's compile step, a second
+            # backtest) holds the file. The existing year is still valid,
+            # just missing the newest raw days; a later load rebuilds it.
+            if not path.exists():
+                raise
+            logger.warning(
+                "Could not rebuild %s (%s); using the existing compiled year.", path, exc
+            )
+    if not path.exists():
+        return None
+    try:
+        return _read_compiled(path, names)
+    except COMPILED_READ_ERRORS as exc:
+        error: BaseException = exc
+    # Damaged in a column the freshness check does not read: rebuild once.
+    if auto_compile and store.raw_days(symbol, side, year):
+        compile_year(store, symbol, side, year)
+        try:
+            return _read_compiled(path, names)
+        except COMPILED_READ_ERRORS as exc:
+            error = exc
+    raise DukascopyHistoryError(
+        f"Compiled file {path} is unreadable ({type(error).__name__}: {error}) and "
+        "cannot be rebuilt from raw days; delete it and rerun "
+        "scripts/download_dukascopy_history.py."
+    ) from error
+
+
 def _aggregate(
     times: np.ndarray, columns: dict[str, np.ndarray], period: int
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
@@ -926,11 +1157,9 @@ def load_bars(
     names = ("time", *COMPILED_PRICE_COLUMNS, "volume")
     pieces: list[dict[str, np.ndarray]] = []
     for year in years:
-        path = store.compiled_path(symbol, side, year)
-        if auto_compile and not compiled_is_current(store, symbol, side, year):
-            compile_year(store, symbol, side, year)
-        if path.exists():
-            pieces.append(_read_compiled(path, names))
+        piece = _load_compiled_year(store, symbol, side, year, names, auto_compile=auto_compile)
+        if piece is not None:
+            pieces.append(piece)
     if not pieces:
         return _empty_bars()
 

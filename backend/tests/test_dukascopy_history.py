@@ -7,11 +7,16 @@ and sleep are fakes, so backoff is checked without waiting for it.
 
 from __future__ import annotations
 
+import functools
 import json
 import lzma
 import os
+import re
 import struct
+import threading
+import zipfile
 from datetime import date
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -109,6 +114,35 @@ class FakeFetcher:
 class NoNetwork:
     def fetch(self, url: str) -> FetchResponse:
         raise AssertionError(f"unexpected request for {url}")
+
+
+class SlowFetcher:
+    """Every answer takes `seconds` of (fake) time; records request start/end."""
+
+    def __init__(self, timer: FakeTime, seconds: float, answer=None) -> None:
+        self.timer = timer
+        self.seconds = seconds
+        self.answer = answer or (lambda url: ok())
+        self.urls: list[str] = []
+        self.spans: list[tuple[float, float]] = []
+
+    def fetch(self, url: str) -> FetchResponse:
+        self.urls.append(url)
+        started = self.timer.now
+        self.timer.now += self.seconds
+        self.spans.append((started, self.timer.now))
+        return self.answer(url)
+
+
+def fake_time_cli(monkeypatch, timer: FakeTime) -> None:
+    """Run the CLI's downloader on fake time so backoff costs nothing."""
+    monkeypatch.setattr(
+        cli,
+        "DukascopyDownloader",
+        functools.partial(
+            DukascopyDownloader, sleep=timer.sleep, clock=timer.clock, rng=lambda: 0.5
+        ),
+    )
 
 
 @pytest.fixture
@@ -256,6 +290,124 @@ def test_min_delay_between_requests(store):
     assert timer.sleeps == [1.5, 1.5]
 
 
+def test_min_delay_counts_from_the_end_of_a_slow_answer(store):
+    # Regression: the gap used to run from request START, so a 10 s answer
+    # (a struggling server) was followed by the next request at once.
+    timer = FakeTime()
+    fetcher = SlowFetcher(timer, seconds=10.0)
+    downloader = make_downloader(store, fetcher, timer, min_delay_seconds=1.5)
+
+    downloader.download_range("EURUSD", "BID", date(2024, 1, 1), date(2024, 1, 3))
+
+    spans = fetcher.spans
+    gaps = [spans[i + 1][0] - spans[i][1] for i in range(len(spans) - 1)]
+    assert gaps == [1.5, 1.5]
+    assert timer.sleeps == [1.5, 1.5]
+
+
+def test_min_delay_also_follows_a_failed_request(store):
+    timer = FakeTime()
+
+    def answer(url):
+        raise httpx.ConnectTimeout("connect timed out")
+
+    fetcher = SlowFetcher(timer, seconds=20.0)
+    fetcher.answer = answer
+    downloader = make_downloader(
+        store, fetcher, timer, backoff=BackoffPolicy(initial_seconds=0.0, max_retries=1)
+    )
+
+    with pytest.raises(DukascopyRetryExhausted):
+        downloader.download_day("EURUSD", "BID", date(2024, 1, 2))
+
+    (_, first_end), (second_start, _) = fetcher.spans
+    assert second_start - first_end == 1.5
+
+
+def test_redirect_loops_and_decoding_errors_back_off_too(store):
+    # Regression: these are httpx.RequestError but not TransportError, so
+    # they used to escape the backoff and crash the run.
+    assert not issubclass(httpx.TooManyRedirects, httpx.TransportError)
+    timer = FakeTime()
+    fetcher = FakeFetcher(
+        [
+            httpx.TooManyRedirects("Exceeded maximum allowed redirects."),
+            httpx.DecodingError("bad gzip"),
+            ok(),
+        ]
+    )
+
+    result = make_downloader(store, fetcher, timer).download_day("EURUSD", "BID", date(2024, 1, 2))
+
+    assert result.outcome == "fetched" and result.retries == 2
+    assert timer.sleeps == [30.0, 60.0]
+
+
+def test_a_day_that_never_succeeds_is_skipped_not_blocking(store):
+    # Regression: one day stuck on 503 used to stop every later day and symbol.
+    timer, logs = FakeTime(), []
+    fetcher = FakeFetcher(
+        lambda url: FetchResponse(503, b"") if "/2024/00/03/" in url else ok()
+    )
+    downloader = make_downloader(
+        store, fetcher, timer, logs, backoff=BackoffPolicy(max_retries=2)
+    )
+
+    stats = downloader.download_range("EURUSD", "BID", date(2024, 1, 1), date(2024, 1, 5))
+
+    assert (stats.fetched, stats.failed, stats.empty, stats.retries) == (4, 1, 0, 2)
+    assert [(f.symbol, f.side, f.day) for f in downloader.run.failed_days] == [
+        ("EURUSD", "BID", date(2024, 1, 3))
+    ]
+    assert "HTTP 503" in downloader.run.failed_days[0].reason
+    # Two backoffs on the bad day, then one full max-length pause before the
+    # next request - the feed is never asked straight after a failure.
+    assert timer.sleeps == [1.5, 1.5, 30.0, 60.0, 600.0, 1.5]
+    assert any("Skipping it for this run" in line for line in logs)
+    assert store.raw_path("EURUSD", "BID", date(2024, 1, 4)).exists()
+    # Not known-empty: the next run asks for it again.
+    assert downloader.needs_fetch("EURUSD", "BID", date(2024, 1, 3))
+    assert KnownEmptyDays(store, "EURUSD").count("BID") == 0
+
+
+def test_several_failed_days_in_a_row_stop_the_run(store):
+    fetcher = FakeFetcher(lambda url: FetchResponse(429, b""))
+    downloader = make_downloader(
+        store, fetcher, backoff=BackoffPolicy(max_retries=0), max_failed_days_in_a_row=3
+    )
+
+    with pytest.raises(DukascopyRetryExhausted, match="3 days in a row"):
+        downloader.download_range("EURUSD", "BID", date(2024, 1, 1), date(2024, 1, 10))
+
+    assert len(fetcher.urls) == 3
+    assert len(downloader.run.failed_days) == 3
+
+
+def test_a_success_resets_the_failed_days_in_a_row_count(store):
+    bad = ("/2024/00/01/", "/2024/00/02/", "/2024/00/04/", "/2024/00/05/")
+    fetcher = FakeFetcher(
+        lambda url: FetchResponse(503, b"") if any(day in url for day in bad) else ok()
+    )
+    downloader = make_downloader(
+        store, fetcher, backoff=BackoffPolicy(max_retries=0), max_failed_days_in_a_row=3
+    )
+
+    stats = downloader.download_range("EURUSD", "BID", date(2024, 1, 1), date(2024, 1, 5))
+
+    assert (stats.fetched, stats.failed) == (1, 4)
+
+
+def test_plan_counts_what_the_whole_run_still_has_to_fetch(store):
+    write_day(store, "EURUSD", date(2024, 1, 2), minutes(0, 3))
+    KnownEmptyDays(store, "GBPUSD").add("BID", date(2024, 1, 1), "http_404")
+    downloader = make_downloader(store, NoNetwork())
+
+    run = downloader.plan(["EURUSD", "GBPUSD"], ["BID", "ASK"], date(2024, 1, 1), date(2024, 1, 2))
+
+    assert run.to_fetch == 2 * 2 * 2 - 2
+    assert run.eta_seconds() == pytest.approx(6 * 1.5)
+
+
 def test_backoff_on_429_then_200(store):
     timer, logs = FakeTime(), []
     fetcher = FakeFetcher([FetchResponse(429, b"slow down"), ok()])
@@ -387,6 +539,64 @@ def test_failed_raw_write_is_refetched_next_run(store, monkeypatch):
     folder = store.raw_path("EURUSD", "BID", day).parent
     assert list(folder.iterdir()) == []
     assert make_downloader(store, NoNetwork()).needs_fetch("EURUSD", "BID", day)
+
+
+def test_atomic_write_retries_a_briefly_locked_target(tmp_path, monkeypatch):
+    target = tmp_path / "2024.npz"
+    atomic_write_bytes(target, b"old")
+    real_replace = os.replace
+    calls = []
+
+    def locked_twice(src, dst):
+        calls.append(dst)
+        if len(calls) <= 2:
+            raise PermissionError(5, "Access is denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(dh, "RETRY_REPLACE_ON_PERMISSION_ERROR", True)
+    monkeypatch.setattr(dh, "REPLACE_RETRY_DELAYS_SECONDS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(dh.os, "replace", locked_twice)
+    atomic_write_bytes(target, b"new")
+
+    assert len(calls) == 3
+    assert target.read_bytes() == b"new"
+
+
+def test_atomic_write_gives_up_on_a_target_that_stays_locked(tmp_path, monkeypatch):
+    target = tmp_path / "2024.npz"
+    atomic_write_bytes(target, b"old")
+
+    def always_locked(src, dst):
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(dh, "RETRY_REPLACE_ON_PERMISSION_ERROR", True)
+    monkeypatch.setattr(dh, "REPLACE_RETRY_DELAYS_SECONDS", (0.0, 0.0))
+    monkeypatch.setattr(dh.os, "replace", always_locked)
+    with pytest.raises(PermissionError):
+        atomic_write_bytes(target, b"new")
+
+    assert target.read_bytes() == b"old"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["2024.npz"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to rename onto an open file")
+def test_compile_waits_out_a_reader_holding_the_compiled_year(store):
+    # Regression: a backtest reading 2024.npz while the downloader recompiled
+    # it made os.replace fail with PermissionError [WinError 5].
+    write_day(store, "EURUSD", date(2024, 1, 2), minutes(0, 10))
+    path = compile_year(store, "EURUSD", "BID", 2024).path
+    write_day(store, "EURUSD", date(2024, 1, 3), minutes(0, 5))
+
+    reader = np.load(path, allow_pickle=False)  # an open handle, as in a backtest
+    release = threading.Timer(0.3, reader.close)
+    release.start()
+    try:
+        result = compile_year(store, "EURUSD", "BID", 2024)
+    finally:
+        release.join()
+
+    assert result.rows == 15
+    assert compiled_is_current(store, "EURUSD", "BID", 2024)
 
 
 def test_temp_files_never_count_as_cached_days(store):
@@ -549,6 +759,65 @@ def test_compiled_year_rebuilds_when_new_raw_days_arrive(store):
     assert len(load_bars("EURUSD", "M1", root=store.root)) == 15
 
 
+def test_truncated_compiled_year_is_rebuilt_from_raw(store):
+    # Regression: zipfile.BadZipFile escaped compiled_is_current, so every
+    # load_bars call failed until someone deleted the file by hand.
+    write_day(store, "EURUSD", date(2024, 1, 2), minutes(0, 500))
+    path = compile_year(store, "EURUSD", "BID", 2024).path
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2])
+
+    assert not compiled_is_current(store, "EURUSD", "BID", 2024)
+    assert len(load_bars("EURUSD", "M1", root=store.root)) == 500
+    assert compiled_is_current(store, "EURUSD", "BID", 2024)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [lambda payload: payload[: len(payload) // 2], lambda payload: b"not an npy array"],
+    ids=["truncated-array", "lost-npy-header"],
+)
+def test_compiled_year_damaged_in_a_data_column_is_rebuilt(store, damage):
+    # The freshness check reads only the metadata members; a broken data
+    # column must still lead to a rebuild, not a crash.
+    write_day(store, "EURUSD", date(2024, 1, 2), minutes(0, 20))
+    path = compile_year(store, "EURUSD", "BID", 2024).path
+    with zipfile.ZipFile(path) as original:
+        members = {name: original.read(name) for name in original.namelist()}
+    members["time.npy"] = damage(members["time.npy"])
+    with zipfile.ZipFile(path, "w") as damaged:
+        for name, payload in members.items():
+            damaged.writestr(name, payload)
+    assert compiled_is_current(store, "EURUSD", "BID", 2024)
+
+    assert len(load_bars("EURUSD", "M1", root=store.root)) == 20
+
+
+def test_damaged_compiled_year_without_raw_days_raises_a_clear_error(store):
+    write_day(store, "EURUSD", date(2024, 1, 2), minutes(0, 20))
+    path = compile_year(store, "EURUSD", "BID", 2024).path
+    store.raw_path("EURUSD", "BID", date(2024, 1, 2)).unlink()
+    path.write_bytes(path.read_bytes()[:100])
+
+    with pytest.raises(DukascopyHistoryError, match="unreadable.*delete it"):
+        load_bars("EURUSD", "M1", root=store.root)
+
+
+def test_load_bars_uses_the_existing_year_when_a_rebuild_is_locked(store, monkeypatch):
+    write_day(store, "EURUSD", date(2024, 1, 2), minutes(0, 10))
+    compile_year(store, "EURUSD", "BID", 2024)
+    write_day(store, "EURUSD", date(2024, 1, 3), minutes(0, 5))
+
+    def locked(*args, **kwargs):
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(dh, "compile_year", locked)
+
+    assert len(load_bars("EURUSD", "M1", root=store.root)) == 10  # stale but usable
+    monkeypatch.setattr(dh, "compile_year", compile_year)
+    assert len(load_bars("EURUSD", "M1", root=store.root)) == 15  # rebuilt next time
+
+
 def test_compiled_file_is_compact_integer_columns(store):
     write_day(store, "EURUSD", date(2024, 1, 2), minutes(0, 10) + [(900, 1, 1, 1, 1, 0.0)])
 
@@ -619,13 +888,169 @@ def test_cli_downloads_resumes_and_compiles(store, capsys):
     assert len(load_bars("EURUSD", "M1", root=store.root)) == 8
 
 
-def test_cli_reports_exhausted_retries(store, capsys, monkeypatch):
+def test_cli_reports_a_skipped_day_and_exits_1(store, capsys, monkeypatch):
+    fake_time_cli(monkeypatch, FakeTime())
     monkeypatch.setattr(cli, "BackoffPolicy", lambda **kw: BackoffPolicy(max_retries=0, **kw))
     argv = ["--symbols", "EURUSD", "--start", "2024-01-02", "--end", "2024-01-02",
             "--root", str(store.root)]
 
     assert cli.main(argv, fetcher=FakeFetcher(lambda url: FetchResponse(429, b""))) == 1
-    assert "Stopped:" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "1 day(s) still failed after every retry and were skipped" in out
+    assert "EURUSD BID 2024-01-02: still failing after 0 retries (HTTP 429)." in out
+
+
+def test_cli_stops_when_the_feed_refuses_day_after_day(store, capsys, monkeypatch):
+    fake_time_cli(monkeypatch, FakeTime())
+    monkeypatch.setattr(cli, "BackoffPolicy", lambda **kw: BackoffPolicy(max_retries=0, **kw))
+    fetcher = FakeFetcher(lambda url: FetchResponse(429, b""))
+    argv = ["--symbols", "EURUSD", "GBPUSD", "--start", "2024-01-01", "--end", "2024-01-10",
+            "--root", str(store.root), "--stop-after-failed-days", "2"]
+
+    assert cli.main(argv, fetcher=fetcher) == 1
+    out = capsys.readouterr().out
+    assert "Stopped: 2 days in a row still failing" in out
+    assert "2 day(s) still failed" in out
+    assert len(fetcher.urls) == 2 and not any("GBPUSD" in url for url in fetcher.urls)
+
+
+def test_cli_skips_a_stuck_day_and_finishes_every_symbol(store, capsys, monkeypatch):
+    # Regression for the reported run: 503 forever on 2024-01-03 used to stop
+    # EURUSD there, never reach GBPUSD, and do the same on every rerun.
+    timer = FakeTime()
+    fake_time_cli(monkeypatch, timer)
+    fetcher = FakeFetcher(
+        lambda url: FetchResponse(503, b"") if "/2024/00/03/" in url else ok()
+    )
+    argv = ["--symbols", "EURUSD", "GBPUSD", "--start", "2024-01-01", "--end", "2024-01-05",
+            "--root", str(store.root)]
+
+    assert cli.main(argv, fetcher=fetcher) == 1
+    out = capsys.readouterr().out
+    assert "[GBPUSD BID] done: 5 days, fetched 4, cached 0, empty 0, failed 1" in out
+    assert "2 day(s) still failed after every retry" in out
+    assert "  EURUSD BID 2024-01-03: still failing after 12 retries (HTTP 503)." in out
+    assert "  GBPUSD BID 2024-01-03: still failing after 12 retries (HTTP 503)." in out
+    assert "compiled 2024: 4 days" in out
+
+    rerun = FakeFetcher(lambda url: ok())
+    assert cli.main(argv, fetcher=rerun) == 0
+    assert [url.split("/datafeed/")[1][:17] for url in rerun.urls] == [
+        "EURUSD/2024/00/03",
+        "GBPUSD/2024/00/03",
+    ]
+
+
+def test_cli_survives_a_redirect_loop(store, capsys, monkeypatch):
+    # Regression: httpx.TooManyRedirects escaped download_day and main().
+    fake_time_cli(monkeypatch, FakeTime())
+    monkeypatch.setattr(cli, "BackoffPolicy", lambda **kw: BackoffPolicy(max_retries=1, **kw))
+
+    def bounce(request: httpx.Request) -> httpx.Response:
+        other = "https" if request.url.scheme == "http" else "http"
+        return httpx.Response(301, headers={"Location": str(request.url.copy_with(scheme=other))})
+
+    argv = ["--symbols", "EURUSD", "--start", "2024-01-02", "--end", "2024-01-02",
+            "--root", str(store.root)]
+    with dh.HttpxDayFetcher(transport=httpx.MockTransport(bounce)) as fetcher:
+        assert cli.main(argv, fetcher=fetcher) == 1
+
+    out = capsys.readouterr().out
+    assert "TooManyRedirects" in out and "backing off 30s" in out
+    assert "EURUSD BID 2024-01-02: still failing after 1 retries (TooManyRedirects" in out
+
+
+def test_cli_progress_shows_an_eta_for_the_whole_run(store, capsys, monkeypatch):
+    # Regression: the only ETA was per symbol, so it read 0s at the end of
+    # each symbol while the rest of the run was still ahead.
+    timer = FakeTime()
+    fake_time_cli(monkeypatch, timer)
+    argv = ["--symbols", "EURUSD", "GBPUSD", "--start", "2024-01-01", "--end", "2024-01-02",
+            "--root", str(store.root)]
+
+    assert cli.main(argv, fetcher=SlowFetcher(timer, seconds=10.0)) == 0
+    out = capsys.readouterr().out
+
+    assert "Plan: 4 day files to fetch for 2 symbol(s) x 1 side(s)" in out
+    end_of_first = re.search(r"\[EURUSD BID\] 2024-01-02 fetched .*", out).group(0)
+    assert "| ETA 0s | run 2/4 files, ETA " in end_of_first
+    assert not end_of_first.endswith("ETA 0s")
+    last = re.search(r"\[GBPUSD BID\] 2024-01-02 fetched .*", out).group(0)
+    assert last.endswith("run 4/4 files, ETA 0s")
+
+
+def test_cli_compile_reports_a_locked_year_instead_of_crashing(store, capsys, monkeypatch):
+    write_day(store, "EURUSD", date(2024, 1, 2), minutes(0, 3))
+
+    def locked(*args, **kwargs):
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(cli, "compile_symbol", locked)
+    argv = ["--compile-only", "--symbols", "EURUSD", "--start", "2024-01-01",
+            "--end", "2024-01-05", "--root", str(store.root)]
+
+    assert cli.main(argv) == 1
+    assert "[EURUSD BID] compile failed:" in capsys.readouterr().out
+
+
+def test_cli_warns_when_the_history_root_is_inside_a_worktree(tmp_path, capsys):
+    root = tmp_path / ".claude" / "worktrees" / "wf_x" / "backend" / "data"
+    assert cli.main(["--compile-only", "--root", str(root)]) == 0
+    assert "WARNING: history root" in capsys.readouterr().out
+
+    assert cli.main(["--compile-only", "--root", str(tmp_path / "history")]) == 0
+    assert "WARNING" not in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Default history root
+# ---------------------------------------------------------------------------
+
+
+def make_linked_worktree(tmp_path: Path, *, relative: bool = False) -> tuple[Path, Path]:
+    """A main checkout plus a linked worktree, using git's real link-file layout."""
+    main = tmp_path / "repo"
+    (main / "backend").mkdir(parents=True)
+    admin = main / ".git" / "worktrees" / "wf_1"
+    admin.mkdir(parents=True)
+    (admin / "commondir").write_text("../..\n", encoding="utf-8")
+    worktree = main / ".claude" / "worktrees" / "wf_1"
+    (worktree / "backend").mkdir(parents=True)
+    gitdir = os.path.relpath(admin, worktree) if relative else admin.as_posix()
+    (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    return main, worktree
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_linked_worktree_resolves_to_the_main_checkout(tmp_path, relative):
+    # Regression: history landed inside .claude/worktrees/... and a
+    # `git worktree remove` deleted a 15-hour download without a prompt.
+    main, worktree = make_linked_worktree(tmp_path, relative=relative)
+
+    assert dh.main_checkout_dir(worktree).resolve() == main.resolve()
+    assert dh.main_checkout_dir(main) == main  # .git is a folder: already main
+
+
+def test_checkouts_git_cannot_resolve_stay_where_they_are(tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert dh.main_checkout_dir(plain) == plain  # no .git at all
+
+    submodule = tmp_path / "sub"
+    (tmp_path / "modules" / "sub").mkdir(parents=True)  # gitdir without commondir
+    submodule.mkdir()
+    (submodule / ".git").write_text("gitdir: ../modules/sub\n", encoding="utf-8")
+    assert dh.main_checkout_dir(submodule) == submodule
+
+
+def test_default_history_root_env_override_and_never_a_worktree(tmp_path, monkeypatch):
+    monkeypatch.setenv("FOREXAI_DUKASCOPY_HISTORY_DIR", str(tmp_path / "shared"))
+    assert dh.default_history_root() == tmp_path / "shared"
+
+    monkeypatch.delenv("FOREXAI_DUKASCOPY_HISTORY_DIR")
+    resolved = dh.default_history_root()
+    assert resolved.parts[-4:] == ("backend", "data", "history", "dukascopy")
+    assert not cli.inside_disposable_worktree(resolved)
 
 
 def test_cli_guards_its_arguments(store, capsys):
