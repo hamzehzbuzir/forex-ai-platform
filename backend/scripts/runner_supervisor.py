@@ -222,6 +222,52 @@ def close_job(job: int | None) -> None:
 # ---------------------------------------------------------------------------
 
 
+class _RotatingLog(RotatingFileHandler):
+    """A RotatingFileHandler that never drops a record over a failed rename.
+
+    The stock rollover shifts the backups first and renames the live log
+    last. While another process holds the log open without delete sharing
+    (an editor, a backup or AV scan) that last rename fails, the record is
+    lost, and each retry pushes one more backup off the end. Move the live
+    log aside first instead: if that fails nothing has been touched, the
+    record is appended to the current file and a later record retries.
+    """
+
+    def doRollover(self) -> None:
+        if self.backupCount <= 0:
+            super().doRollover()
+            return
+
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+
+        staged = f"{self.baseFilename}.rotating"
+
+        try:
+            os.replace(self.baseFilename, staged)
+        except OSError:
+            self.stream = self._open()
+            return
+
+        try:
+            # The live log is already aside, so this only shifts the backups.
+            super().doRollover()
+            os.replace(staged, self.rotation_filename(f"{self.baseFilename}.1"))
+        except OSError:
+            # A backup is held open as well: put the live log back.
+            if self.stream:
+                self.stream.close()
+                self.stream = None
+            try:
+                os.replace(staged, self.baseFilename)
+            except OSError:
+                pass
+        finally:
+            if self.stream is None:
+                self.stream = self._open()
+
+
 def _build_logger(config: SupervisorConfig, name: str) -> logging.Logger:
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
@@ -231,7 +277,7 @@ def _build_logger(config: SupervisorConfig, name: str) -> logging.Logger:
     formatter.converter = time.gmtime
 
     config.log_file.parent.mkdir(parents=True, exist_ok=True)
-    file_handler = RotatingFileHandler(
+    file_handler = _RotatingLog(
         config.log_file,
         maxBytes=config.log_max_bytes,
         backupCount=config.log_backups,
@@ -258,6 +304,7 @@ class Supervisor:
         self._stop = threading.Event()
         self._stop_reason = ""
         self._job: int | None = None
+        self._last_beat_at: float | None = None
 
     # -- control ------------------------------------------------------------
 
@@ -449,6 +496,13 @@ class Supervisor:
         now = time.time()
         heartbeat = read_heartbeat(config.heartbeat_file)
         written_at = heartbeat_unix_time(heartbeat) if heartbeat else None
+
+        # Judge by the last beat that could be read: one failed read (it can
+        # collide with the writer's os.replace on Windows) is not a missing
+        # beat. A file that stays unreadable still goes stale in time.
+        if written_at is not None:
+            self._last_beat_at = written_at
+        written_at = self._last_beat_at
 
         # A beat older than this start belongs to a previous child.
         if written_at is None or written_at < started:

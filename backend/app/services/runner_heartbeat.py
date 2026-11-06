@@ -139,15 +139,32 @@ def write_heartbeat(path: str | os.PathLike[str], payload: dict[str, Any]) -> No
             time.sleep(0.05)
 
 
-def read_heartbeat(path: str | os.PathLike[str]) -> dict[str, Any] | None:
-    """The heartbeat document, or None when missing or unreadable."""
+def read_heartbeat(
+    path: str | os.PathLike[str],
+    *,
+    attempts: int = 3,
+    retry_delay: float = 0.05,
+) -> dict[str, Any] | None:
+    """The heartbeat document, or None when missing or unreadable.
 
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    On Windows a read that lands on the writer's os.replace fails with
+    PermissionError for an instant; retry briefly so one unlucky read is not
+    reported as a missing heartbeat.
+    """
 
-    return data if isinstance(data, dict) else None
+    for attempt in range(attempts):
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except PermissionError:
+            if attempt + 1 < attempts:
+                time.sleep(retry_delay)
+            continue
+        except (OSError, ValueError):
+            return None
+
+        return data if isinstance(data, dict) else None
+
+    return None
 
 
 def heartbeat_unix_time(heartbeat: dict[str, Any]) -> float | None:

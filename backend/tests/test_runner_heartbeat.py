@@ -5,6 +5,9 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
+
+import pytest
 
 from app.services import runner_heartbeat
 from app.services.runner_heartbeat import (
@@ -16,6 +19,8 @@ from app.services.runner_heartbeat import (
     read_heartbeat,
 )
 from scripts import check_runner_heartbeat
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
 class _Clock:
@@ -88,6 +93,75 @@ def test_missing_or_garbage_heartbeat_is_dead(tmp_path):
     no_time = tmp_path / "no_time.json"
     no_time.write_text(json.dumps({"pid": 1}), encoding="utf-8")
     assert check_heartbeat(no_time).reason == "heartbeat has no timestamp"
+
+
+def test_a_read_that_collides_with_the_writer_is_retried(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "default.json"
+    RunnerHeartbeat(path).beat()
+    real_read_text = runner_heartbeat.Path.read_text
+    calls = []
+
+    # Every first try fails the way a read overlapping os.replace does on Windows.
+    def collides_once(self, *args, **kwargs):
+        calls.append(self)
+        if len(calls) % 2:
+            raise PermissionError(13, "Access is denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(runner_heartbeat.Path, "read_text", collides_once)
+
+    assert read_heartbeat(path, retry_delay=0)["loop_count"] == 1
+    assert check_heartbeat(path).alive is True
+    assert check_runner_heartbeat.main(["--path", str(path)]) == 0
+    assert capsys.readouterr().out.startswith("ALIVE")
+    assert len(calls) == 6
+
+
+def test_a_file_that_stays_unreadable_gives_up_after_the_retries(tmp_path, monkeypatch):
+    path = tmp_path / "default.json"
+    RunnerHeartbeat(path).beat()
+    calls = []
+
+    def always_denied(self, *args, **kwargs):
+        calls.append(self)
+        raise PermissionError(13, "Access is denied", str(self))
+
+    monkeypatch.setattr(runner_heartbeat.Path, "read_text", always_denied)
+
+    assert read_heartbeat(path, attempts=3, retry_delay=0) is None
+    assert len(calls) == 3
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows fails a read during os.replace")
+def test_reads_never_fail_while_another_process_keeps_beating(tmp_path):
+    path = tmp_path / "default.json"
+    RunnerHeartbeat(path).beat()
+    writer = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys, time\n"
+            "from app.services.runner_heartbeat import RunnerHeartbeat\n"
+            "heartbeat = RunnerHeartbeat(sys.argv[1])\n"
+            "end = time.time() + 3\n"
+            "while time.time() < end:\n"
+            "    heartbeat.beat()\n"
+            "    time.sleep(0.001)\n",
+            str(path),
+        ],
+        cwd=str(BACKEND_DIR),
+    )
+
+    failed_reads = 0
+    try:
+        while writer.poll() is None:
+            if read_heartbeat(path) is None:
+                failed_reads += 1
+    finally:
+        writer.wait(timeout=30)
+
+    assert writer.returncode == 0
+    assert failed_reads == 0
 
 
 def test_fresh_heartbeat_of_a_dead_process_is_dead(tmp_path):

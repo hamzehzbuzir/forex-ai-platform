@@ -3,6 +3,7 @@ temp dir - nothing here starts the real runner, MT5 or the network."""
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import signal
@@ -35,6 +36,16 @@ BEAT_ONCE_THEN_HANG_CHILD = (
     "    json.dump({'unix_time': time.time(), 'pid': os.getpid(), 'loop_count': 1}, handle)\n"
     "print('beat once, now hanging', flush=True)\n"
     "time.sleep(120)\n"
+)
+# A healthy runner: beats through the real heartbeat writer until killed.
+BEATING_CHILD = (
+    "import time\n"
+    "from app.services.runner_heartbeat import RunnerHeartbeat\n"
+    "heartbeat = RunnerHeartbeat()\n"
+    "print('dummy child beating', flush=True)\n"
+    "while True:\n"
+    "    heartbeat.beat()\n"
+    "    time.sleep(0.05)\n"
 )
 
 
@@ -142,6 +153,137 @@ def test_supervisor_kills_a_child_that_never_beats_after_the_startup_grace(tmp_p
     log = _log(config)
     assert "runner looks hung: no heartbeat" in log
     assert not pid_alive(_started_pids(log)[0])
+
+
+def _close_log(supervisor: Supervisor) -> None:
+    for handler in list(supervisor.log.handlers):
+        handler.close()
+        supervisor.log.removeHandler(handler)
+
+
+def test_one_unreadable_heartbeat_read_does_not_get_a_healthy_runner_killed(
+    tmp_path, monkeypatch
+):
+    config = _config(
+        tmp_path,
+        "",
+        heartbeat_file=tmp_path / "heartbeat.json",
+        stale_after=600,
+        startup_grace=10,
+    )
+    supervisor = Supervisor(config)
+    started = time.time() - 100  # long past the startup grace
+    beat = {"unix_time": time.time() - 5}
+    reads = iter([beat, None, None, beat])
+    monkeypatch.setattr(runner_supervisor, "read_heartbeat", lambda path: next(reads))
+
+    try:
+        assert [supervisor._heartbeat_problem(started) for _ in range(4)] == [None] * 4
+    finally:
+        _close_log(supervisor)
+
+
+def test_a_heartbeat_that_stays_unreadable_still_goes_stale(tmp_path, monkeypatch):
+    config = _config(
+        tmp_path,
+        "",
+        heartbeat_file=tmp_path / "heartbeat.json",
+        stale_after=0.3,
+        startup_grace=0.1,
+    )
+    supervisor = Supervisor(config)
+    started = time.time() - 100
+    beat_at = time.time()
+    reads = iter([{"unix_time": beat_at}, None, None])
+    monkeypatch.setattr(runner_supervisor, "read_heartbeat", lambda path: next(reads))
+
+    try:
+        assert supervisor._heartbeat_problem(started) is None
+        time.sleep(0.5)
+        assert re.fullmatch(
+            r"heartbeat is \d+s old \(limit 0.3s\)",
+            supervisor._heartbeat_problem(started),
+        )
+        # The remembered beat belongs to the old child: one started after it
+        # never counts it.
+        assert supervisor._heartbeat_problem(beat_at + 0.1).startswith("no heartbeat")
+    finally:
+        _close_log(supervisor)
+
+
+def test_supervisor_leaves_a_beating_child_alone_when_reads_keep_failing(
+    tmp_path, monkeypatch
+):
+    real_read_heartbeat = runner_supervisor.read_heartbeat
+    reads = itertools.count()
+    # Every other poll fails, as a read overlapping the writer's os.replace can.
+    monkeypatch.setattr(
+        runner_supervisor,
+        "read_heartbeat",
+        lambda path: None if next(reads) % 2 else real_read_heartbeat(path),
+    )
+    config = _config(
+        tmp_path,
+        BEATING_CHILD,
+        cwd=BACKEND_DIR,
+        heartbeat_file=tmp_path / "heartbeat.json",
+        stale_after=5,
+        startup_grace=1,
+    )
+    supervisor = Supervisor(config)
+    thread = threading.Thread(target=supervisor.run)
+    thread.start()
+
+    try:
+        assert _wait_for(lambda: "dummy child beating" in _log(config))
+        time.sleep(config.startup_grace + 1.5)
+    finally:
+        supervisor.request_stop("test asked to stop")
+        thread.join(timeout=20)
+
+    log = _log(config)
+    assert next(reads) > 20
+    assert "looks hung" not in log
+    assert len(_started_pids(log)) == 1
+    assert "stopped cleanly (test asked to stop)" in log
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to rename an open file")
+def test_log_lines_survive_a_rollover_blocked_by_another_open_handle(tmp_path):
+    config = _config(
+        tmp_path,
+        "for i in range(50): print('line', i, flush=True)",
+        max_restarts=0,
+        log_max_bytes=1000,
+        log_backups=3,
+    )
+    log_file = config.log_file
+    log_file.parent.mkdir(parents=True)
+    log_file.write_text("x" * 2000 + "\n", encoding="utf-8")
+    for n in (1, 2):
+        Path(f"{log_file}.{n}").write_text(f"old backup {n}\n", encoding="utf-8")
+
+    # A plain open() shares read/write but not delete, like many editors,
+    # backup tools and scanners: renaming the log fails while it is held.
+    with open(log_file, "rb"):
+        assert Supervisor(config).run() == runner_supervisor.EXIT_GAVE_UP
+
+    log = _log(config)
+    assert log.count("[runner] line") == 50
+    assert "giving up after 0 restart(s)" in log
+    assert Path(f"{log_file}.1").read_text("utf-8") == "old backup 1\n"
+    assert Path(f"{log_file}.2").read_text("utf-8") == "old backup 2\n"
+
+    # Once the handle is gone the next record rotates, losing nothing.
+    config.command = [sys.executable, "-c", "print('after release', flush=True)"]
+    config.log_max_bytes = 2000  # the held-open log is past this; one run stays under it
+    assert Supervisor(config).run() == runner_supervisor.EXIT_GAVE_UP
+
+    assert "[runner] after release" in _log(config)
+    assert Path(f"{log_file}.1").read_text("utf-8").count("[runner] line") == 50
+    assert Path(f"{log_file}.2").read_text("utf-8") == "old backup 1\n"
+    assert Path(f"{log_file}.3").read_text("utf-8") == "old backup 2\n"
+    assert not Path(f"{log_file}.rotating").exists()
 
 
 def test_supervisor_stops_cleanly_and_takes_the_child_with_it(tmp_path):
