@@ -12,7 +12,10 @@ export type SignalOutcome =
   | "NOT_VALIDATED"
   | "RISK_CAP"
   | "NEWS_BLACKOUT"
-  | "ERROR";
+  | "ERROR"
+  // The account's swap terms do not suit the strategy (the carry strategy
+  // on a swap-free account, or swaps quoted in another unit).
+  | "SWAP_UNSUITABLE";
 
 export type SignalEvaluation = {
   id: string;
