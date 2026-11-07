@@ -15,7 +15,7 @@ import {
 
 import { useLocalization } from "@/components/providers/localization-provider";
 import {
-  ForexApiError,
+  apiErrorText,
   loginAccount,
   saveAuthResponse,
 } from "@/lib/forex-api";
@@ -68,12 +68,16 @@ export default function LoginForm() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
+  // The raw error, translated at render time: the language can still be
+  // switched on this screen after a failed sign-in.
+  const [submitError, setSubmitError] = useState<{ error: unknown } | null>(
+    null,
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setErrorMessage("");
+    setSubmitError(null);
     setIsSubmitting(true);
 
     try {
@@ -85,15 +89,15 @@ export default function LoginForm() {
       saveAuthResponse(response);
       window.location.replace("/dashboard");
     } catch (error) {
-      setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : t("login.failed"),
-      );
+      setSubmitError({ error });
     } finally {
       setIsSubmitting(false);
     }
   }
+
+  const errorMessage = submitError
+    ? apiErrorText(submitError.error, t, t("login.failed"))
+    : "";
 
   return (
     <div className="w-full">

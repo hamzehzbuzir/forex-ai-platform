@@ -16,7 +16,7 @@ import { useLocalization } from "@/components/providers/localization-provider";
 import { replaceWith } from "@/lib/hard-navigation";
 import { useAuth } from "@/lib/auth-context";
 import {
-  ForexApiError,
+  apiErrorText,
   apiRequest,
   clearApiSession,
   type MessageResponse,
@@ -102,9 +102,7 @@ export default function DeleteAccountPageClient() {
       replaceWith("/register");
     } catch (error) {
       setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : t("deleteAccount.failed"),
+        apiErrorText(error, t, t("deleteAccount.failed")),
       );
     } finally {
       setIsDeleting(false);

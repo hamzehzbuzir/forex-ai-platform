@@ -625,6 +625,7 @@ const en: TranslationDictionary = {
   "analytics.leverage": "Leverage",
   "analytics.leverageDescription": "Broker account leverage",
   "analytics.loading": "Loading MT5 analytics...",
+  "analytics.loadFailed": "Could not load MT5 analytics.",
   "analytics.smallSample": "Small sample: not statistically meaningful",
   "analytics.smallSampleDescription": "Fewer than 100 closed trades. Win rate and profit factor can change a lot as more trades close.",
   "analytics.startingBalance": "Starting balance",
@@ -774,6 +775,18 @@ const en: TranslationDictionary = {
   "deleteAccount.failed": "Account deletion failed.",
   "deleteAccount.deleting": "Deleting...",
   "deleteAccount.submit": "Permanently Delete Account",
+  // Review fixes: error codes from the API client and the /api proxy
+  "apiError.unreachable": "Cannot connect to the ForexAI server. Check your internet connection and try again.",
+  "apiError.timeout_read": "The server is waking up or slow to respond. Please try again in a moment.",
+  "apiError.timeout_write": "The server did not respond in time. Your change may still have been saved, so check before trying again.",
+  "apiError.storage_blocked": "This browser is blocking site storage, so you cannot stay signed in. Allow cookies and site data for this site, then try again.",
+  "apiError.session_expired": "Your session has expired. Please sign in again.",
+  "apiError.sign_in_required": "Please sign in to continue.",
+  "apiError.server_unreachable": "Cannot reach the ForexAI server. Please try again in a moment.",
+  "apiError.server_timeout_read": "The ForexAI server took too long to respond. It may be waking up, so please try again in a moment.",
+  "apiError.server_timeout_write": "The ForexAI server took too long to respond. Your change may still have been saved, so check before trying again.",
+  "apiError.server_misconfigured": "The ForexAI server is not set up correctly right now. This is not a problem with your account. Please try again later or contact support.",
+  "apiError.request_failed": "The request failed. Please try again.",
 };
 
 const ar: TranslationDictionary = {
@@ -1397,6 +1410,7 @@ const ar: TranslationDictionary = {
   "analytics.leverage": "الرافعة المالية",
   "analytics.leverageDescription": "رافعة الحساب لدى الوسيط",
   "analytics.loading": "جارٍ تحميل تحليلات MT5...",
+  "analytics.loadFailed": "تعذّر تحميل تحليلات MT5.",
   "analytics.smallSample": "عينة صغيرة: ليست ذات دلالة إحصائية",
   "analytics.smallSampleDescription": "أقل من 100 صفقة مغلقة. قد تتغير نسبة الفوز وعامل الربح كثيرًا مع إغلاق المزيد من الصفقات.",
   "analytics.startingBalance": "الرصيد الابتدائي",
@@ -1546,6 +1560,18 @@ const ar: TranslationDictionary = {
   "deleteAccount.failed": "تعذّر حذف الحساب.",
   "deleteAccount.deleting": "جارٍ الحذف...",
   "deleteAccount.submit": "حذف الحساب نهائيًا",
+  // Review fixes: error codes from the API client and the /api proxy
+  "apiError.unreachable": "تعذّر الاتصال بخادم ForexAI. تحقّق من اتصالك بالإنترنت وحاول مرة أخرى.",
+  "apiError.timeout_read": "الخادم يعود للعمل بعد فترة خمول أو يستجيب ببطء. حاول مرة أخرى بعد قليل.",
+  "apiError.timeout_write": "لم يستجب الخادم في الوقت المناسب. ربما حُفظ التغيير رغم ذلك، فتحقّق منه قبل أن تحاول مرة أخرى.",
+  "apiError.storage_blocked": "هذا المتصفح يمنع تخزين بيانات المواقع، لذلك لا يمكن إبقاؤك مسجّلاً الدخول. اسمح بملفات تعريف الارتباط وبيانات الموقع لهذا الموقع، ثم حاول مرة أخرى.",
+  "apiError.session_expired": "انتهت صلاحية جلستك. يرجى تسجيل الدخول مرة أخرى.",
+  "apiError.sign_in_required": "يرجى تسجيل الدخول للمتابعة.",
+  "apiError.server_unreachable": "تعذّر الوصول إلى خادم ForexAI. حاول مرة أخرى بعد قليل.",
+  "apiError.server_timeout_read": "استغرق خادم ForexAI وقتاً طويلاً للرد، وربما يعود للعمل بعد فترة خمول. حاول مرة أخرى بعد قليل.",
+  "apiError.server_timeout_write": "استغرق خادم ForexAI وقتاً طويلاً للرد. ربما حُفظ التغيير رغم ذلك، فتحقّق منه قبل أن تحاول مرة أخرى.",
+  "apiError.server_misconfigured": "خادم ForexAI غير مُعدّ بشكل صحيح حالياً، والمشكلة ليست في حسابك. حاول لاحقاً أو تواصل مع الدعم.",
+  "apiError.request_failed": "تعذّر تنفيذ الطلب. حاول مرة أخرى.",
 };
 
 const translations: Record<string, TranslationDictionary> = {

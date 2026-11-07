@@ -18,7 +18,7 @@ import {
 
 import { useLocalization } from "@/components/providers/localization-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
-import { apiRequest } from "@/lib/forex-api";
+import { apiErrorText, apiRequest } from "@/lib/forex-api";
 import {
   formatRelativeTime,
   formatSyncTime,
@@ -105,11 +105,7 @@ export default function AiActivity() {
     } catch (caught) {
       if (!isCurrent()) return;
 
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : t("ai.loadFailed"),
-      );
+      setError(apiErrorText(caught, t, t("ai.loadFailed")));
     } finally {
       if (isCurrent()) {
         setIsLoading(false);

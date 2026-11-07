@@ -11,9 +11,10 @@ import {
   type ReactNode,
 } from "react";
 
+import { useLocalization } from "@/components/providers/localization-provider";
 import { useAuth } from "@/lib/auth-context";
 import {
-  ForexApiError,
+  apiErrorText,
   apiRequest,
   safeGet,
   safeRemove,
@@ -39,7 +40,8 @@ type SelectedAccountContextValue = {
   errorMessage: string;
 
   selectAccount: (accountId: string) => void;
-  refreshAccounts: () => Promise<void>;
+  /** silent: reload without the loading state (after a change elsewhere). */
+  refreshAccounts: (silent?: boolean) => Promise<void>;
 };
 
 const SelectedAccountContext =
@@ -55,6 +57,7 @@ export function SelectedAccountProvider({
   children: ReactNode;
 }) {
   const { user, isAuthenticated } = useAuth();
+  const { t } = useLocalization();
   // Keyed on the id, not the user object, so a token refresh or a profile
   // save does not trigger a full reload of the accounts.
   const userId = user?.id ?? null;
@@ -67,7 +70,11 @@ export function SelectedAccountProvider({
   const [limit, setLimit] = useState(0);
 
   const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
+  // The failed load's error, translated at render time so a language switch
+  // also changes the message and the loader does not depend on t.
+  const [loadError, setLoadError] = useState<{ error: unknown } | null>(
+    null,
+  );
 
   // Only the latest request may write state, so a slow response never
   // overwrites a newer one (or lands after a sign-out).
@@ -101,7 +108,7 @@ export function SelectedAccountProvider({
       setSelectedAccountId(null);
       setUsed(0);
       setLimit(0);
-      setErrorMessage("");
+      setLoadError(null);
       setIsLoading(false);
       return;
     }
@@ -118,7 +125,7 @@ export function SelectedAccountProvider({
 
     if (!silent) {
       setIsLoading(true);
-      setErrorMessage("");
+      setLoadError(null);
     }
 
     try {
@@ -129,7 +136,7 @@ export function SelectedAccountProvider({
 
       if (requestId !== requestIdRef.current) return;
 
-      setErrorMessage("");
+      setLoadError(null);
       setAccounts(data.accounts);
       setUsed(data.used);
       setLimit(data.limit);
@@ -170,11 +177,7 @@ export function SelectedAccountProvider({
 
       // The accounts already on screen stay; the error is reported next to
       // them instead of replacing them with an empty list.
-      setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : "Could not load MT5 accounts.",
-      );
+      setLoadError({ error });
     } finally {
       // The latest request always ends the loading state, even when a silent
       // refresh replaced a visible one that was still running.
@@ -250,6 +253,10 @@ export function SelectedAccountProvider({
       );
     };
   }, [accounts, userId]);
+
+  const errorMessage = loadError
+    ? apiErrorText(loadError.error, t, t("settingsPage.error.loadAccounts"))
+    : "";
 
   const selectedAccount = useMemo(
     () =>
