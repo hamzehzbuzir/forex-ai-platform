@@ -13,6 +13,39 @@ const BACKEND_ORIGIN =
 
 const PROXY_SECRET = process.env.APP_PROXY_SECRET ?? "";
 
+// Ordinary API calls must not hang until the platform kills the function
+// while the free Render instance wakes up. The realtime stream is meant to
+// stay open, so it is exempt and ends when the browser disconnects.
+// The browser waits longer than this for POST /auth/refresh
+// (REFRESH_TIMEOUT_MS in src/lib/forex-api.ts) so that it always receives
+// the rotated refresh-token cookie or this proxy's 504. Keep this below it.
+const UPSTREAM_TIMEOUT_MS = 25_000;
+const REALTIME_STREAM_PATH = "/api/v1/realtime/stream";
+
+// POSTs that are safe to repeat: signing in, refreshing the session and
+// signing out leave nothing the user would need to check after a timeout.
+const REPEATABLE_POST_PATHS = new Set([
+  "/api/v1/auth/login",
+  "/api/v1/auth/refresh",
+  "/api/v1/auth/logout",
+]);
+
+function errorResponse(status: number, detail: string) {
+  return NextResponse.json(
+    { detail },
+    { status, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
+function isTimeoutError(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "TimeoutError"
+  );
+}
+
 // Hop-by-hop / connection-specific headers that must not be forwarded
 // in either direction (fetch and Next's Response both reject some of
 // these if set explicitly).
@@ -33,6 +66,13 @@ async function proxy(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> },
 ) {
+  if (!PROXY_SECRET) {
+    // Forwarding without the secret gets the backend's 403 "Direct API
+    // access is not allowed.", which the login form shows as if the user
+    // had done something wrong. Fail with the real cause instead.
+    return errorResponse(503, "Proxy not configured");
+  }
+
   const { path } = await params;
   const targetUrl = new URL(
     `/api/${path.join("/")}${request.nextUrl.search}`,
@@ -48,14 +88,36 @@ async function proxy(
   headers.set("X-ForexAI-Proxy-Secret", PROXY_SECRET);
 
   const hasBody = !["GET", "HEAD"].includes(request.method);
+  const mayChangeData =
+    hasBody && !REPEATABLE_POST_PATHS.has(targetUrl.pathname);
+  const isStream = targetUrl.pathname === REALTIME_STREAM_PATH;
 
-  const backendResponse = await fetch(targetUrl, {
-    method: request.method,
-    headers,
-    body: hasBody ? await request.arrayBuffer() : undefined,
-    redirect: "manual",
-    cache: "no-store",
-  });
+  let backendResponse: Response;
+  try {
+    backendResponse = await fetch(targetUrl, {
+      method: request.method,
+      headers,
+      body: hasBody ? await request.arrayBuffer() : undefined,
+      redirect: "manual",
+      cache: "no-store",
+      signal: isStream
+        ? request.signal
+        : AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (isTimeoutError(error)) {
+      return errorResponse(
+        504,
+        mayChangeData
+          ? "The ForexAI server took too long to respond. Your change may still have been saved, so check before trying again."
+          : "The ForexAI server took too long to respond. It may be waking up, so please try again in a moment.",
+      );
+    }
+    return errorResponse(
+      502,
+      "Cannot reach the ForexAI server. Please try again in a moment.",
+    );
+  }
 
   const responseHeaders = new Headers();
   backendResponse.headers.forEach((value, key) => {

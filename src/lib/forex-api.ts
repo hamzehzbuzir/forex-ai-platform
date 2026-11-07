@@ -89,8 +89,43 @@ export type RunnerStatus = {
 export const API_SESSION_STORAGE_KEY = "forex-ai-api-session";
 export const API_SESSION_CHANGE_EVENT = "forex-ai-api-session-change";
 
-const API_BASE_URL =
+// Every key this app writes to browser storage starts with this prefix.
+const APP_STORAGE_PREFIX = "forex-ai-";
+// The interface language is a device preference, not account data, so it is
+// the one app key that survives sign-out.
+export const LANGUAGE_STORAGE_KEY = "forex-ai-language";
+
+export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "/api/v1";
+
+// The API runs on a free Render instance that sleeps when idle and can take
+// tens of seconds to wake. Without a limit a request hangs until the platform
+// gives up. Writes get longer, because aborting one does not undo it.
+const READ_TIMEOUT_MS = 15_000;
+const WRITE_TIMEOUT_MS = 30_000;
+// POST /auth/refresh is not safe to abandon. The server revokes the old
+// refresh token and commits before it answers, and the new one arrives only
+// in this response's Set-Cookie. If the browser gives up first, the proxy
+// keeps waiting and the server may still rotate, so the browser is left with
+// a revoked token and the next refresh signs the user out. The refresh
+// therefore waits longer than the /api proxy's own upstream limit
+// (UPSTREAM_TIMEOUT_MS, 25 s, in src/app/api/[...path]/route.ts), with
+// margin for a cold serverless function and the network, so it always gets
+// the proxy's answer. Keep this above that value. A rotation the server
+// commits after the proxy has already returned 504 is still lost; closing
+// that gap needs a short server-side grace period for a just-rotated token.
+const REFRESH_TIMEOUT_MS = 35_000;
+// Refresh tokens are single use. When two tabs refresh at once, the loser is
+// rejected while the winner may still be saving its new session.
+const SIBLING_REFRESH_GRACE_MS = 1_000;
+
+const CONNECT_ERROR_MESSAGE = "Cannot connect to the ForexAI backend.";
+const READ_TIMEOUT_MESSAGE =
+  "The server is waking up or slow to respond. Please try again in a moment.";
+const WRITE_TIMEOUT_MESSAGE =
+  "The server did not respond in time. Your change may still have been saved, so check before trying again.";
+const STORAGE_BLOCKED_MESSAGE =
+  "This browser is blocking site storage, so you cannot stay signed in. Allow cookies and site data for this site, then try again.";
 
 let refreshPromise: Promise<ApiSession> | null = null;
 
@@ -110,9 +145,68 @@ function dispatchSessionChange() {
   window.dispatchEvent(new Event("forex-ai-session-change"));
 }
 
-export function readApiSession(): ApiSession | null {
+// Browsers that block site data (for example Safari with "Block all
+// cookies") throw a SecurityError on the first touch of localStorage. These
+// helpers turn that into "nothing stored" so the providers at the root of the
+// app keep rendering instead of crashing the whole tree.
+function getStorage(area: "local" | "session" = "local"): Storage | null {
   if (typeof window === "undefined") return null;
-  const raw = window.localStorage.getItem(API_SESSION_STORAGE_KEY);
+  try {
+    return area === "local" ? window.localStorage : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function safeGet(key: string): string | null {
+  try {
+    return getStorage()?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function safeSet(key: string, value: string): boolean {
+  const storage = getStorage();
+  if (!storage) return false;
+  try {
+    storage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function safeRemove(key: string) {
+  try {
+    getStorage()?.removeItem(key);
+  } catch {
+    // Storage is unavailable, so there is nothing to remove.
+  }
+}
+
+function removeAppKeys(storage: Storage | null) {
+  if (!storage) return;
+  try {
+    const keys: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (
+        key &&
+        key.startsWith(APP_STORAGE_PREFIX) &&
+        key !== LANGUAGE_STORAGE_KEY
+      ) {
+        keys.push(key);
+      }
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch {
+    // Storage is unavailable, so there is nothing to remove.
+  }
+}
+
+export function readApiSession(): ApiSession | null {
+  const raw = safeGet(API_SESSION_STORAGE_KEY);
   if (!raw) return null;
 
   try {
@@ -122,23 +216,28 @@ export function readApiSession(): ApiSession | null {
     }
     return session;
   } catch {
-    window.localStorage.removeItem(API_SESSION_STORAGE_KEY);
+    safeRemove(API_SESSION_STORAGE_KEY);
     return null;
   }
 }
 
-export function saveApiSession(session: ApiSession) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(API_SESSION_STORAGE_KEY, JSON.stringify(session));
+/** Returns false when the browser refused to store the session. */
+export function saveApiSession(session: ApiSession): boolean {
+  if (typeof window === "undefined") return false;
+  const saved = safeSet(API_SESSION_STORAGE_KEY, JSON.stringify(session));
   dispatchSessionChange();
+  return saved;
 }
 
 export function saveAuthResponse(response: AuthResponse) {
-  saveApiSession({
+  const saved = saveApiSession({
     user: response.user,
     tokens: response.tokens,
     saved_at: new Date().toISOString(),
   });
+  // Without stored tokens the next page would bounce straight back to the
+  // login screen with no explanation, so say why instead.
+  if (!saved) throw new ForexApiError(0, STORAGE_BLOCKED_MESSAGE);
 }
 
 export function updateStoredApiUser(user: ApiUser) {
@@ -147,13 +246,24 @@ export function updateStoredApiUser(user: ApiUser) {
   saveApiSession({ ...session, user, saved_at: new Date().toISOString() });
 }
 
+/**
+ * Signs this browser out: removes the session and every other per-user key
+ * the app keeps (support requests, trading settings, known and unread
+ * executions, the selected account, legacy demo data). Only the language
+ * preference is kept.
+ */
 export function clearApiSession() {
   if (typeof window === "undefined") return;
-  window.localStorage.removeItem(API_SESSION_STORAGE_KEY);
-  window.localStorage.removeItem("forex-ai-demo-session");
-  window.sessionStorage.removeItem("forex-ai-demo-session");
-  window.localStorage.removeItem("forex-ai-current-user");
+  removeAppKeys(getStorage("local"));
+  removeAppKeys(getStorage("session"));
   dispatchSessionChange();
+}
+
+export function isAuthFailure(error: unknown): error is ForexApiError {
+  return (
+    error instanceof ForexApiError &&
+    (error.status === 401 || error.status === 403)
+  );
 }
 
 function formatError(body: ErrorBody, fallback: string) {
@@ -177,21 +287,75 @@ async function parseResponse<T>(response: Response): Promise<T> {
   return body;
 }
 
-async function publicRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  let response: Response;
+// "read" requests are safe to repeat; "write" requests change data, so a
+// timeout must not suggest that nothing happened. "refresh" is the session
+// refresh, which must outlast the proxy (see REFRESH_TIMEOUT_MS) but loses
+// nothing the user did, so it shows the read message.
+type RequestKind = "read" | "write" | "refresh";
+
+const REQUEST_TIMEOUTS: Record<RequestKind, { ms: number; message: string }> =
+  {
+    read: { ms: READ_TIMEOUT_MS, message: READ_TIMEOUT_MESSAGE },
+    write: { ms: WRITE_TIMEOUT_MS, message: WRITE_TIMEOUT_MESSAGE },
+    refresh: { ms: REFRESH_TIMEOUT_MS, message: READ_TIMEOUT_MESSAGE },
+  };
+
+function requestKindOf(init: RequestInit): RequestKind {
+  const method = (init.method ?? "GET").toUpperCase();
+  return method === "GET" || method === "HEAD" ? "read" : "write";
+}
+
+/**
+ * fetch() with a time limit. A timeout or a network failure becomes
+ * ForexApiError(0). A caller that aborts through its own init.signal gets its
+ * AbortError back unchanged.
+ */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  kind: RequestKind = requestKindOf(init),
+): Promise<Response> {
+  const timeout = REQUEST_TIMEOUTS[kind];
+
+  const controller = new AbortController();
+  const callerSignal = init.signal ?? undefined;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeout.ms);
+  const forwardAbort = () => controller.abort();
+  if (callerSignal?.aborted) controller.abort();
+  else callerSignal?.addEventListener("abort", forwardAbort, { once: true });
+
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...init,
-      headers: { "Content-Type": "application/json", ...init?.headers },
-      credentials: "include",
-      cache: "no-store",
-    });
-  } catch {
-    throw new ForexApiError(
-      0,
-      "Cannot connect to the ForexAI backend.",
-    );
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (timedOut) throw new ForexApiError(0, timeout.message);
+    if (callerSignal?.aborted) throw error;
+    throw new ForexApiError(0, CONNECT_ERROR_MESSAGE);
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener("abort", forwardAbort);
   }
+}
+
+async function publicRequest<T>(
+  path: string,
+  init?: RequestInit,
+  kind?: RequestKind,
+): Promise<T> {
+  const requestInit: RequestInit = {
+    ...init,
+    headers: { "Content-Type": "application/json", ...init?.headers },
+    credentials: "include",
+    cache: "no-store",
+  };
+  const response = await fetchWithTimeout(
+    `${API_BASE_URL}${path}`,
+    requestInit,
+    kind ?? requestKindOf(requestInit),
+  );
   return parseResponse<T>(response);
 }
 
@@ -199,14 +363,20 @@ export async function refreshApiSession(): Promise<ApiSession> {
   const session = readApiSession();
   if (!session) throw new ForexApiError(401, "Your session has expired.");
 
-  const response = await publicRequest<AuthResponse>("/auth/refresh", {
-    method: "POST",
-    body: JSON.stringify(
-      session.tokens.refresh_token
-        ? { refresh_token: session.tokens.refresh_token }
-        : {},
-    ),
-  });
+  // Its own, longer time limit: aborting a refresh the server still completes
+  // would leave this browser with a revoked token (see REFRESH_TIMEOUT_MS).
+  const response = await publicRequest<AuthResponse>(
+    "/auth/refresh",
+    {
+      method: "POST",
+      body: JSON.stringify(
+        session.tokens.refresh_token
+          ? { refresh_token: session.tokens.refresh_token }
+          : {},
+      ),
+    },
+    "refresh",
+  );
 
   const nextSession: ApiSession = {
     user: response.user,
@@ -217,13 +387,77 @@ export async function refreshApiSession(): Promise<ApiSession> {
   return nextSession;
 }
 
-async function getRefreshedSession() {
+/** One refresh at a time per tab: concurrent callers share the same result. */
+export async function getRefreshedSession() {
   if (!refreshPromise) {
     refreshPromise = refreshApiSession().finally(() => {
       refreshPromise = null;
     });
   }
   return refreshPromise;
+}
+
+function readNewerSession(rejectedAccessToken: string) {
+  const session = readApiSession();
+  return session && session.tokens.access_token !== rejectedAccessToken
+    ? session
+    : null;
+}
+
+/**
+ * Returns a session to retry with after the server rejected
+ * `rejectedAccessToken` with 401.
+ *
+ * The stored session is cleared (signing the user out) only when the refresh
+ * itself is refused with 401 or 403 and no other tab has saved a newer
+ * session meanwhile. A network error, timeout, 429 or 5xx during the refresh
+ * is thrown with the session left in place, so a backend hiccup never signs
+ * anyone out.
+ */
+export async function refreshAfterUnauthorized(
+  rejectedAccessToken: string,
+): Promise<ApiSession> {
+  // An earlier refresh, in this tab or another one, may already have saved
+  // a new token; reuse it rather than spending the refresh token again.
+  const alreadyRefreshed = readNewerSession(rejectedAccessToken);
+  if (alreadyRefreshed) return alreadyRefreshed;
+
+  try {
+    return await getRefreshedSession();
+  } catch (error) {
+    if (!isAuthFailure(error)) throw error;
+
+    // Refresh tokens are single use and every tab shares the same cookie,
+    // so this refusal can mean another tab won the race. Its new session
+    // may land a moment later.
+    let sibling = readNewerSession(rejectedAccessToken);
+    if (!sibling && error.status === 401) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, SIBLING_REFRESH_GRACE_MS),
+      );
+      sibling = readNewerSession(rejectedAccessToken);
+    }
+    if (sibling) return sibling;
+
+    clearApiSession();
+    throw error;
+  }
+}
+
+function authorizedInit(
+  init: RequestInit | undefined,
+  accessToken: string,
+): RequestInit {
+  return {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${accessToken}`,
+      ...init?.headers,
+    },
+    credentials: "include",
+    cache: "no-store",
+  };
 }
 
 export async function apiRequest<T>(
@@ -234,43 +468,26 @@ export async function apiRequest<T>(
   const session = readApiSession();
   if (!session) throw new ForexApiError(401, "Please sign in to continue.");
 
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.tokens.access_token}`,
-        ...init?.headers,
-      },
-      credentials: "include",
-      cache: "no-store",
-    });
-  } catch {
-    throw new ForexApiError(0, "Cannot connect to the ForexAI backend.");
+  const url = `${API_BASE_URL}${path}`;
+  const response = await fetchWithTimeout(
+    url,
+    authorizedInit(init, session.tokens.access_token),
+  );
+
+  if (response.status !== 401 || !allowRefresh) {
+    return parseResponse<T>(response);
   }
 
-  if (response.status === 401 && allowRefresh) {
-    try {
-      const refreshed = await getRefreshedSession();
-      const retry = await fetch(`${API_BASE_URL}${path}`, {
-        ...init,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${refreshed.tokens.access_token}`,
-          ...init?.headers,
-        },
-        credentials: "include",
-        cache: "no-store",
-      });
-      return parseResponse<T>(retry);
-    } catch (error) {
-      clearApiSession();
-      throw error;
-    }
-  }
-
-  return parseResponse<T>(response);
+  // Only the refresh step may end the session. Whatever the retried
+  // request returns, data or error, goes back to the caller untouched.
+  const refreshed = await refreshAfterUnauthorized(
+    session.tokens.access_token,
+  );
+  const retry = await fetchWithTimeout(
+    url,
+    authorizedInit(init, refreshed.tokens.access_token),
+  );
+  return parseResponse<T>(retry);
 }
 
 export function registerAccount(input: {
@@ -285,24 +502,35 @@ export function registerAccount(input: {
 }
 
 export function loginAccount(input: { email: string; password: string }) {
-  return publicRequest<AuthResponse>("/auth/login", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  // Safe to repeat after a timeout, so it gets the read timeout and message.
+  return publicRequest<AuthResponse>(
+    "/auth/login",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+    "read",
+  );
 }
 
 export async function logoutAccount() {
   const session = readApiSession();
   if (session) {
     try {
-      await publicRequest<MessageResponse>("/auth/logout", {
-        method: "POST",
-        body: JSON.stringify(
-          session.tokens.refresh_token
-            ? { refresh_token: session.tokens.refresh_token }
-            : {},
-        ),
-      });
+      // The local sign-out below happens either way, so a sleeping backend
+      // should hold it up for the shorter read timeout at most.
+      await publicRequest<MessageResponse>(
+        "/auth/logout",
+        {
+          method: "POST",
+          body: JSON.stringify(
+            session.tokens.refresh_token
+              ? { refresh_token: session.tokens.refresh_token }
+              : {},
+          ),
+        },
+        "read",
+      );
     } catch {
       // Local sign-out still succeeds if the API is temporarily unavailable.
     }

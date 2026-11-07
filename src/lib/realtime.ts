@@ -1,9 +1,9 @@
 "use client";
 
 import {
-  clearApiSession,
+  API_BASE_URL,
   readApiSession,
-  refreshApiSession,
+  refreshAfterUnauthorized,
 } from "@/lib/forex-api";
 
 export const REALTIME_UPDATE_EVENT =
@@ -20,8 +20,17 @@ export type RealtimeUpdate = {
   topics: RealtimeTopic[];
 };
 
+export const ALL_REALTIME_TOPICS: RealtimeTopic[] = [
+  "accounts",
+  "positions",
+  "trades",
+  "analytics",
+  "signals",
+];
+
 type RealtimeHandlers = {
-  onConnected: () => void;
+  /** The server sent its 'ready' event: the stream is really up. */
+  onReady: () => void;
   onDisconnected: () => void;
 };
 
@@ -34,7 +43,21 @@ function dispatchUpdate(update: RealtimeUpdate) {
   );
 }
 
-function parseEventBlock(block: string) {
+/**
+ * Tells every subscriber to reload. The backend only reports changes it sees
+ * while a stream is open, so anything that changed while the app was
+ * disconnected (phone asleep, network switch, backend waking up) has to be
+ * fetched again.
+ */
+export function dispatchRealtimeResync() {
+  if (typeof window === "undefined") return;
+  dispatchUpdate({ topics: [...ALL_REALTIME_TOPICS] });
+}
+
+function parseEventBlock(
+  block: string,
+  handlers: RealtimeHandlers,
+) {
   const lines = block.split("\n");
   let eventName = "message";
   const dataLines: string[] = [];
@@ -48,7 +71,16 @@ function parseEventBlock(block: string) {
     }
   }
 
-  if (!dataLines.length || eventName !== "update") {
+  if (!dataLines.length) {
+    return;
+  }
+
+  if (eventName === "ready") {
+    handlers.onReady();
+    return;
+  }
+
+  if (eventName !== "update") {
     return;
   }
 
@@ -79,7 +111,7 @@ export async function connectRealtimeStream(
   if (!session) return;
 
   const openStream = (accessToken: string) =>
-    fetch("/api/v1/realtime/stream", {
+    fetch(`${API_BASE_URL}/realtime/stream`, {
       headers: {
         Accept: "text/event-stream",
         Authorization: `Bearer ${accessToken}`,
@@ -94,15 +126,16 @@ export async function connectRealtimeStream(
   );
 
   if (response.status === 401) {
-    try {
-      const refreshed = await refreshApiSession();
-      response = await openStream(
-        refreshed.tokens.access_token,
-      );
-    } catch (error) {
-      clearApiSession();
-      throw error;
-    }
+    // Shares the de-duplicated refresh with apiRequest, so the stream and a
+    // page request never spend the same single-use refresh token twice. It
+    // signs the user out only if the refresh itself is refused; aborts and
+    // network errors from either step are rethrown with the session kept.
+    const refreshed = await refreshAfterUnauthorized(
+      session.tokens.access_token,
+    );
+    response = await openStream(
+      refreshed.tokens.access_token,
+    );
   }
 
   if (!response.ok || !response.body) {
@@ -110,8 +143,6 @@ export async function connectRealtimeStream(
       `Realtime connection failed (${response.status}).`,
     );
   }
-
-  handlers.onConnected();
 
   const reader = response.body
     .pipeThrough(new TextDecoderStream())
@@ -131,7 +162,7 @@ export async function connectRealtimeStream(
         buffer = buffer.slice(boundary + 2);
 
         if (block.trim()) {
-          parseEventBlock(block);
+          parseEventBlock(block, handlers);
         }
 
         boundary = buffer.indexOf("\n\n");
