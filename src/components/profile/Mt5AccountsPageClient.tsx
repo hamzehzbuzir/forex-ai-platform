@@ -174,12 +174,14 @@ export default function Mt5AccountsPageClient() {
 
         {connectAvailable === false && data.accounts.length === 0 && !isLoading ? (
           // Settings cannot add an account while the connector is off, so
-          // point to support instead of to a form that would fail.
+          // point to the help page instead of to a form that would fail.
+          // The support form there is saved on this device only, so the copy
+          // must not promise that anyone will reply.
           <a
             href="/profile/support"
             className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#4f8cff]/30 bg-[#4f8cff]/10 text-sm font-semibold text-[#8fb5ff]"
           >
-            <LifeBuoy size={17} /> {t("settingsPage.pilot.contact")}
+            <LifeBuoy size={17} /> {t("settingsPage.pilot.helpLink")}
           </a>
         ) : (
           <button

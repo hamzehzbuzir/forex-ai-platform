@@ -304,9 +304,9 @@ const en: TranslationDictionary = {
 
   // G5 keys
   "settingsPage.pilot.title": "Account connection is handled by our team",
-  "settingsPage.pilot.body": "During the pilot, accounts are connected by the ForexAI team. Contact support to ask about joining.",
-  "settingsPage.pilot.contact": "Contact support",
-  "settingsPage.pilot.reconnectBody": "During the pilot, only the ForexAI team can reconnect this account. Contact support if you need it reconnected.",
+  "settingsPage.pilot.body": "During the pilot, accounts are connected by the ForexAI team. You cannot add your own account here yet.",
+  "settingsPage.pilot.helpLink": "Help and FAQ",
+  "settingsPage.pilot.reconnectBody": "During the pilot, only the ForexAI team can reconnect this account.",
   "settingsPage.load.failedTitle": "Could not load your MT5 accounts",
   "settingsPage.load.failedBody": "Risk settings and the AI switch stay locked until your accounts load, so nothing overwrites your saved limits.",
   "settingsPage.load.retry": "Retry",
@@ -408,6 +408,9 @@ const en: TranslationDictionary = {
   "settingsPage.runner.stoppedToast": "Runner stopped",
   "settingsPage.runner.startFailed": "Could not start the runner.",
   "settingsPage.runner.stopFailed": "Could not stop the runner.",
+  "settingsPage.ai.statusUnknown": "Status unknown until your accounts load",
+  "settingsPage.ai.pauseUnreachable": "Could not reach your accounts, so nothing was paused. Check your connection and try again.",
+  "settingsPage.enable.goldNote": "Two gold (XAUUSD) strategies, gold_1 and gold_2, also trade on demo accounts. Their backtests are small samples, which is not enough evidence of an edge.",
 };
 
 const ar: TranslationDictionary = {
@@ -703,9 +706,9 @@ const ar: TranslationDictionary = {
 
   // G5 keys
   "settingsPage.pilot.title": "ربط الحسابات يتم عبر فريقنا",
-  "settingsPage.pilot.body": "خلال المرحلة التجريبية، يتولّى فريق ForexAI ربط الحسابات. تواصل مع الدعم للاستفسار عن الانضمام.",
-  "settingsPage.pilot.contact": "التواصل مع الدعم",
-  "settingsPage.pilot.reconnectBody": "خلال المرحلة التجريبية، لا يمكن إعادة ربط هذا الحساب إلا عبر فريق ForexAI. تواصل مع الدعم إذا احتجت إلى إعادة ربطه.",
+  "settingsPage.pilot.body": "خلال المرحلة التجريبية، يتولّى فريق ForexAI ربط الحسابات. لا يمكنك إضافة حسابك بنفسك من هنا بعد.",
+  "settingsPage.pilot.helpLink": "المساعدة والأسئلة الشائعة",
+  "settingsPage.pilot.reconnectBody": "خلال المرحلة التجريبية، لا يمكن إعادة ربط هذا الحساب إلا عبر فريق ForexAI.",
   "settingsPage.load.failedTitle": "تعذّر تحميل حسابات MT5 الخاصة بك",
   "settingsPage.load.failedBody": "تبقى إعدادات المخاطر ومفتاح الذكاء الاصطناعي مقفلة حتى يتم تحميل حساباتك، حتى لا يُستبدل شيء بحدودك المحفوظة.",
   "settingsPage.load.retry": "إعادة المحاولة",
@@ -807,6 +810,9 @@ const ar: TranslationDictionary = {
   "settingsPage.runner.stoppedToast": "تم إيقاف الـ Runner",
   "settingsPage.runner.startFailed": "تعذّر تشغيل الـ Runner.",
   "settingsPage.runner.stopFailed": "تعذّر إيقاف الـ Runner.",
+  "settingsPage.ai.statusUnknown": "الحالة غير معروفة حتى يتم تحميل حساباتك",
+  "settingsPage.ai.pauseUnreachable": "تعذّر الوصول إلى حساباتك، لذلك لم يتم إيقاف أي شيء. تحقّق من اتصالك وحاول مرة أخرى.",
+  "settingsPage.enable.goldNote": "تتداول أيضاً استراتيجيتان للذهب (XAUUSD)، هما gold_1 و gold_2، على الحسابات التجريبية. اختباراتهما التاريخية مبنية على عيّنات صغيرة، وهذا ليس دليلاً كافياً على وجود أفضلية.",
 };
 
 const translations: Record<string, TranslationDictionary> = {

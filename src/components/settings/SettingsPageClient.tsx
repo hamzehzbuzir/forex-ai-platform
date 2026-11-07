@@ -87,6 +87,8 @@ const defaultSettings: StoredSettings = {
 const MAXIMUM_OPEN_TRADES_PER_ACCOUNT = 10;
 const RISK_PER_TRADE_RANGE = { min: 0.25, max: 1, step: 0.25 };
 const DAILY_LOSS_RANGE = { min: 1, max: 10, step: 0.5 };
+// Linked as "Help and FAQ" only: its request form is saved on this device,
+// so no copy here may promise that the team will be contacted.
 const SUPPORT_PATH = "/profile/support";
 const ADD_FORM_ID = "settings-add-account-form";
 const RECONNECT_FORM_ID = "settings-reconnect-account-form";
@@ -229,6 +231,11 @@ export default function SettingsPageClient() {
   const anyAiEnabled = aiEnabledCount > 0;
   const aiMixed = anyAiEnabled && aiEnabledCount < accounts.length;
   const controlsDisabled = isLoading || loadError !== null;
+  // The AI state is only known after the latest account load succeeded.
+  // Until then (loading, or a failed load) the page must not claim "paused"
+  // and the Pause button stays usable: pauseAi fetches its own list.
+  const aiStateKnown = !controlsDisabled;
+  const aiConfirmedPaused = aiStateKnown && !anyAiEnabled;
 
   const modalAccount =
     activeModal && "accountId" in activeModal
@@ -570,12 +577,21 @@ export default function SettingsPageClient() {
 
     try {
       let source = accountsData.accounts;
+      let fetched = false;
       try {
         source = (
           await apiRequest<MT5AccountListResponse>("/mt5-accounts")
         ).accounts;
+        fetched = true;
       } catch {
         // Fall back to the last loaded list so pausing still works.
+      }
+
+      // No fresh list and nothing loaded earlier: the accounts are unknown,
+      // so nothing can be paused. Never report "paused" in that case.
+      if (!fetched && source.length === 0) {
+        setAiError(t("settingsPage.ai.pauseUnreachable"));
+        return;
       }
 
       if (source.length === 0) {
@@ -974,15 +990,18 @@ export default function SettingsPageClient() {
             icon={<Bot size={18} />}
             title={t("settings.automatedTrading")}
             subtitle={t("settings.automatedTradingSubtitle")}
-            enabled={anyAiEnabled}
+            enabled={aiStateKnown && anyAiEnabled}
+            unknown={!aiStateKnown}
             disabled={isWorking || controlsDisabled}
             statusText={
-              aiMixed
-                ? fill(t("settingsPage.ai.mixed"), {
-                    on: aiEnabledCount,
-                    total: accounts.length,
-                  })
-                : undefined
+              !aiStateKnown
+                ? t("settingsPage.ai.statusUnknown")
+                : aiMixed
+                  ? fill(t("settingsPage.ai.mixed"), {
+                      on: aiEnabledCount,
+                      total: accounts.length,
+                    })
+                  : undefined
             }
             onToggle={() =>
               void (anyAiEnabled ? pauseAi() : requestEnableAi())
@@ -991,11 +1010,11 @@ export default function SettingsPageClient() {
           <button
             type="button"
             onClick={() => void pauseAi()}
-            disabled={!anyAiEnabled || isWorking}
+            disabled={aiConfirmedPaused || isWorking}
             className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ffad32]/30 bg-[#ffad32]/10 text-sm font-semibold text-[#ffad32] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Pause size={17} />
-            {anyAiEnabled ? t("settings.pauseAi") : t("settings.aiPaused")}
+            {aiConfirmedPaused ? t("settings.aiPaused") : t("settings.pauseAi")}
           </button>
           {aiError && (
             <div
@@ -1593,6 +1612,7 @@ export default function SettingsPageClient() {
               <AlertTriangle size={17} className="mt-0.5 shrink-0 text-[#ffad32]" />
               <div className="space-y-1 text-xs leading-5 text-[#ffd59a]">
                 <p className="font-semibold">{t("settingsPage.enable.honest")}</p>
+                <p>{t("settingsPage.enable.goldNote")}</p>
                 <p>{t("settingsPage.enable.noGuarantee")}</p>
                 <p>{t("settingsPage.enable.workerNote")}</p>
               </div>
@@ -1688,7 +1708,7 @@ function PilotConnectNotice({
         href={SUPPORT_PATH}
         className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#4f8cff]/30 bg-[#4f8cff]/10 text-sm font-semibold text-[#8fb5ff]"
       >
-        <LifeBuoy size={16} /> {t("settingsPage.pilot.contact")}
+        <LifeBuoy size={16} /> {t("settingsPage.pilot.helpLink")}
       </a>
     </div>
   );
@@ -1699,6 +1719,7 @@ function SettingToggle({
   title,
   subtitle,
   enabled,
+  unknown = false,
   disabled = false,
   statusText,
   onToggle,
@@ -1707,12 +1728,16 @@ function SettingToggle({
   title: string;
   subtitle: string;
   enabled: boolean;
+  // The real state is not known yet: the knob sits in the middle instead
+  // of showing OFF, and statusText says why.
+  unknown?: boolean;
   disabled?: boolean;
   statusText?: string;
   onToggle: () => void;
 }) {
   const titleId = useId();
   const subtitleId = useId();
+  const statusId = useId();
 
   return (
     <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-[#091323] p-3">
@@ -1728,7 +1753,10 @@ function SettingToggle({
             {subtitle}
           </p>
           {statusText && (
-            <span className="mt-1.5 inline-block rounded-full border border-[#ffad32]/30 bg-[#ffad32]/10 px-2 py-0.5 text-[9px] font-bold text-[#ffad32]">
+            <span
+              id={statusId}
+              className="mt-1.5 inline-block rounded-full border border-[#ffad32]/30 bg-[#ffad32]/10 px-2 py-0.5 text-[9px] font-bold text-[#ffad32]"
+            >
               {statusText}
             </span>
           )}
@@ -1739,7 +1767,7 @@ function SettingToggle({
         role="switch"
         aria-checked={enabled}
         aria-labelledby={titleId}
-        aria-describedby={subtitleId}
+        aria-describedby={statusText ? `${subtitleId} ${statusId}` : subtitleId}
         disabled={disabled}
         onClick={onToggle}
         className={`relative h-7 w-12 shrink-0 rounded-full disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -1748,7 +1776,7 @@ function SettingToggle({
       >
         <span
           className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-all ${
-            enabled ? "left-6" : "left-1"
+            unknown ? "left-3.5" : enabled ? "left-6" : "left-1"
           }`}
         />
       </button>
