@@ -14,6 +14,11 @@ import {
 } from "lucide-react";
 
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
+import {
+  formatSyncTime,
+  getAccountFreshness,
+  useNow,
+} from "@/lib/freshness";
 
 type Tone =
   | "profit"
@@ -65,12 +70,14 @@ function MetricCard({
   title,
   value,
   description,
+  descriptionClass = "text-[#8294af]",
   tone,
   icon,
 }: {
   title: string;
   value: string;
   description: string;
+  descriptionClass?: string;
   tone: Tone;
   icon: ReactNode;
 }) {
@@ -92,7 +99,7 @@ function MetricCard({
         {value}
       </p>
 
-      <p className="mt-1 text-xs leading-5 text-[#8294af]">
+      <p className={`mt-1 text-xs leading-5 ${descriptionClass}`}>
         {description}
       </p>
     </article>
@@ -101,7 +108,8 @@ function MetricCard({
 
 export default function MetricsGrid() {
   const { selectedAccount } = useSelectedAccount();
-  const { t } = useLocalization();
+  const { t, locale } = useLocalization();
+  const now = useNow();
 
   const currency =
     selectedAccount?.currency ?? null;
@@ -118,15 +126,34 @@ export default function MetricsGrid() {
           ? "loss"
           : "blue";
 
+  // Balance, equity and floating P/L are a stored MT5 snapshot, not a live
+  // feed, so say when it was taken and turn the line amber once it is old.
+  const syncTime = formatSyncTime(
+    selectedAccount?.last_synced_at ?? null,
+    locale,
+    now,
+  );
+
+  const snapshotDescription = syncTime
+    ? t("status.asOf").replace("{time}", syncTime)
+    : t("status.noSnapshot");
+
+  const snapshotDescriptionClass =
+    selectedAccount &&
+    getAccountFreshness(selectedAccount, now) !== "live"
+      ? "text-[#ffad32]"
+      : "text-[#8294af]";
+
   return (
     <section className="grid grid-cols-2 gap-3">
       <MetricCard
-        title="Floating P/L"
+        title={t("metrics.floatingPl")}
         value={formatMoney(
           selectedAccount?.profit ?? null,
           currency,
         )}
-        description="Current MT5 floating profit/loss"
+        description={snapshotDescription}
+        descriptionClass={snapshotDescriptionClass}
         tone={profitTone}
         icon={
           profit !== null && profit < 0
@@ -141,18 +168,20 @@ export default function MetricsGrid() {
           selectedAccount?.balance ?? null,
           currency,
         )}
-        description={t("metrics.balanceDesc")}
+        description={snapshotDescription}
+        descriptionClass={snapshotDescriptionClass}
         tone="blue"
         icon={<CircleDollarSign size={17} />}
       />
 
       <MetricCard
-        title="Equity"
+        title={t("dashboard.equity")}
         value={formatMoney(
           selectedAccount?.equity ?? null,
           currency,
         )}
-        description={t("metrics.equityDesc")}
+        description={snapshotDescription}
+        descriptionClass={snapshotDescriptionClass}
         tone="profit"
         icon={<WalletCards size={17} />}
       />
