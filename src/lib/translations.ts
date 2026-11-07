@@ -22,28 +22,19 @@ const en: TranslationDictionary = {
   "settings.language": "Language",
   "settings.deviceLanguage": "Use device language",
 
-  "dashboard.subtitle": "AI trading is active and monitoring the market.",
   "dashboard.refresh": "Refresh dashboard",
   "dashboard.aiActive": "AI Active",
-  "dashboard.lastAnalysis": "Last market analysis: 2 minutes ago",
 
   "dashboard.totalPnl": "Total P&L",
-  "dashboard.totalPnlDesc": "+3.42% from yesterday",
-
-  "dashboard.aiWinRate": "AI Win Rate",
-  "dashboard.aiWinRateDesc": "59 of 80 trades profitable",
 
   "dashboard.totalEquity": "Total Equity",
   "dashboard.totalEquityDesc": "Connected trading account",
 
   "dashboard.currentDrawdown": "Current Drawdown",
-  "dashboard.currentDrawdownDesc": "Maximum limit: 10%",
+  "dashboard.currentDrawdownDesc": "Decline from the highest recorded balance",
 
   "dashboard.openPositions": "Open Positions",
-  "dashboard.openPositionsDesc": "2 long ? 2 short",
-
-  "dashboard.aiConfidence": "AI Confidence",
-  "dashboard.aiConfidenceDesc": "Above the 70% threshold",
+  "dashboard.openPositionsDesc": "Long and short positions",
 
   "dashboard.open": "Open",
   "dashboard.viewAll": "View all",
@@ -52,7 +43,7 @@ const en: TranslationDictionary = {
   "dashboard.strategy": "Strategy",
   "dashboard.long": "LONG",
   "dashboard.short": "SHORT",
-  "dashboard.confidenceDisclaimer": "AI confidence score ? not a guaranteed win rate.",
+  "dashboard.confidenceDisclaimer": "The confidence score is a rule-based observation, not a prediction or a win rate.",
 
   "dashboard.equityCurve": "Equity Curve",
   "dashboard.days30": "30D",
@@ -84,7 +75,7 @@ const en: TranslationDictionary = {
   "analytics.tradingCostsDescription": "Commission, swap and fees",
   "analytics.winningProfit": "Winning profit",
   "analytics.losingProfit": "Losing profit",
-  "analytics.realHistory": "Real MT5 performance",
+  "analytics.realHistory": "MT5 account history",
   "analytics.realHistoryDescription": "Calculated only from reconstructed closed MT5 trades.",
   "analytics.noHistory": "No closed trades yet",
   "analytics.noHistoryDescription": "Analytics will appear after the selected MT5 account has completed trades.",
@@ -119,8 +110,7 @@ const en: TranslationDictionary = {
   "settings.securityNote": "Account numbers are encrypted by the backend. MT5 passwords are used only for connection requests and are never stored.",
   "settings.aiControls": "AI Trading Controls",
   "settings.automatedTrading": "Automated trading",
-  "settings.automatedTradingSubtitle": "Durable PostgreSQL safety switch for automated DEMO execution. Live execution remains disabled.",
-  "settings.minimumConfidence": "Minimum AI confidence",
+  "settings.automatedTradingSubtitle": "Safety switch for automated DEMO trading, saved to your account. Live execution remains disabled.",
   "settings.pauseAi": "Pause AI temporarily",
   "settings.aiPaused": "AI trading is paused",
   "settings.riskManagement": "Risk Management",
@@ -128,7 +118,7 @@ const en: TranslationDictionary = {
   "settings.dailyLossLimit": "Daily loss limit",
   "settings.maxOpenTrades": "Maximum open trades",
   "settings.concurrentTradeRule": "Every plan can choose 1–10 simultaneous open AI trades per account. Subscription level changes AI account capacity, not this trade limit.",
-  "settings.riskLimitsEnforced": "These limits are stored in PostgreSQL and checked again against live MT5 data before every order. The daily limit resets at 00:00 UTC.",
+  "settings.riskLimitsEnforced": "These limits are saved to your account and checked before every order. The daily loss limit counts only realized losses from closed trades and resets at 00:00 UTC.",
   "settings.goldMinimumRule": "Gold is blocked unless the live USD balance and equity are both at least $200.",
   "settings.notifications": "Trading notifications",
   "settings.notificationsSubtitle": "Signals, executed trades, and risk alerts.",
@@ -181,7 +171,7 @@ const en: TranslationDictionary = {
   "profile.legalRiskSubtitle": "Terms, privacy, platform role, and trading-risk notice.",
   "profile.deleteAccount": "Delete Account",
   "profile.deleteSubtitle": "Permanently remove your user and linked data.",
-  "profile.securityNotice": "Your profile is stored securely in PostgreSQL. ForexAI is not a broker and does not hold client funds.",
+  "profile.securityNotice": "Your profile is stored securely on our servers. ForexAI is not a broker and does not hold client funds.",
   "profile.installApp": "Install the phone app",
   "profile.installAppSubtitle": "Add ForexAI to your Android or iPhone home screen.",
   "trades.title": "Trades",
@@ -255,13 +245,13 @@ const en: TranslationDictionary = {
   "ai.selectAccount": "Select an MT5 account to view live AI activity.",
   "ai.loadFailed": "Could not load AI activity.",
   "ai.noActivity": "No real AI activity yet",
-  "ai.waitingFirst": "The AI is connected and waiting for its first runtime decision.",
+  "ai.waitingFirst": "No decisions have been recorded for this account yet.",
   "ai.executedClosed": "executed",
   "ai.closed": "closed",
   "ai.whyNoTrade": "Why signals didn't trade",
   "metrics.balance": "Balance",
-  "metrics.balanceDesc": "Current MT5 account balance",
-  "metrics.equityDesc": "Current MT5 account equity",
+  "metrics.balanceDesc": "As of the last sync",
+  "metrics.equityDesc": "As of the last sync",
   "metrics.freeMargin": "Free Margin",
   "metrics.freeMarginDesc": "Available margin from MT5",
   "metrics.openPositions": "Open Positions",
@@ -301,6 +291,11 @@ const en: TranslationDictionary = {
   "trade.breakEven": "BREAK EVEN",
   "trade.notSynced": "Not synced",
   "trade.refresh": "Refresh trades",
+  // G7 keys
+  "trades.managementAction.REVERSAL_SWING_BREAK_RSI_CONFIRMED": "Closed early on reversal: price broke the recent swing high/low and RSI confirmed",
+  "trades.managementAction.REVERSAL_VOLATILITY_SPIKE": "Closed early on reversal: sudden volatility spike against the trade",
+  "analytics.completedTrades.one": "completed trade",
+  "analytics.completedTrades.other": "completed trades",
 };
 
 const ar: TranslationDictionary = {
@@ -340,19 +335,19 @@ const ar: TranslationDictionary = {
   "analytics.averageWinDescription": "متوسط الربح لكل صفقة رابحة",
   "analytics.averageLoss": "متوسط الخسارة",
   "analytics.averageLossDescription": "متوسط الخسارة لكل صفقة خاسرة",
-  "analytics.totalTrades": "?????? ???????",
-  "analytics.winningTrades": "??????? ???????",
-  "analytics.losingTrades": "??????? ???????",
-  "analytics.breakEven": "?????",
-  "analytics.tradingCosts": "?????? ???????",
-  "analytics.tradingCostsDescription": "???????? ??????? ???????",
-  "analytics.winningProfit": "????? ??????? ???????",
-  "analytics.losingProfit": "????? ??????? ???????",
-  "analytics.realHistory": "???? MT5 ???????",
-  "analytics.realHistoryDescription": "????? ??? ?? ????? MT5 ??????? ????????.",
-  "analytics.noHistory": "?? ???? ????? ????? ???",
-  "analytics.noHistoryDescription": "????? ????????? ??? ????? ????? ??? ???? MT5 ??????.",
-  "analytics.refresh": "????? ?????????",
+  "analytics.totalTrades": "إجمالي الصفقات",
+  "analytics.winningTrades": "الصفقات الرابحة",
+  "analytics.losingTrades": "الصفقات الخاسرة",
+  "analytics.breakEven": "التعادل",
+  "analytics.tradingCosts": "تكاليف التداول",
+  "analytics.tradingCostsDescription": "العمولة والسواب والرسوم",
+  "analytics.winningProfit": "أرباح الصفقات الرابحة",
+  "analytics.losingProfit": "خسائر الصفقات الخاسرة",
+  "analytics.realHistory": "سجل حساب MT5",
+  "analytics.realHistoryDescription": "تُحسب فقط من صفقات MT5 المغلقة.",
+  "analytics.noHistory": "لا توجد صفقات مغلقة بعد",
+  "analytics.noHistoryDescription": "ستظهر التحليلات بعد إغلاق صفقات في الحساب المختار.",
+  "analytics.refresh": "تحديث التحليلات",
   "analytics.dailyPnl": "الربح والخسارة اليومية",
   "analytics.dailyPnlDescription": "الربح والخسارة لأحدث أيام التداول.",
   "analytics.last7Days": "آخر 7 أيام",
@@ -370,22 +365,15 @@ const ar: TranslationDictionary = {
   "analytics.disclaimerTitle": "النتائج التاريخية ليست ضمانًا",
   "analytics.disclaimerText": "نسبة الفوز وعامل الربح وأداء الحساب السابق لا تضمن نتائج التداول المستقبلية.",
 
-  "dashboard.subtitle": "التداول بالذكاء الاصطناعي نشط ويراقب السوق.",
   "dashboard.refresh": "تحديث لوحة التداول",
   "dashboard.aiActive": "الذكاء الاصطناعي نشط",
-  "dashboard.lastAnalysis": "آخر تحليل للسوق: قبل دقيقتين",
   "dashboard.totalPnl": "إجمالي الربح والخسارة",
-  "dashboard.totalPnlDesc": "+3.42% منذ الأمس",
-  "dashboard.aiWinRate": "نسبة فوز الذكاء الاصطناعي",
-  "dashboard.aiWinRateDesc": "59 صفقة رابحة من أصل 80",
   "dashboard.totalEquity": "إجمالي حقوق الحساب",
   "dashboard.totalEquityDesc": "حساب التداول المتصل",
   "dashboard.currentDrawdown": "التراجع الحالي",
-  "dashboard.currentDrawdownDesc": "الحد الأقصى: 10%",
+  "dashboard.currentDrawdownDesc": "الانخفاض عن أعلى رصيد مسجَّل",
   "dashboard.openPositions": "الصفقات المفتوحة",
-  "dashboard.openPositionsDesc": "2 شراء · 2 بيع",
-  "dashboard.aiConfidence": "ثقة الذكاء الاصطناعي",
-  "dashboard.aiConfidenceDesc": "أعلى من الحد المطلوب 70%",
+  "dashboard.openPositionsDesc": "صفقات الشراء والبيع",
   "dashboard.open": "مفتوحة",
   "dashboard.viewAll": "عرض الكل",
   "dashboard.entry": "سعر الدخول",
@@ -393,7 +381,7 @@ const ar: TranslationDictionary = {
   "dashboard.strategy": "الاستراتيجية",
   "dashboard.long": "شراء",
   "dashboard.short": "بيع",
-  "dashboard.confidenceDisclaimer": "درجة ثقة الذكاء الاصطناعي وليست نسبة فوز مضمونة.",
+  "dashboard.confidenceDisclaimer": "درجة الثقة ملاحظة مبنية على قواعد ثابتة، وليست توقعًا ولا نسبة فوز.",
   "dashboard.equityCurve": "منحنى حقوق الحساب",
   "dashboard.days30": "30 يوم",
   "dashboard.months3": "3 أشهر",
@@ -414,8 +402,7 @@ const ar: TranslationDictionary = {
   "settings.securityNote": "يتم تشفير أرقام الحسابات. كلمات مرور MT5 تستخدم للاتصال فقط ولا يتم تخزينها.",
   "settings.aiControls": "إعدادات تداول الذكاء الاصطناعي",
   "settings.automatedTrading": "التداول الآلي",
-  "settings.automatedTradingSubtitle": "مفتاح أمان محفوظ في PostgreSQL لتشغيل تداول DEMO الآلي. التنفيذ الحقيقي ما زال معطلاً.",
-  "settings.minimumConfidence": "الحد الأدنى لثقة الذكاء الاصطناعي",
+  "settings.automatedTradingSubtitle": "مفتاح أمان محفوظ في حسابك لتشغيل تداول DEMO الآلي. التنفيذ الحقيقي ما زال معطلاً.",
   "settings.pauseAi": "إيقاف الذكاء الاصطناعي مؤقتاً",
   "settings.aiPaused": "تداول الذكاء الاصطناعي متوقف",
   "settings.riskManagement": "إدارة المخاطر",
@@ -423,7 +410,7 @@ const ar: TranslationDictionary = {
   "settings.dailyLossLimit": "حد الخسارة اليومي",
   "settings.maxOpenTrades": "الحد الأقصى للصفقات المفتوحة",
   "settings.concurrentTradeRule": "كل اشتراك يتيح اختيار من 1 إلى 10 صفقات AI مفتوحة في الوقت نفسه لكل حساب. الاشتراك يغيّر عدد حسابات AI وليس حد الصفقات.",
-  "settings.riskLimitsEnforced": "تُحفظ هذه الحدود في PostgreSQL ويعاد فحصها ببيانات MT5 الحية قبل كل أمر. يُصفّر الحد اليومي عند 00:00 بتوقيت UTC.",
+  "settings.riskLimitsEnforced": "تُحفظ هذه الحدود في حسابك ويُعاد فحصها قبل كل أمر. يحتسب حد الخسارة اليومي الخسائر المحققة من الصفقات المغلقة فقط، ويُصفَّر عند 00:00 بتوقيت UTC.",
   "settings.goldMinimumRule": "يُمنع تداول الذهب ما لم يكن الرصيد وحقوق الحساب بالدولار 200$ على الأقل لكل منهما.",
   "settings.notifications": "إشعارات التداول",
   "settings.notificationsSubtitle": "الإشارات والصفقات المنفذة وتنبيهات المخاطر.",
@@ -476,7 +463,7 @@ const ar: TranslationDictionary = {
   "profile.legalRiskSubtitle": "الشروط والخصوصية ودور المنصة وتنبيهات مخاطر التداول.",
   "profile.deleteAccount": "حذف الحساب",
   "profile.deleteSubtitle": "حذف المستخدم والبيانات المرتبطة به نهائياً.",
-  "profile.securityNotice": "يتم حفظ ملفك بشكل آمن في PostgreSQL. ForexAI ليست وسيطاً مالياً ولا تحتفظ بأموال العملاء.",
+  "profile.securityNotice": "يتم حفظ ملفك بشكل آمن على خوادمنا. ForexAI ليست وسيطاً مالياً ولا تحتفظ بأموال العملاء.",
   "profile.installApp": "تثبيت تطبيق الهاتف",
   "profile.installAppSubtitle": "أضف ForexAI إلى الشاشة الرئيسية على Android أو iPhone.",
   "trades.title": "\u0627\u0644\u0635\u0641\u0642\u0627\u062a",
@@ -547,33 +534,33 @@ const ar: TranslationDictionary = {
   "ai.selectAccount": "اختر حساب MT5 لعرض نشاط الذكاء الاصطناعي المباشر.",
   "ai.loadFailed": "تعذّر تحميل نشاط الذكاء الاصطناعي.",
   "ai.noActivity": "لا يوجد نشاط فعلي بعد",
-  "ai.waitingFirst": "الذكاء الاصطناعي متصل وينتظر أول قرار تشغيلي.",
+  "ai.waitingFirst": "لم تُسجَّل أي قرارات لهذا الحساب بعد.",
   "ai.executedClosed": "نُفّذت",
   "ai.closed": "أُغلقت",
-  "ai.whyNoTrade": "ليش الإشارات ما تداولت",
+  "ai.whyNoTrade": "لماذا لم تُنفَّذ الإشارات؟",
   "metrics.balance": "الرصيد",
-  "metrics.balanceDesc": "رصيد حساب MT5 الحالي",
-  "metrics.equityDesc": "حقوق ملكية حساب MT5 الحالية",
+  "metrics.balanceDesc": "حسب آخر مزامنة",
+  "metrics.equityDesc": "حسب آخر مزامنة",
   "metrics.freeMargin": "الهامش الحر",
   "metrics.freeMarginDesc": "الهامش المتاح من MT5",
   "metrics.openPositions": "الصفقات المفتوحة",
   "metrics.pendingOrders": "الأوامر المعلّقة",
   "metrics.snapshotCount": "آخر عدد من لقطة MT5",
-  "diag.title": "ليش ما تداول",
+  "diag.title": "لماذا لم تُنفَّذ الإشارات؟",
   "diag.subtitle": "كل إشارة أنتجها المحرك، وأي فحص أوقفها.",
   "diag.refresh": "تحديث",
   "diag.selectAccount": "اختر حساب MT5 لعرض سجل إشاراته.",
   "diag.loadFailed": "تعذّر تحميل سجل الإشارات.",
   "diag.empty": "لا توجد إشارات مسجّلة بعد. التسجيل يبدأ عندما تنتج استراتيجية معتمدة إشارة — الاستراتيجيات قيد البحث لا تصل لهذه المرحلة، فالقائمة الفارغة طبيعية بعد إعادة التشغيل.",
   "diag.signals": "الإشارات",
-  "diag.traded": "تداولت",
+  "diag.traded": "نُفِّذت",
   "diag.stopped": "توقفت",
   "diag.topBlocker": "السبب الأكثر تكراراً",
   "diag.ofSignals": "من",
-  "diag.whereStop": "وين بتتوقف الإشارات",
+  "diag.whereStop": "أين تتوقف الإشارات",
   "diag.recent": "آخر الإشارات",
   "diag.noMatch": "لا توجد إشارات تطابق هذا الفلتر.",
-  "outcome.ACCEPTED": "تداولت",
+  "outcome.ACCEPTED": "نُفِّذت",
   "outcome.REGIME": "حالة السوق غير مناسبة",
   "outcome.ZONE_DISTANCE": "السعر ابتعد عن المنطقة",
   "outcome.PRECISION_PLAN": "لا يوجد وقف/هدف صالح",
@@ -593,6 +580,15 @@ const ar: TranslationDictionary = {
   "trade.breakEven": "تعادل",
   "trade.notSynced": "غير متزامنة",
   "trade.refresh": "تحديث الصفقات",
+  // G7 keys
+  "trades.managementAction.REVERSAL_SWING_BREAK_RSI_CONFIRMED": "أُغلقت مبكرًا بسبب انعكاس: كسر السعر آخر قمة أو قاع وأكّد مؤشر RSI ذلك",
+  "trades.managementAction.REVERSAL_VOLATILITY_SPIKE": "أُغلقت مبكرًا بسبب انعكاس: تقلّب مفاجئ عكس اتجاه الصفقة",
+  "analytics.completedTrades.zero": "صفقة مكتملة",
+  "analytics.completedTrades.one": "صفقة مكتملة",
+  "analytics.completedTrades.two": "صفقتان مكتملتان",
+  "analytics.completedTrades.few": "صفقات مكتملة",
+  "analytics.completedTrades.many": "صفقة مكتملة",
+  "analytics.completedTrades.other": "صفقة مكتملة",
 };
 
 const translations: Record<string, TranslationDictionary> = {
@@ -600,15 +596,69 @@ const translations: Record<string, TranslationDictionary> = {
   ar,
 };
 
+function languageOf(locale: string): string {
+  return locale.split("-")[0].toLowerCase();
+}
+
 export function translate(
   locale: string,
   key: string
 ): string {
-  const language = locale.split("-")[0].toLowerCase();
+  return tOptional(locale, key) ?? key;
+}
+
+/**
+ * Like translate(), but returns undefined when neither the requested
+ * language nor English has the key, so callers can fall back to their
+ * own label instead of showing the raw key.
+ */
+export function tOptional(
+  locale: string,
+  key: string
+): string | undefined {
+  const language = languageOf(locale);
 
   return (
     translations[language]?.[key] ??
-    translations.en[key] ??
-    key
+    translations.en[key]
+  );
+}
+
+const pluralRulesCache = new Map<string, Intl.PluralRules>();
+
+function pluralCategory(
+  language: string,
+  count: number
+): string {
+  let rules = pluralRulesCache.get(language);
+
+  if (!rules) {
+    rules = new Intl.PluralRules(language);
+    pluralRulesCache.set(language, rules);
+  }
+
+  return rules.select(count);
+}
+
+/**
+ * Count-aware label: picks "<key>.<category>" using Intl.PluralRules
+ * (Arabic has zero, one, two, few, many and other), then "<key>.other",
+ * then the plain "<key>". Returns the word only, without the number,
+ * e.g. `${count} ${tPlural(locale, "analytics.completedTrades", count)}`.
+ */
+export function tPlural(
+  locale: string,
+  key: string,
+  count: number
+): string {
+  const language = translations[languageOf(locale)]
+    ? languageOf(locale)
+    : "en";
+  const category = pluralCategory(language, count);
+
+  return (
+    tOptional(language, `${key}.${category}`) ??
+    tOptional(language, `${key}.other`) ??
+    translate(language, key)
   );
 }

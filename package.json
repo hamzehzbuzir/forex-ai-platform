@@ -12,7 +12,8 @@
     "build:sites": "vinext build",
     "start": "next start",
     "start:sites": "vinext start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "check:i18n": "node scripts/check-translations.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.28.0",
