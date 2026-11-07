@@ -54,6 +54,8 @@ backend/data/news/economic_calendar.json
 backend/data/runner_heartbeat/
 backend/logs/
 backend/data/history/
+# Dukascopy re-validation outputs (scripts/validate_on_dukascopy.py, --source dukascopy runs)
+backend/data/validation/
 *.log
 
 # local safety backups and generated review snapshots

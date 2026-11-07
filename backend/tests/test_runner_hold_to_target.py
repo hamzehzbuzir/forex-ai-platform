@@ -216,7 +216,25 @@ def test_carry_explanation_says_the_trade_is_held_to_its_levels(runner):
     assert "until it reaches this target or its stop-loss" in explanation["tp_reason"]
 
 
-def test_other_own_plan_explanations_mention_break_even_and_early_exit(runner):
+def _approve_for_test(monkeypatch, name):
+    # These tests cover own-plan mechanics, not approval: gold_1 and
+    # gold_2_zero_reversal were retired 2026-11-07 (Gate A), so approve
+    # them here only to reach the plan code.
+    from app.services.subscription_entitlements import (
+        STRATEGY_ENTITLEMENTS,
+        StrategyEntitlement,
+        SubscriptionPlan,
+    )
+
+    monkeypatch.setitem(
+        STRATEGY_ENTITLEMENTS,
+        name,
+        StrategyEntitlement(SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"),
+    )
+
+
+def test_other_own_plan_explanations_mention_break_even_and_early_exit(runner, monkeypatch):
+    _approve_for_test(monkeypatch, "gold_1")
     sink: list[dict] = []
     candidate = runner.build_candidate(
         batch=_gold_batch(),

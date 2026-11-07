@@ -21,6 +21,15 @@ gold_supply_demand.py) - full M1 history back to bar 0 is never
 needed. So this adapter trims the M1 window to a bounded tail before
 calling the real strategy, which is behaviourally identical for
 gold_1 and turns the M1 side back into O(1) per step.
+
+Dukascopy history instead of MT5 (same flags, adapter and engine; only the
+candles change; trades CSV goes to backend/data/validation/reference_gold_1/):
+  python scripts/backtest_gold_1.py --source dukascopy --start 2021-01-01 --end 2022-01-01
+  python scripts/backtest_gold_1.py --zero-reversal --source dukascopy --start 2021-01-01 --end 2022-01-01
+This reference path is slow on M1 (~4-5 ms per bar: the full-window
+validate_data and the per-bar H4 structure recompute); for multi-year runs
+use scripts/validate_on_dukascopy.py, whose adapter is proven decision-for-
+decision identical to this one and runs year chunks in parallel.
 """
 
 from __future__ import annotations
@@ -28,11 +37,15 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import MetaTrader5 as mt5
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from history_source import get_frames, output_dir, parse_source_args
 
 from ai_trading_engine.backtest.engine import BacktestConfig, BacktestEngine
 from ai_trading_engine.backtest.metrics import compute_performance
@@ -95,9 +108,16 @@ def _apply_bar_override() -> None:
             M1_COUNT = int(arg.split("=", 1)[1])
 
 
-def main():
-    _apply_bar_override()
-    import sys as _sys
+def strategy_options(argv) -> tuple[type, dict, dict]:
+    """(strategy class, strategy kwargs, BacktestConfig kwargs) for the flags in argv.
+
+    Exactly the flag handling main() has always done, factored out so the
+    Dukascopy validation harness (scripts/validate_on_dukascopy.py) gets the
+    identical strategy and engine configuration from the same flags instead
+    of a copy of them. `_sys` stands in for the sys module the flag checks
+    below were written against.
+    """
+    _sys = SimpleNamespace(argv=list(argv))
     strategy_kwargs = {}
     strategy_cls = Gold1SupplyDemand
     if "--zero-reversal" in _sys.argv:
@@ -212,18 +232,6 @@ def main():
         strategy_kwargs["require_mtf_alignment"] = True
         strategy_kwargs.setdefault("proximal_fraction", 0.65)
 
-    if not mt5.initialize():
-        raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}")
-    try:
-        mt5.symbol_select(SYMBOL, True)
-        m1 = rates_to_frame(mt5.copy_rates_from_pos(SYMBOL, mt5.TIMEFRAME_M1, 0, M1_COUNT))
-        h4 = rates_to_frame(mt5.copy_rates_from_pos(SYMBOL, mt5.TIMEFRAME_H4, 0, H4_COUNT))
-    finally:
-        mt5.shutdown()
-
-    print(f"XAUUSD M1 - {len(m1):,} candles ({m1.index[0]} -> {m1.index[-1]})")
-    print(f"XAUUSD H4 - {len(h4):,} candles ({h4.index[0]} -> {h4.index[-1]})")
-
     config_kwargs = dict(
         initial_balance=3_000.0,
         spread_pips=2.0,
@@ -244,13 +252,52 @@ def main():
         # and never let a stalling position ride past 2 M1 bars.
         config_kwargs["early_exit_r_multiple"] = 1.0
         config_kwargs["max_hold_bars"] = 2
+    return strategy_cls, strategy_kwargs, config_kwargs
+
+
+def load_frames(source: str = "mt5", start=None, end=None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(M1, H4) frames. MT5: the last M1_COUNT/H4_COUNT bars, as always.
+
+    Dukascopy: M1 for [start, end) plus a short warm-up tail, and H4 from
+    H4_COUNT bars before start - the same amount of structure context the
+    MT5 run gets at its own first bar.
+    """
+    if source == "dukascopy":
+        frames = get_frames(
+            SYMBOL, ["M1", "H4"], start, end,
+            warmup_bars={"M1": M1_TAIL_WINDOW + 100, "H4": H4_COUNT},
+        )
+        return frames["M1"], frames["H4"]
+    if not mt5.initialize():
+        raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}")
+    try:
+        mt5.symbol_select(SYMBOL, True)
+        m1 = rates_to_frame(mt5.copy_rates_from_pos(SYMBOL, mt5.TIMEFRAME_M1, 0, M1_COUNT))
+        h4 = rates_to_frame(mt5.copy_rates_from_pos(SYMBOL, mt5.TIMEFRAME_H4, 0, H4_COUNT))
+    finally:
+        mt5.shutdown()
+    return m1, h4
+
+
+def main():
+    _apply_bar_override()
+    import sys as _sys
+    source, start, end = parse_source_args(_sys.argv[1:])
+    strategy_cls, strategy_kwargs, config_kwargs = strategy_options(_sys.argv)
+
+    m1, h4 = load_frames(source, start, end)
+    print(f"XAUUSD M1 - {len(m1):,} candles ({m1.index[0]} -> {m1.index[-1]}) [{source}]")
+    print(f"XAUUSD H4 - {len(h4):,} candles ({h4.index[0]} -> {h4.index[-1]})")
+
     config = BacktestConfig(**config_kwargs)
 
     strategy = Gold1MTFBacktest(h4, strategy_cls=strategy_cls, **strategy_kwargs)
     engine = BacktestEngine(config)
 
     started = time.perf_counter()
-    result = engine.run(m1, strategy, SYMBOL)
+    # Dukascopy frames carry warm-up bars before --start; trade only from it.
+    trade_start = start if source == "dukascopy" else None
+    result = engine.run(m1, strategy, SYMBOL, trade_start_time=trade_start)
     elapsed = time.perf_counter() - started
 
     trades = result["trades"]
@@ -302,6 +349,10 @@ def main():
         if strategy_kwargs.get("require_mtf_alignment"):
             suffix += "_mtf_align"
         out_path = Path(__file__).resolve().parent / f"gold_1_backtest_trades{suffix}.csv"
+        if source == "dukascopy":
+            out_path = output_dir("reference_gold_1") / (
+                f"gold_1_backtest_trades{suffix}_dukascopy_{start:%Y%m%d}_{end:%Y%m%d}.csv"
+            )
         trades.to_csv(out_path)
         print(f"\nTrades written to {out_path}")
 
