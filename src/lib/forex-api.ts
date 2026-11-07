@@ -103,6 +103,18 @@ export const API_BASE_URL =
 // gives up. Writes get longer, because aborting one does not undo it.
 const READ_TIMEOUT_MS = 15_000;
 const WRITE_TIMEOUT_MS = 30_000;
+// POST /auth/refresh is not safe to abandon. The server revokes the old
+// refresh token and commits before it answers, and the new one arrives only
+// in this response's Set-Cookie. If the browser gives up first, the proxy
+// keeps waiting and the server may still rotate, so the browser is left with
+// a revoked token and the next refresh signs the user out. The refresh
+// therefore waits longer than the /api proxy's own upstream limit
+// (UPSTREAM_TIMEOUT_MS, 25 s, in src/app/api/[...path]/route.ts), with
+// margin for a cold serverless function and the network, so it always gets
+// the proxy's answer. Keep this above that value. A rotation the server
+// commits after the proxy has already returned 504 is still lost; closing
+// that gap needs a short server-side grace period for a just-rotated token.
+const REFRESH_TIMEOUT_MS = 35_000;
 // Refresh tokens are single use. When two tabs refresh at once, the loser is
 // rejected while the winner may still be saving its new session.
 const SIBLING_REFRESH_GRACE_MS = 1_000;
@@ -276,8 +288,17 @@ async function parseResponse<T>(response: Response): Promise<T> {
 }
 
 // "read" requests are safe to repeat; "write" requests change data, so a
-// timeout must not suggest that nothing happened.
-type RequestKind = "read" | "write";
+// timeout must not suggest that nothing happened. "refresh" is the session
+// refresh, which must outlast the proxy (see REFRESH_TIMEOUT_MS) but loses
+// nothing the user did, so it shows the read message.
+type RequestKind = "read" | "write" | "refresh";
+
+const REQUEST_TIMEOUTS: Record<RequestKind, { ms: number; message: string }> =
+  {
+    read: { ms: READ_TIMEOUT_MS, message: READ_TIMEOUT_MESSAGE },
+    write: { ms: WRITE_TIMEOUT_MS, message: WRITE_TIMEOUT_MESSAGE },
+    refresh: { ms: REFRESH_TIMEOUT_MS, message: READ_TIMEOUT_MESSAGE },
+  };
 
 function requestKindOf(init: RequestInit): RequestKind {
   const method = (init.method ?? "GET").toUpperCase();
@@ -294,18 +315,15 @@ async function fetchWithTimeout(
   init: RequestInit,
   kind: RequestKind = requestKindOf(init),
 ): Promise<Response> {
-  const isRead = kind === "read";
+  const timeout = REQUEST_TIMEOUTS[kind];
 
   const controller = new AbortController();
   const callerSignal = init.signal ?? undefined;
   let timedOut = false;
-  const timer = setTimeout(
-    () => {
-      timedOut = true;
-      controller.abort();
-    },
-    isRead ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS,
-  );
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeout.ms);
   const forwardAbort = () => controller.abort();
   if (callerSignal?.aborted) controller.abort();
   else callerSignal?.addEventListener("abort", forwardAbort, { once: true });
@@ -313,12 +331,7 @@ async function fetchWithTimeout(
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (error) {
-    if (timedOut) {
-      throw new ForexApiError(
-        0,
-        isRead ? READ_TIMEOUT_MESSAGE : WRITE_TIMEOUT_MESSAGE,
-      );
-    }
+    if (timedOut) throw new ForexApiError(0, timeout.message);
     if (callerSignal?.aborted) throw error;
     throw new ForexApiError(0, CONNECT_ERROR_MESSAGE);
   } finally {
@@ -350,8 +363,8 @@ export async function refreshApiSession(): Promise<ApiSession> {
   const session = readApiSession();
   if (!session) throw new ForexApiError(401, "Your session has expired.");
 
-  // A POST, but nothing the user did is lost if it times out, so it gets the
-  // read timeout and message.
+  // Its own, longer time limit: aborting a refresh the server still completes
+  // would leave this browser with a revoked token (see REFRESH_TIMEOUT_MS).
   const response = await publicRequest<AuthResponse>(
     "/auth/refresh",
     {
@@ -362,7 +375,7 @@ export async function refreshApiSession(): Promise<ApiSession> {
           : {},
       ),
     },
-    "read",
+    "refresh",
   );
 
   const nextSession: ApiSession = {

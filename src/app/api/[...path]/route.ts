@@ -16,8 +16,19 @@ const PROXY_SECRET = process.env.APP_PROXY_SECRET ?? "";
 // Ordinary API calls must not hang until the platform kills the function
 // while the free Render instance wakes up. The realtime stream is meant to
 // stay open, so it is exempt and ends when the browser disconnects.
+// The browser waits longer than this for POST /auth/refresh
+// (REFRESH_TIMEOUT_MS in src/lib/forex-api.ts) so that it always receives
+// the rotated refresh-token cookie or this proxy's 504. Keep this below it.
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const REALTIME_STREAM_PATH = "/api/v1/realtime/stream";
+
+// POSTs that are safe to repeat: signing in, refreshing the session and
+// signing out leave nothing the user would need to check after a timeout.
+const REPEATABLE_POST_PATHS = new Set([
+  "/api/v1/auth/login",
+  "/api/v1/auth/refresh",
+  "/api/v1/auth/logout",
+]);
 
 function errorResponse(status: number, detail: string) {
   return NextResponse.json(
@@ -77,6 +88,8 @@ async function proxy(
   headers.set("X-ForexAI-Proxy-Secret", PROXY_SECRET);
 
   const hasBody = !["GET", "HEAD"].includes(request.method);
+  const mayChangeData =
+    hasBody && !REPEATABLE_POST_PATHS.has(targetUrl.pathname);
   const isStream = targetUrl.pathname === REALTIME_STREAM_PATH;
 
   let backendResponse: Response;
@@ -95,7 +108,7 @@ async function proxy(
     if (isTimeoutError(error)) {
       return errorResponse(
         504,
-        hasBody
+        mayChangeData
           ? "The ForexAI server took too long to respond. Your change may still have been saved, so check before trying again."
           : "The ForexAI server took too long to respond. It may be waking up, so please try again in a moment.",
       );
