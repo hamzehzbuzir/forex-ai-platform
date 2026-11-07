@@ -1,0 +1,353 @@
+"""Backtest lab for strategies taken verbatim from public trading videos.
+
+Why this exists: the owner asked to stop inventing strategies and test what
+popular educators already teach (The Trading Channel, Rayner Teo). Each
+strategy in scripts/video_strategies.py is a literal transcription of one
+video's stated rules; nothing is tuned. This lab runs them on 10 years of
+Dukascopy BID history with the same cost model and the same Gate A as
+validate_on_dukascopy.py.
+
+Execution model (deliberately conservative, all prices from BID bars):
+- Signals are evaluated at the CLOSE of a strategy-timeframe bar and filled
+  at the OPEN of the next bar. A buy fills at the ask (bid + spread), a sell
+  at the bid; both pay slippage.
+- Stops and targets are levels drawn on the (bid) chart, as the presenter
+  draws them. A long's stop triggers on the bid; a short's stop and target
+  trigger on the ask (bid + spread). Stop exits pay slippage; a gap through
+  the stop fills at the bar open, not at the stop.
+- Exits are resolved on M1 bars inside each strategy bar. When one M1 bar
+  touches both stop and target, the stop is assumed (worst case).
+- Indicator exits / trailing updates happen at strategy-bar closes and fill
+  at the next bar open.
+- One position per symbol at a time. Swap is NOT modelled (noted per
+  strategy; it matters for multi-day holds).
+
+Gate A (same as subscription_entitlements.py): on the unseen period
+2016-01-01 .. 2021-11-01, at least 100 trades, PF >= 1.2 after costs, and no
+single year carrying the result. The 2021-11 .. 2026-11 period is reported
+next to it; because no rule is tuned here, both periods are out-of-sample
+for these strategies, but Gate A is still judged on 2016-2021 so the bar is
+identical to the one the existing strategies failed.
+
+Usage (from backend/):
+  python scripts/video_strategy_lab.py --strategy ttc_50ema_pullback
+  python scripts/video_strategy_lab.py --strategy all --symbols EURUSD,GBPUSD
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from history_source import get_frame  # noqa: E402
+
+DEFAULT_ROOT = Path(__file__).resolve().parents[1] / "data" / "history" / "dukascopy"
+OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "validation" / "video"
+
+START = "2016-01-01"
+SPLIT = "2021-11-01"
+END = "2026-11-06"
+
+# (spread pips, slippage pips) - first five identical to validate_on_dukascopy.
+COSTS: dict[str, tuple[float, float]] = {
+    "EURUSD": (1.0, 0.3),
+    "GBPUSD": (1.4, 0.3),
+    "USDJPY": (1.2, 0.3),
+    "AUDJPY": (2.0, 0.3),
+    "XAUUSD": (3.0, 1.0),
+    "AUDUSD": (1.2, 0.3),
+    "USDCHF": (1.5, 0.3),
+}
+DEFAULT_SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCHF", "AUDJPY", "XAUUSD"]
+
+GATE_MIN_TRADES = 100
+GATE_MIN_PF = 1.2
+GATE_MAX_YEAR_SHARE = 0.5  # no single year may carry more than half the net R
+
+
+def pip_size(symbol: str) -> float:
+    if symbol.endswith("JPY"):
+        return 0.01
+    if symbol.startswith("XAU"):
+        return 0.10
+    return 0.0001
+
+
+@dataclass
+class Order:
+    """A strategy's decision at the close of bar i."""
+
+    direction: int  # +1 long, -1 short
+    stop: float  # chart (bid) level
+    target: float | None = None  # chart (bid) level, None = no fixed target
+    tag: str = ""
+
+
+@dataclass
+class Trade:
+    symbol: str
+    direction: int
+    signal_time: str
+    entry_time: str
+    entry: float
+    stop: float
+    target: float | None
+    exit_time: str = ""
+    exit: float = 0.0
+    reason: str = ""
+    r: float = 0.0
+    bars_held: int = 0
+    tag: str = ""
+
+
+class Strategy:
+    """Base class. Subclasses set name/timeframe/source and implement
+    prepare() (vectorised indicators) and entry(); manage() is optional."""
+
+    name = "base"
+    timeframe = "H4"
+    source = ""
+    notes = ""
+    warmup = 300
+
+    def prepare(self, bars: pd.DataFrame) -> pd.DataFrame:
+        return bars
+
+    def entry(self, bars: pd.DataFrame, i: int) -> Order | None:
+        raise NotImplementedError
+
+    def manage(self, bars: pd.DataFrame, j: int, trade: Trade, state: dict):
+        """Called at the close of every bar j >= entry bar while in a trade.
+        Return None (hold), "exit" (exit at next open), or a float (new stop
+        level; the lab only lets a stop move in the trade's favour)."""
+        return None
+
+
+# --------------------------------------------------------------------------- engine
+
+
+def _fmt(ts) -> str:
+    return pd.Timestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+def simulate(strategy: Strategy, symbol: str, bars: pd.DataFrame, m1: pd.DataFrame) -> list[Trade]:
+    spread_pips, slip_pips = COSTS[symbol]
+    pip = pip_size(symbol)
+    spread = spread_pips * pip
+    slip = slip_pips * pip
+
+    bars = strategy.prepare(bars.copy())
+    tf_open = bars["open"].to_numpy()
+    tf_index = bars.index
+    start_ts = pd.Timestamp(START, tz="UTC")
+    first = int(tf_index.searchsorted(start_ts))
+
+    m_t = m1.index.asi8
+    m_o = m1["open"].to_numpy()
+    m_h = m1["high"].to_numpy()
+    m_l = m1["low"].to_numpy()
+    bar_edges = m1.index.searchsorted(tf_index)  # first M1 row of each TF bar
+
+    trades: list[Trade] = []
+    n = len(bars)
+    i = max(first, 1)
+    while i < n - 1:
+        order = strategy.entry(bars, i)
+        if order is None:
+            i += 1
+            continue
+        d = order.direction
+        e = i + 1  # entry bar
+        fill = tf_open[e] + (spread + slip if d > 0 else -slip)
+        stop = float(order.stop)
+        target = None if order.target is None else float(order.target)
+        risk = (fill - stop) if d > 0 else (stop + slip - fill)
+        if not (risk > 0) or (target is not None and ((target - fill) * d) <= 0):
+            i += 1
+            continue
+        trade = Trade(
+            symbol=symbol,
+            direction=d,
+            signal_time=_fmt(tf_index[i]),
+            entry_time=_fmt(tf_index[e]),
+            entry=fill,
+            stop=stop,
+            target=target,
+            tag=order.tag,
+        )
+        state: dict = {}
+        exit_price = None
+        j = e
+        while j < n:
+            lo, hi = bar_edges[j], (bar_edges[j + 1] if j + 1 < n else len(m_t))
+            if hi > lo:
+                h = m_h[lo:hi]
+                l = m_l[lo:hi]
+                o = m_o[lo:hi]
+                if d > 0:
+                    sl_hit = l <= stop
+                    tp_hit = (h >= target) if target is not None else np.zeros_like(sl_hit)
+                else:
+                    sl_hit = (h + spread) >= stop
+                    tp_hit = ((l + spread) <= target) if target is not None else np.zeros_like(sl_hit)
+                k_sl = int(np.argmax(sl_hit)) if sl_hit.any() else -1
+                k_tp = int(np.argmax(tp_hit)) if tp_hit.any() else -1
+                if k_sl >= 0 and (k_tp < 0 or k_sl <= k_tp):
+                    if d > 0:
+                        exit_price = min(stop, o[k_sl]) - slip
+                    else:
+                        exit_price = max(stop, o[k_sl] + spread) + slip
+                    trade.reason = "stop"
+                    trade.exit_time = _fmt(m1.index[lo + k_sl])
+                    break
+                if k_tp >= 0:
+                    if d > 0:
+                        exit_price = max(target, o[k_tp])
+                    else:
+                        exit_price = min(target, o[k_tp] + spread)
+                    trade.reason = "target"
+                    trade.exit_time = _fmt(m1.index[lo + k_tp])
+                    break
+            # bar j closed without stop/target: let the strategy manage it
+            if j + 1 >= n:
+                break
+            action = strategy.manage(bars, j, trade, state)
+            if action == "exit":
+                nxt = tf_open[j + 1]
+                exit_price = (nxt - slip) if d > 0 else (nxt + spread + slip)
+                trade.reason = "rule_exit"
+                trade.exit_time = _fmt(tf_index[j + 1])
+                j += 1
+                break
+            if isinstance(action, (int, float)) and not isinstance(action, bool):
+                new_stop = float(action)
+                if (d > 0 and new_stop > stop) or (d < 0 and new_stop < stop):
+                    stop = new_stop
+            j += 1
+        if exit_price is None:  # data ended in the trade: close at last price
+            last = m1["close"].iloc[-1]
+            exit_price = last if d > 0 else last + spread
+            trade.reason = "end_of_data"
+            trade.exit_time = _fmt(m1.index[-1])
+            j = n - 1
+        pnl = (exit_price - fill) * d
+        trade.exit = float(exit_price)
+        trade.r = float(pnl / risk)
+        trade.bars_held = int(j - e + 1)
+        trades.append(trade)
+        # next signal only after this position is closed
+        exit_ts = pd.Timestamp(trade.exit_time, tz="UTC")
+        i = max(i + 1, int(tf_index.searchsorted(exit_ts, side="right")) - 1)
+    return trades
+
+
+# --------------------------------------------------------------------------- metrics
+
+
+def metrics(rs: list[float]) -> dict:
+    if not rs:
+        return {"trades": 0, "pf": None, "net_r": 0.0, "win_rate": None, "avg_r": None}
+    a = np.array(rs)
+    gains = a[a > 0].sum()
+    losses = -a[a < 0].sum()
+    pf = float(gains / losses) if losses > 0 else math.inf
+    return {
+        "trades": int(len(a)),
+        "pf": round(pf, 4) if math.isfinite(pf) else "inf",
+        "net_r": round(float(a.sum()), 2),
+        "win_rate": round(float((a > 0).mean()), 4),
+        "avg_r": round(float(a.mean()), 4),
+    }
+
+
+def period_report(trades: list[Trade]) -> dict:
+    split = pd.Timestamp(SPLIT)
+    unseen = [t for t in trades if pd.Timestamp(t.entry_time) < split]
+    design = [t for t in trades if pd.Timestamp(t.entry_time) >= split]
+    by_year: dict[str, float] = {}
+    for t in unseen:
+        y = t.entry_time[:4]
+        by_year[y] = by_year.get(y, 0.0) + t.r
+    u = metrics([t.r for t in unseen])
+    net = u["net_r"]
+    top_share = None
+    if net > 0:
+        top_share = round(max(by_year.values()) / net, 3) if by_year else None
+    pf = u["pf"]
+    pf_ok = pf == "inf" or (pf is not None and pf >= GATE_MIN_PF)
+    gate = {
+        "trades_ok": u["trades"] >= GATE_MIN_TRADES,
+        "pf_ok": bool(pf_ok),
+        "not_one_year": top_share is not None and top_share <= GATE_MAX_YEAR_SHARE,
+    }
+    gate["pass"] = all(gate.values())
+    return {
+        "unseen_2016_2021": u,
+        "design_2021_2026": metrics([t.r for t in design]),
+        "full": metrics([t.r for t in trades]),
+        "unseen_by_year_r": {k: round(v, 2) for k, v in sorted(by_year.items())},
+        "unseen_top_year_share": top_share,
+        "gate_a": gate,
+    }
+
+
+# --------------------------------------------------------------------------- runner
+
+
+def run(strategy: Strategy, symbols: list[str], root: Path) -> dict:
+    out: dict = {
+        "strategy": strategy.name,
+        "timeframe": strategy.timeframe,
+        "source": strategy.source,
+        "notes": strategy.notes,
+        "costs": {s: COSTS[s] for s in symbols},
+        "symbols": {},
+    }
+    all_trades: list[Trade] = []
+    for sym in symbols:
+        tf = get_frame(sym, strategy.timeframe, START, END, warmup_bars=strategy.warmup,
+                       root=root, allow_unverified=True)
+        m1 = get_frame(sym, "M1", START, END, root=root, allow_unverified=True)
+        trades = simulate(strategy, sym, tf, m1)
+        all_trades.extend(trades)
+        out["symbols"][sym] = period_report(trades)
+        rep = out["symbols"][sym]
+        print(f"  {strategy.name:32s} {sym}  unseen {rep['unseen_2016_2021']}  "
+              f"design {rep['design_2021_2026']}  gate={rep['gate_a']['pass']}", flush=True)
+    out["pooled"] = period_report(all_trades)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / f"{strategy.name}.json").write_text(json.dumps(out, indent=1))
+    pd.DataFrame([asdict(t) for t in all_trades]).to_csv(OUT_DIR / f"{strategy.name}_trades.csv", index=False)
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    from video_strategies import REGISTRY
+
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--strategy", required=True, help="name in REGISTRY, or 'all'")
+    ap.add_argument("--symbols", default=",".join(DEFAULT_SYMBOLS))
+    ap.add_argument("--root", default=str(DEFAULT_ROOT))
+    args = ap.parse_args(argv)
+    names = list(REGISTRY) if args.strategy == "all" else args.strategy.split(",")
+    symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+    summary = {}
+    for name in names:
+        print(f"== {name}", flush=True)
+        res = run(REGISTRY[name](), symbols, Path(args.root))
+        summary[name] = res["pooled"]
+        p = res["pooled"]
+        print(f"  POOLED unseen {p['unseen_2016_2021']} design {p['design_2021_2026']} "
+              f"gate={p['gate_a']}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
