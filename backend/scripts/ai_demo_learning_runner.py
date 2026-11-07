@@ -839,11 +839,217 @@ def missing_context_timeframes(
     )
 
 
+# ==================================================
+# CARRY TRADE: LIVE BROKER SWAPS
+#
+# carry_trade picks its direction from the broker's
+# overnight swap, and its validated edge (AUDJPY,
+# 158 trades over ~4 years, PF 1.212) includes that
+# swap income. Built without swap data it falls back
+# to a static table that has no AUDJPY entry and
+# never fires. So the runner reads the live swap for
+# the exact symbol it is scanning and passes it in,
+# in the same raw MT5 points that
+# scripts/backtest_carry_trade.py passes.
+#
+# Every other constructor argument stays at the
+# CarryTrade default, which is what the validated
+# run used: stop_atr_mult=4.5, reward_risk=2.0,
+# pullback_recency_bars=1, min_carry_points=2.0.
+# ==================================================
+
+CARRY_TRADE_STRATEGY = "carry_trade"
+
+# A swap-free (Islamic) account reports 0 both ways.
+# Real carry on the validated pair is several points,
+# so this only has to separate "zero" from "not zero".
+SWAP_FREE_TOLERANCE_POINTS = 1e-6
+
+
+def read_symbol_swaps(
+    *,
+    symbol: str,
+    expected_login: int,
+    expected_server: str,
+) -> dict[str, Any]:
+    """Read the broker's live swap for one symbol, in raw MT5 points.
+
+    Never raises. On any failure - MT5 not initialising, a different
+    account in the terminal, symbol_info() returning None, or a swap
+    field that is missing or not a finite number - it returns a dict
+    whose "error" says why, and the caller skips the trade. It never
+    falls back to a static swap table.
+    """
+
+    try:
+
+        if not mt5.initialize(
+            path=TERMINAL_PATH
+        ):
+
+            return {
+                "error": (
+                    "MT5 initialize failed: "
+                    f"{mt5.last_error()}"
+                ),
+            }
+
+    except Exception as exc:  # noqa: BLE001 - must not break the scan
+
+        return {
+            "error": (
+                "MT5 initialize raised "
+                f"{type(exc).__name__}: {exc}"
+            ),
+        }
+
+
+    try:
+
+        account = mt5.account_info()
+
+        if account is None:
+
+            return {"error": "account_info unavailable."}
+
+        if int(account.login) != int(expected_login):
+
+            return {"error": "MT5 login changed."}
+
+        if (
+            str(account.server).strip().casefold()
+            != str(expected_server).strip().casefold()
+        ):
+
+            return {"error": "MT5 server changed."}
+
+        info = mt5.symbol_info(symbol)
+
+        if info is None:
+
+            return {
+                "error": (
+                    f"symbol_info({symbol}) returned None: "
+                    f"{mt5.last_error()}"
+                ),
+            }
+
+        swap_long = getattr(info, "swap_long", None)
+        swap_short = getattr(info, "swap_short", None)
+
+        try:
+
+            swap_long = float(swap_long)
+            swap_short = float(swap_short)
+
+        except (TypeError, ValueError):
+
+            return {
+                "error": (
+                    f"{symbol} swap is not a number: "
+                    f"long={swap_long!r} short={swap_short!r}"
+                ),
+            }
+
+        if not (
+            math.isfinite(swap_long)
+            and math.isfinite(swap_short)
+        ):
+
+            return {
+                "error": (
+                    f"{symbol} swap is not finite: "
+                    f"long={swap_long} short={swap_short}"
+                ),
+            }
+
+        swap_mode = getattr(info, "swap_mode", None)
+
+        return {
+            "error": None,
+            "swap_long": swap_long,
+            "swap_short": swap_short,
+            "swap_mode": (
+                int(swap_mode)
+                if isinstance(swap_mode, (int, float))
+                else None
+            ),
+        }
+
+    except Exception as exc:  # noqa: BLE001 - must not break the scan
+
+        return {
+            "error": (
+                f"swap read raised {type(exc).__name__}: {exc}"
+            ),
+        }
+
+    finally:
+
+        try:
+            mt5.shutdown()
+        except Exception:  # noqa: BLE001 - shutdown failure is not fatal
+            pass
+
+
+def carry_trade_swap_decision(
+    *,
+    symbol: str,
+    swap_read: dict[str, Any],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Turn a live swap read into carry_trade's constructor inputs.
+
+    Returns (strategy_kwargs, None) when the strategy may be evaluated,
+    or (None, evaluation) when it must be skipped. The evaluation holds
+    the outcome, reject_reason and meta to record, so the Diagnostics
+    page can say why carry_trade did not trade.
+    """
+
+    error = swap_read.get("error")
+
+    if error:
+
+        return None, {
+            "outcome": "ERROR",
+            "reject_reason": "SWAP_INFO_UNAVAILABLE",
+            "meta": {"error": str(error)},
+        }
+
+    swap_long = float(swap_read["swap_long"])
+    swap_short = float(swap_read["swap_short"])
+
+    meta = {
+        "swap_long": swap_long,
+        "swap_short": swap_short,
+        "swap_mode": swap_read.get("swap_mode"),
+    }
+
+    if (
+        abs(swap_long) <= SWAP_FREE_TOLERANCE_POINTS
+        and abs(swap_short) <= SWAP_FREE_TOLERANCE_POINTS
+    ):
+
+        # Swap-free account: the carry income that is part of the
+        # validated edge does not exist here, so the strategy is not
+        # validated for this account and must not trade.
+        return None, {
+            "outcome": "NOT_VALIDATED",
+            "reject_reason": "SWAP_FREE_NO_CARRY",
+            "meta": meta,
+        }
+
+    return {
+        "swap_long": {symbol: swap_long},
+        "swap_short": {symbol: swap_short},
+    }, None
+
+
 def analyze_strategy(
     *,
     adapter: AIEngineAdapter,
     schedule: StrategySchedule,
     batch,
+    strategy_kwargs: dict[str, Any] | None = None,
 ):
 
     kwargs = {
@@ -878,6 +1084,24 @@ def analyze_strategy(
         ] = select_required_context(
             batch.context_candles,
             schedule,
+        )
+
+
+    if strategy_kwargs:
+
+        # Fail closed: building the strategy without the inputs it was
+        # given (e.g. carry_trade's live swaps) would silently evaluate
+        # a different strategy from the one that was validated.
+        if "strategy_kwargs" not in signature.parameters:
+
+            raise RuntimeError(
+                "AI adapter does not accept strategy_kwargs; "
+                f"{schedule.strategy_name} cannot be built "
+                "with its live inputs."
+            )
+
+        kwargs["strategy_kwargs"] = dict(
+            strategy_kwargs
         )
 
 
@@ -1730,6 +1954,35 @@ def build_candidate(
     }
 
 
+async def persist_signal_evaluations(
+    *,
+    batch,
+    evaluations: list[dict[str, Any]],
+) -> None:
+    """Write signal evaluation rows. Never raises.
+
+    scan_symbol has no session of its own, so one is opened just for
+    these inserts and only when there is something to write.
+    record_signal_evaluation never raises either, so a database problem
+    degrades to missing analytics rather than a stalled trading cycle.
+    """
+
+    if not evaluations:
+        return
+
+    try:
+        async with AsyncSessionLocal() as evaluation_db:
+            for evaluation in evaluations:
+                await record_signal_evaluation(
+                    evaluation_db,
+                    account_id=account_id_from_env(),
+                    candle_time=getattr(batch, "candle_time", None),
+                    **evaluation,
+                )
+    except Exception as error:  # noqa: BLE001 - never break the cycle
+        print(f"[signal-log] session unavailable: {error}")
+
+
 async def scan_symbol(
     *,
     symbol: str,
@@ -1867,6 +2120,59 @@ async def scan_symbol(
 
         try:
 
+            strategy_kwargs: dict[str, Any] | None = None
+
+            if strategy_name == CARRY_TRADE_STRATEGY:
+
+                swap_read = await mt5_to_thread(
+                    read_symbol_swaps,
+                    symbol=batch.symbol,
+                    expected_login=login,
+                    expected_server=server,
+                )
+
+                strategy_kwargs, swap_skip = (
+                    carry_trade_swap_decision(
+                        symbol=batch.symbol,
+                        swap_read=swap_read,
+                    )
+                )
+
+                if swap_skip is not None:
+
+                    print(
+                        f"[{symbol}] WAIT | {strategy_name} | "
+                        f"{swap_skip['reject_reason']} | "
+                        f"{swap_skip['meta']}"
+                    )
+
+                    await persist_signal_evaluations(
+                        batch=batch,
+                        evaluations=[
+                            {
+                                "symbol": batch.symbol,
+                                "strategy": strategy_name,
+                                "timeframe": schedule.primary_timeframe,
+                                "direction": "",
+                                "bid": getattr(batch, "bid", None),
+                                "ask": getattr(batch, "ask", None),
+                                "spread_price": getattr(
+                                    batch, "spread_price", None
+                                ),
+                                **swap_skip,
+                            }
+                        ],
+                    )
+
+                    continue
+
+                print(
+                    f"[{symbol}] CARRY SWAP | {strategy_name} | "
+                    f"long={swap_read['swap_long']} | "
+                    f"short={swap_read['swap_short']} points | "
+                    f"swap_mode={swap_read.get('swap_mode')}"
+                )
+
             analysis = (
                 analyze_strategy(
                     adapter=adapter,
@@ -1874,6 +2180,8 @@ async def scan_symbol(
                     schedule=schedule,
 
                     batch=batch,
+
+                    strategy_kwargs=strategy_kwargs,
                 )
             )
 
@@ -1960,18 +2268,10 @@ async def scan_symbol(
             # write. record_signal_evaluation never raises, so a database
             # problem degrades to missing analytics rather than a stalled
             # trading cycle.
-            if evaluation_sink:
-                try:
-                    async with AsyncSessionLocal() as evaluation_db:
-                        for evaluation in evaluation_sink:
-                            await record_signal_evaluation(
-                                evaluation_db,
-                                account_id=account_id_from_env(),
-                                candle_time=getattr(batch, "candle_time", None),
-                                **evaluation,
-                            )
-                except Exception as error:  # noqa: BLE001 - never break the cycle
-                    print(f"[signal-log] session unavailable: {error}")
+            await persist_signal_evaluations(
+                batch=batch,
+                evaluations=evaluation_sink,
+            )
 
 
             if candidate is None:
@@ -2583,6 +2883,34 @@ def read_open_positions_state(
 
 APP_SYNC_SECONDS = 0.5
 
+# The web app's freshness label reads account.last_synced_at, which only
+# moves when a snapshot is persisted. Persisting only on change made an
+# idle but healthy runner (flat account, no open positions) look dead,
+# so a snapshot is also written at least this often, changed or not.
+APP_SNAPSHOT_HEARTBEAT_SECONDS = 60.0
+
+
+def snapshot_persist_due(
+    *,
+    signature,
+    last_signature,
+    last_persisted_at: float | None,
+    now: float,
+    heartbeat_seconds: float = APP_SNAPSHOT_HEARTBEAT_SECONDS,
+) -> bool:
+    """Persist on any change, and at least every heartbeat_seconds.
+
+    `now` and `last_persisted_at` are monotonic-clock seconds.
+    """
+
+    if signature != last_signature:
+        return True
+
+    if last_persisted_at is None:
+        return True
+
+    return (now - last_persisted_at) >= heartbeat_seconds
+
 
 def _runtime_optional_price(
     value,
@@ -3068,6 +3396,7 @@ async def app_live_snapshot_loop(
 
     last_signature = None
     last_report_signature = None
+    last_persisted_at: float | None = None
 
 
     while True:
@@ -3112,9 +3441,11 @@ async def app_live_snapshot_loop(
                 ),
             )
 
-            if (
-                signature
-                != last_signature
+            if snapshot_persist_due(
+                signature=signature,
+                last_signature=last_signature,
+                last_persisted_at=last_persisted_at,
+                now=time.monotonic(),
             ):
 
                 await persist_runtime_mt5_snapshot(
@@ -3128,6 +3459,7 @@ async def app_live_snapshot_loop(
                 )
 
                 last_signature = signature
+                last_persisted_at = time.monotonic()
 
                 report_signature = (
                     snapshot.positions_count,
