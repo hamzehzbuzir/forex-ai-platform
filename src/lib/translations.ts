@@ -308,7 +308,7 @@ const en: TranslationDictionary = {
   "subscription.earlyAccessTerms": "Free, demo accounts only.",
   "subscription.accountLimitOne": "Up to 1 MT5 account",
   "subscription.accountLimitMany": "Up to {count} MT5 accounts",
-  "subscription.validationNotice": "Automated trading runs on demo accounts only. A strategy is approved for demo trading from a check on historical data: minimum trade count, profit factor and drawdown. That check is not proof of future results, and no strategy here guarantees a profit.",
+  "subscription.validationNotice": "Automated trading runs on demo accounts only. A strategy is approved for demo trading from a check on historical data: minimum trade count, profit factor and drawdown. Some current approvals were made under an earlier, lower trade-count minimum and have not yet been re-checked against the current one. Passing this check is not proof of future results, and no strategy here guarantees a profit.",
 };
 
 const ar: TranslationDictionary = {
@@ -608,7 +608,7 @@ const ar: TranslationDictionary = {
   "subscription.earlyAccessTerms": "مجاني، للحسابات التجريبية (ديمو) فقط.",
   "subscription.accountLimitOne": "حساب MT5 واحد كحد أقصى",
   "subscription.accountLimitMany": "الحد الأقصى لحسابات MT5: {count}",
-  "subscription.validationNotice": "التداول الآلي يعمل على الحسابات التجريبية (ديمو) فقط. تُعتمد الاستراتيجية للتداول التجريبي بعد فحص على بيانات تاريخية: حد أدنى لعدد الصفقات، وعامل الربح، وأقصى تراجع. هذا الفحص ليس دليلاً على النتائج المستقبلية، ولا تضمن أي استراتيجية هنا تحقيق ربح.",
+  "subscription.validationNotice": "التداول الآلي يعمل على الحسابات التجريبية (ديمو) فقط. تُعتمد الاستراتيجية للتداول التجريبي بعد فحص على بيانات تاريخية: حد أدنى لعدد الصفقات، وعامل الربح، وأقصى تراجع. بعض الاعتمادات الحالية مُنحت وفق حد أدنى سابق وأقل لعدد الصفقات، ولم يُعَد فحصها بعد وفق الحد الحالي. اجتياز هذا الفحص ليس دليلاً على النتائج المستقبلية، ولا تضمن أي استراتيجية هنا تحقيق ربح.",
 };
 
 const translations: Record<string, TranslationDictionary> = {
