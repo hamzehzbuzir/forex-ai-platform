@@ -236,6 +236,30 @@ STRATEGY_MIN_RISK_REWARD = {
     "gold_2_zero_reversal": 1.25,
 }
 
+# Strategies whose validated backtest held every trade until its own
+# stop-loss or take-profit. BacktestEngine has no break-even move, no M1
+# reversal close and no peak-retracement close, so the live trade manager
+# must not apply them either: for these positions monitor_until_closed asks
+# manage_demo_position to keep only MAE/MFE tracking. carry_trade's AUDJPY
+# evidence exited 99 times at the stop and 59 times at the target, held a
+# median of about 4 days, and swap was a large part of its profit; cutting
+# winners on the first M1 reversal turns that into a different, unvalidated
+# strategy.
+HOLD_TO_TARGET_STRATEGIES = frozenset({"carry_trade"})
+
+
+def holds_to_target(strategy: str | None) -> bool:
+    """True when this strategy's positions must run to their own SL/TP.
+
+    A missing or unknown strategy returns False, which keeps the normal
+    break-even and profit-protection management.
+    """
+
+    if not strategy:
+        return False
+
+    return str(strategy).strip().lower() in HOLD_TO_TARGET_STRATEGIES
+
 MAX_SPREAD_STOP_FRACTION = 0.15
 
 # Candidate ranking granularity for risk.
@@ -421,8 +445,35 @@ async def load_dynamic_max_open_positions() -> int:
         )
 
 
+def account_is_connected(account) -> bool:
+    """True only when the account row says CONNECTED.
+
+    Accepts the ConnectionStatus enum or its plain string value. Anything
+    else - DISCONNECTED, a missing value - is not connected.
+    """
+
+    connection_status = getattr(
+        account,
+        "connection_status",
+        None,
+    )
+
+    connection_status = getattr(
+        connection_status,
+        "value",
+        connection_status,
+    )
+
+    return str(
+        connection_status
+    ).strip().upper() == "CONNECTED"
+
+
 async def load_dynamic_risk_limits() -> dict[str, float]:
-    """Load durable account risk limits from PostgreSQL."""
+    """Load durable account risk limits from PostgreSQL.
+
+    ai_trading_enabled is False for an account that is not CONNECTED.
+    """
     async with AsyncSessionLocal() as db:
         account = await db.get(
             MT5Account,
@@ -456,6 +507,14 @@ async def load_dynamic_risk_limits() -> dict[str, float]:
             )
         )
 
+        # Defence in depth: load_demo_account only checks CONNECTED at
+        # startup. An account the user disconnected afterwards must never
+        # trade, even if its AI switch was left (or later turned) on.
+        account_connected = account_is_connected(account)
+
+        if not account_connected:
+            ai_trading_enabled = False
+
         if not 0.25 <= risk_per_trade <= MAX_RISK_PERCENT:
             raise RuntimeError(
                 "Stored risk per trade is outside the enforced 0.25%-1.00% range."
@@ -469,7 +528,17 @@ async def load_dynamic_risk_limits() -> dict[str, float]:
             "risk_per_trade_percent": risk_per_trade,
             "maximum_daily_loss_percent": maximum_daily_loss,
             "ai_trading_enabled": ai_trading_enabled,
+            "account_connected": account_connected,
         }
+
+
+def ai_paused_reason(risk_limits: dict[str, Any]) -> str:
+    """Log text for why load_dynamic_risk_limits said not to trade."""
+
+    if risk_limits.get("account_connected", True) is False:
+        return "account is not marked CONNECTED in PostgreSQL."
+
+    return "PostgreSQL account safety switch is off."
 
 
 async def load_demo_account():
@@ -871,6 +940,17 @@ SWAP_FREE_TOLERANCE_POINTS = 1e-6
 # as a literal so the check does not depend on the installed package.
 SYMBOL_SWAP_MODE_DISABLED = 0
 
+# MT5's SYMBOL_SWAP_MODE_POINTS: swap_long/swap_short are in points. This is
+# the only unit carry_trade was validated in - the backtest and
+# min_carry_points=2.0 both use raw points - so every other mode (currency,
+# interest percent, reopen) or an unreadable mode is skipped, not guessed.
+SYMBOL_SWAP_MODE_POINTS = 1
+
+# Signal-evaluation outcome for a carry_trade skip caused by the account's
+# swap terms (swap-free, or swap not quoted in points). It is not
+# NOT_VALIDATED: the strategy is approved, this account just cannot run it.
+CARRY_SWAP_SKIP_OUTCOME = "SWAP_UNSUITABLE"
+
 
 def read_symbol_swaps(
     *,
@@ -1042,14 +1122,26 @@ def carry_trade_swap_decision(
     if swaps_disabled or swaps_zero:
 
         # Swap-free account: the carry income that is part of the
-        # validated edge does not exist here, so the strategy is not
-        # validated for this account and must not trade. A symbol whose
-        # swap_mode is DISABLED counts as swap-free even if it still
-        # reports non-zero swap_long/swap_short, because no swap is
-        # actually charged or paid. Fail closed on either signal.
+        # validated edge does not exist here, so the strategy must not
+        # trade on this account. A symbol whose swap_mode is DISABLED
+        # counts as swap-free even if it still reports non-zero
+        # swap_long/swap_short, because no swap is actually charged or
+        # paid. Fail closed on either signal.
         return None, {
-            "outcome": "NOT_VALIDATED",
+            "outcome": CARRY_SWAP_SKIP_OUTCOME,
             "reject_reason": "SWAP_FREE_NO_CARRY",
+            "meta": meta,
+        }
+
+    if swap_read.get("swap_mode") != SYMBOL_SWAP_MODE_POINTS:
+
+        # The direction and the min_carry_points threshold were measured
+        # in raw points. Swaps quoted in money, an interest percentage or
+        # a reopen mode - or a mode that could not be read - are numbers
+        # in another unit, so fail closed rather than compare them.
+        return None, {
+            "outcome": CARRY_SWAP_SKIP_OUTCOME,
+            "reject_reason": "SWAP_UNITS_NOT_POINTS",
             "meta": meta,
         }
 
@@ -1754,6 +1846,55 @@ def build_candidate(
 
     own_plan = not uses_precision_plan(strategy_name)
 
+    # Says what the live trade manager will really do with these levels:
+    # a hold-to-target strategy keeps them untouched until one is hit; any
+    # other strategy gets break-even and profit protection on top.
+    hold_plan = own_plan and holds_to_target(strategy_name)
+
+    if hold_plan:
+
+        own_plan_checks = (
+            "Strategy produced a valid setup.",
+            "A live executable market entry was available.",
+            "Stop-loss and take-profit are the strategy's own backtested levels.",
+            "The trade is held to that stop-loss or take-profit, as in the backtest: no break-even move and no early exit.",
+            "Spread is acceptable relative to the stop.",
+            "Risk/reward meets the strategy's validated minimum.",
+            "Estimated risk is within the DEMO hard limit.",
+        )
+
+        own_sl_reason = (
+            f"Stop-loss is the strategy's own backtested level at {invalidation_text}. "
+            "It stays there until the trade closes."
+        )
+
+        own_tp_reason = (
+            "Take-profit is the strategy's own backtested target. The trade "
+            "runs until it reaches this target or its stop-loss."
+        )
+
+    else:
+
+        own_plan_checks = (
+            "Strategy produced a valid setup.",
+            "A live executable market entry was available.",
+            "Stop-loss and take-profit start at the strategy's own backtested levels.",
+            "Spread is acceptable relative to the stop.",
+            "Risk/reward meets the strategy's validated minimum.",
+            "Estimated risk is within the DEMO hard limit.",
+        )
+
+        own_sl_reason = (
+            f"Stop-loss starts at the strategy's own backtested level at {invalidation_text}. "
+            "The trade manager moves it to break-even once the trade is halfway to its target."
+        )
+
+        own_tp_reason = (
+            "Take-profit is the strategy's own backtested target. The trade "
+            "manager can close the trade earlier to protect profit after a "
+            "reversal or a pullback from its peak."
+        )
+
     decision_explanation = (
         DecisionExplanation(
             decision_type=(
@@ -1777,14 +1918,7 @@ def build_candidate(
             ),
 
             passed_checks=(
-                (
-                    "Strategy produced a valid setup.",
-                    "A live executable market entry was available.",
-                    "Stop-loss and take-profit are the strategy's own backtested levels.",
-                    "Spread is acceptable relative to the stop.",
-                    "Risk/reward meets the strategy's validated minimum.",
-                    "Estimated risk is within the DEMO hard limit.",
-                )
+                own_plan_checks
                 if own_plan
                 else (
                     "Strategy produced a valid setup.",
@@ -1813,7 +1947,7 @@ def build_candidate(
             ),
 
             sl_reason=(
-                f"Stop-loss is the strategy's own backtested level at {invalidation_text}."
+                own_sl_reason
                 if own_plan
                 else (
                     "Stop-loss is placed beyond structural "
@@ -1825,7 +1959,7 @@ def build_candidate(
             ),
 
             tp_reason=(
-                "Take-profit is the strategy's own backtested target."
+                own_tp_reason
                 if own_plan
                 else (
                     "Take-profit uses the Precision Engine "
@@ -2101,7 +2235,7 @@ async def scan_symbol(
     if not risk_limits["ai_trading_enabled"]:
         print(
             f"[{symbol}] AI PAUSED | "
-            "PostgreSQL account safety switch is off."
+            f"{ai_paused_reason(risk_limits)}"
         )
         return None
 
@@ -2910,6 +3044,11 @@ APP_SNAPSHOT_HEARTBEAT_SECONDS = 60.0
 SNAPSHOT_PERSIST_FULL = "full"
 SNAPSHOT_PERSIST_HEARTBEAT = "heartbeat"
 
+# After a snapshot or heartbeat write raises (database unreachable, account
+# row gone, ownership mismatch), wait this long before touching the
+# database again instead of retrying - and logging - on every 0.5 s read.
+APP_SNAPSHOT_FAILURE_BACKOFF_SECONDS = 10.0
+
 
 def snapshot_persist_due(
     *,
@@ -2918,6 +3057,8 @@ def snapshot_persist_due(
     last_persisted_at: float | None,
     now: float,
     heartbeat_seconds: float = APP_SNAPSHOT_HEARTBEAT_SECONDS,
+    account_connected: bool = True,
+    retry_at: float | None = None,
 ) -> str | None:
     """Say what to write for this snapshot, if anything.
 
@@ -2925,8 +3066,25 @@ def snapshot_persist_due(
     SNAPSHOT_PERSIST_HEARTBEAT when nothing changed but heartbeat_seconds
     have passed since the last write, otherwise None.
 
-    `now` and `last_persisted_at` are monotonic-clock seconds.
+    Two cases write nothing at all:
+    - before retry_at, the failure backoff after a write that raised;
+    - an account last seen not CONNECTED is looked up again only once per
+      heartbeat_seconds, however often its snapshot changes (an open
+      position changes it on nearly every read).
+
+    `now`, `last_persisted_at` and `retry_at` are monotonic-clock seconds.
+    `last_persisted_at` is the last database attempt, written or skipped.
     """
+
+    if retry_at is not None and now < retry_at:
+        return None
+
+    if (
+        not account_connected
+        and last_persisted_at is not None
+        and (now - last_persisted_at) < heartbeat_seconds
+    ):
+        return None
 
     if signature != last_signature:
         return SNAPSHOT_PERSIST_FULL
@@ -3348,7 +3506,18 @@ async def persist_runtime_mt5_snapshot(
     *,
     account_info,
     snapshot,
-):
+) -> bool:
+    """Write a changed MT5 snapshot, but only to a CONNECTED account.
+
+    apply_mt5_snapshot always sets connection_status to CONNECTED and moves
+    last_synced_at. With an open position the snapshot changes on nearly
+    every read, so writing it to an account the user disconnected in
+    Settings would undo that Disconnect within a second. Such an account is
+    left untouched, exactly as persist_runtime_mt5_heartbeat leaves it: its
+    status stays DISCONNECTED and its sync time does not move.
+
+    Returns True when the snapshot was written.
+    """
 
     async with AsyncSessionLocal() as db:
 
@@ -3380,6 +3549,13 @@ async def persist_runtime_mt5_snapshot(
                 "HARD BLOCK: MT5 account "
                 "ownership mismatch."
             )
+
+
+        if not account_is_connected(
+            account
+        ):
+
+            return False
 
 
         try:
@@ -3415,6 +3591,9 @@ async def persist_runtime_mt5_snapshot(
             await db.rollback()
 
             raise
+
+
+        return True
 
 
 async def persist_runtime_mt5_heartbeat(
@@ -3472,16 +3651,9 @@ async def persist_runtime_mt5_heartbeat(
             )
 
 
-        connection_status = getattr(
-            account.connection_status,
-            "value",
-            account.connection_status,
-        )
-
-
-        if str(
-            connection_status
-        ).upper() != "CONNECTED":
+        if not account_is_connected(
+            account
+        ):
 
             return False
 
@@ -3508,10 +3680,15 @@ async def app_live_snapshot_loop(
     account_info,
 ):
 
+    # Signature of the last snapshot actually written in full.
     last_signature = None
     last_report_signature = None
+    # Last database attempt (written, skipped as not CONNECTED, or failed).
     last_persisted_at: float | None = None
-    last_heartbeat_written = True
+    # False once a write was skipped because the account is not CONNECTED.
+    account_connected = True
+    # Failure backoff: no database attempt before this monotonic time.
+    persist_retry_at: float | None = None
 
 
     while True:
@@ -3561,50 +3738,84 @@ async def app_live_snapshot_loop(
                 last_signature=last_signature,
                 last_persisted_at=last_persisted_at,
                 now=time.monotonic(),
+                account_connected=account_connected,
+                retry_at=persist_retry_at,
             )
 
-            if persist_kind == SNAPSHOT_PERSIST_HEARTBEAT:
+            written = False
 
-                heartbeat_written = (
-                    await persist_runtime_mt5_heartbeat(
-                        account_info=(
-                            account_info
-                        ),
+            try:
 
-                        synced_at=(
-                            snapshot.synced_at
-                        ),
+                if persist_kind == SNAPSHOT_PERSIST_HEARTBEAT:
+
+                    written = (
+                        await persist_runtime_mt5_heartbeat(
+                            account_info=(
+                                account_info
+                            ),
+
+                            synced_at=(
+                                snapshot.synced_at
+                            ),
+                        )
                     )
+
+                elif persist_kind == SNAPSHOT_PERSIST_FULL:
+
+                    written = (
+                        await persist_runtime_mt5_snapshot(
+                            account_info=(
+                                account_info
+                            ),
+
+                            snapshot=(
+                                snapshot
+                            ),
+                        )
+                    )
+
+            except Exception:
+
+                # Back off instead of retrying on every 0.5 s read while
+                # the database (or the account row) is failing.
+                last_persisted_at = time.monotonic()
+                persist_retry_at = (
+                    last_persisted_at
+                    + APP_SNAPSHOT_FAILURE_BACKOFF_SECONDS
                 )
+
+                raise
+
+            if persist_kind is not None:
 
                 # Count the attempt either way, so a DISCONNECTED account
                 # is looked up once a minute, not every APP_SYNC_SECONDS.
                 last_persisted_at = time.monotonic()
+                persist_retry_at = None
 
-                if heartbeat_written != last_heartbeat_written:
-                    if not heartbeat_written:
+                written = bool(written)
+
+                if written != account_connected:
+                    if written:
                         print(
-                            "APP LIVE HEARTBEAT SKIPPED | "
+                            "APP LIVE SYNC RESUMED | "
+                            "account is marked CONNECTED again."
+                        )
+                    else:
+                        print(
+                            "APP LIVE SYNC SKIPPED | "
                             "account is not marked CONNECTED; "
-                            "sync time left unchanged."
+                            "status and sync time left unchanged."
                         )
 
-                    last_heartbeat_written = heartbeat_written
+                    account_connected = written
 
-            elif persist_kind == SNAPSHOT_PERSIST_FULL:
-
-                await persist_runtime_mt5_snapshot(
-                    account_info=(
-                        account_info
-                    ),
-
-                    snapshot=(
-                        snapshot
-                    ),
-                )
+            if (
+                persist_kind == SNAPSHOT_PERSIST_FULL
+                and written
+            ):
 
                 last_signature = signature
-                last_persisted_at = time.monotonic()
 
                 report_signature = (
                     snapshot.positions_count,
@@ -3754,6 +3965,11 @@ async def recover_existing_ai_trades(
                         ticket
                     ),
                     recovered_trade=True,
+                    strategy=getattr(
+                        decision,
+                        "strategy",
+                        None,
+                    ),
                 )
             )
 
@@ -4908,17 +5124,13 @@ async def monitor_until_closed(
     decision_id: UUID,
     position_ticket: int,
     recovered_trade: bool = False,
+    strategy: str | None = None,
 ):
 
     print("")
     print(
         "Monitoring position:",
         position_ticket,
-    )
-
-    print(
-        "Trade management:",
-        "50% BE | 70->60 | 80->60 | 90->70",
     )
 
 
@@ -4937,6 +5149,39 @@ async def monitor_until_closed(
         excursion_decision = await db.get(
             AITradeDecision,
             decision_id,
+        )
+
+
+    # The durable decision row is the authority on which strategy opened
+    # this position; the caller's value only covers a missing row. If
+    # neither is known the position gets the normal management.
+    position_strategy = (
+        getattr(
+            excursion_decision,
+            "strategy",
+            None,
+        )
+        or strategy
+    )
+
+    hold_to_target = holds_to_target(
+        position_strategy
+    )
+
+
+    if hold_to_target:
+
+        print(
+            "Trade management:",
+            f"HOLD TO OWN SL/TP ({position_strategy}) | "
+            "no break-even, no early exit",
+        )
+
+    else:
+
+        print(
+            "Trade management:",
+            "50% BE | 70->60 | 80->60 | 90->70",
         )
 
 
@@ -5023,6 +5268,10 @@ async def monitor_until_closed(
                         account_info[
                             "server"
                         ]
+                    ),
+
+                    hold_to_target=(
+                        hold_to_target
                     ),
                 )
             )
@@ -5443,8 +5692,8 @@ async def execute_candidate(
 
     if not risk_limits["ai_trading_enabled"]:
         print(
-            f"[{symbol}] AI PAUSED | "
-            "Execution blocked by the PostgreSQL account safety switch."
+            f"[{symbol}] AI PAUSED | Execution blocked: "
+            f"{ai_paused_reason(risk_limits)}"
         )
         return
 
@@ -5748,6 +5997,10 @@ async def execute_candidate(
 
         position_ticket=(
             execution.position_ticket
+        ),
+
+        strategy=candidate.get(
+            "strategy"
         ),
     )
 

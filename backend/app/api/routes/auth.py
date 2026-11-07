@@ -71,6 +71,25 @@ def _browser_tokens(tokens: TokenPair) -> TokenPair:
     return tokens.model_copy(update={"refresh_token": None})
 
 
+def _swagger_token_login_enabled() -> bool:
+    # POST /auth/token exists only for the Swagger "Authorize" form, and it
+    # returns the raw refresh token in its JSON body. Production turns the
+    # docs off and must keep refresh tokens out of JavaScript, and the app
+    # never calls this route, so it answers 404 there: no second password
+    # endpoint with its own rate-limit budget.
+    return not settings.is_production and settings.expose_refresh_token
+
+
+async def _require_swagger_token_login() -> None:
+    # Runs before the form is parsed, so a disabled route is a plain 404
+    # whatever the request body holds.
+    if not _swagger_token_login_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not Found",
+        )
+
+
 def _resolve_refresh_token(
     payload_token: str | None,
     request: Request,
@@ -171,7 +190,8 @@ async def login(
 @router.post(
     "/token",
     response_model=TokenPair,
-    summary="OAuth2 login for Swagger",
+    summary="OAuth2 login for Swagger (development only)",
+    dependencies=[Depends(_require_swagger_token_login)],
 )
 async def oauth2_token(
     db: DatabaseSession,

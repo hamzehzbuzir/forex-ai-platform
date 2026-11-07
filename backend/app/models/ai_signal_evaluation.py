@@ -109,7 +109,8 @@ class AISignalEvaluation(Base):
     # ---- verdict ----
     # ACCEPTED, or the gate that killed it: REGIME, ZONE_DISTANCE,
     # PRECISION_PLAN, RR_TOO_LOW, SPREAD_VS_STOP, SYMBOL_BUSY,
-    # FOREIGN_POSITION, NOT_VALIDATED, RISK_CAP, NEWS_BLACKOUT, ERROR.
+    # FOREIGN_POSITION, NOT_VALIDATED, RISK_CAP, NEWS_BLACKOUT,
+    # SWAP_UNSUITABLE, ERROR.
     outcome: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
     reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     executed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

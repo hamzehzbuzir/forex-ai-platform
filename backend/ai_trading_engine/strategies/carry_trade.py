@@ -186,7 +186,7 @@ class CarryTrade(Strategy):
             tp = entry + self.reward_risk * (entry - sl)
             return Signal(
                 Direction.LONG, entry, sl, tp, self.name,
-                f"Positive carry ({self.swap_long.get(symbol):.1f} pips/day) + "
+                f"Positive carry ({self.swap_long.get(symbol):.1f} swap points/day) + "
                 f"EMA{self.trend_ema_period} uptrend, pullback to EMA{self.pullback_ema_period} bounce",
                 raw_score=0.5, meta=meta,
             )
@@ -204,7 +204,7 @@ class CarryTrade(Strategy):
             tp = entry - self.reward_risk * (sl - entry)
             return Signal(
                 Direction.SHORT, entry, sl, tp, self.name,
-                f"Positive carry ({self.swap_short.get(symbol):.1f} pips/day) + "
+                f"Positive carry ({self.swap_short.get(symbol):.1f} swap points/day) + "
                 f"EMA{self.trend_ema_period} downtrend, pullback to EMA{self.pullback_ema_period} bounce",
                 raw_score=0.5, meta=meta,
             )

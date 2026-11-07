@@ -184,7 +184,9 @@ class _FakeMT5:
         account_trade_mode=None,
         order_send_retcode=None,
         order_check_retcode=0,
+        m1_rates=None,
     ):
+        self._m1_rates = m1_rates
         self._position = position
         self._symbol_info = symbol_info
         self._tick = tick
@@ -240,6 +242,10 @@ class _FakeMT5:
     def order_send(self, request):
         self.sent_requests.append(request)
         return SimpleNamespace(retcode=self._order_send_retcode, comment="")
+
+    def copy_rates_from_pos(self, symbol, timeframe, start, count):
+        # Never reach the real terminal from a test.
+        return self._m1_rates
 
 
 def _make_position(
@@ -429,3 +435,138 @@ def test_two_accounts_with_the_same_ticket_number_do_not_collide(tmp_path):
     assert tm._state_path("account-a") != tm._state_path("account-b")
     assert tm._state_path("account-a").exists()
     assert tm._state_path("account-b").exists()
+
+
+# ==========================================================
+# Hold-to-target positions (carry_trade)
+# ==========================================================
+# carry_trade was validated holding every trade to its own stop or target.
+# For such a position the manager must not move the stop to break-even,
+# close on an M1 reversal, or close on a peak retracement.
+
+
+def _m1_swing_break_rates():
+    """A steady M1 uptrend, then a sharp multi-bar selloff: breaks the
+    recent swing low with RSI weak, which market_reversal_reason flags as
+    REVERSAL_SWING_BREAK_RSI_CONFIRMED for a BUY."""
+    up = [2400.0 + i * 0.5 for i in range(60)]
+    down = [up[-1] - (i + 1) * 3.0 for i in range(10)]
+    closes = up + down
+    opens = [closes[0]] + closes[:-1]
+    return [
+        {
+            "open": o,
+            "high": max(o, c) + 0.2,
+            "low": min(o, c) - 0.2,
+            "close": c,
+        }
+        for o, c in zip(opens, closes)
+    ]
+
+
+def _seed_peak(tmp_path, ticket: int, peak: float) -> None:
+    import json
+
+    (tmp_path / "test-account.json").write_text(
+        json.dumps({str(ticket): {"peak_progress_percent": peak, "break_even_active": False}}),
+        encoding="utf-8",
+    )
+
+
+def _profitable_position_every_rule_wants_to_act_on(monkeypatch, tmp_path):
+    # Seeded peak 95%, now 65% of the way to TP: past the 50% break-even
+    # trigger, inside the 90->70 retracement tier, in profit, and the M1
+    # candles show a confirmed swing break.
+    ticket = 10000003
+    _seed_peak(tmp_path, ticket, 95.0)
+    position = _make_position(
+        ticket=ticket, comment="AI_DEMO_1a2b3c4d", price_open=2400.0, tp=2420.0, sl=2390.0, profit=26.0
+    )
+    fake = _FakeMT5(
+        position=position,
+        symbol_info=_symbol_info(),
+        tick=SimpleNamespace(bid=2413.0, ask=2413.2),
+        m1_rates=_m1_swing_break_rates(),
+    )
+    monkeypatch.setattr(tm, "mt5", fake)
+    return ticket, fake
+
+
+def _manage(ticket, **kwargs):
+    return tm.manage_demo_position(
+        account_id="test-account",
+        terminal_path="unused",
+        position_ticket=ticket,
+        expected_login=555,
+        expected_server="Broker-Demo",
+        **kwargs,
+    )
+
+
+def test_m1_fixture_really_is_a_reversal():
+    import pandas as pd
+
+    assert tm.market_reversal_reason(
+        side="BUY", candles=pd.DataFrame(_m1_swing_break_rates())
+    ) == "REVERSAL_SWING_BREAK_RSI_CONFIRMED"
+
+
+def test_hold_to_target_position_is_not_closed_and_its_stop_is_not_moved(monkeypatch, tmp_path):
+    ticket, fake = _profitable_position_every_rule_wants_to_act_on(monkeypatch, tmp_path)
+
+    result = _manage(ticket, hold_to_target=True)
+
+    assert result.position_open is True
+    assert result.event is None
+    assert result.close_reason is None
+    assert result.break_even_active is False
+    # No SL/TP modification and no closing deal was sent.
+    assert fake.sent_requests == []
+    assert result.management_actions == ()
+    # MAE/MFE inputs are still reported to the runner.
+    assert result.current_price == pytest.approx(2413.0)
+    assert result.entry_price == pytest.approx(2400.0)
+    assert result.take_profit == pytest.approx(2420.0)
+    assert result.peak_progress_percent == pytest.approx(95.0)
+
+
+def test_same_position_without_hold_to_target_is_still_managed(monkeypatch, tmp_path):
+    ticket, fake = _profitable_position_every_rule_wants_to_act_on(monkeypatch, tmp_path)
+
+    result = _manage(ticket)
+
+    assert result.position_open is False
+    assert result.close_reason == "REVERSAL_SWING_BREAK_RSI_CONFIRMED"
+    # Break-even first, then the closing deal.
+    assert [r["action"] for r in fake.sent_requests] == [
+        real_mt5.TRADE_ACTION_SLTP,
+        real_mt5.TRADE_ACTION_DEAL,
+    ]
+    assert fake.sent_requests[0]["sl"] == pytest.approx(2400.0)
+    assert fake.sent_requests[1]["type"] == real_mt5.ORDER_TYPE_SELL
+
+
+def test_peak_retracement_alone_does_not_close_a_hold_to_target_position(monkeypatch, tmp_path):
+    # No candle data, so only the 90->70 retracement tier would fire.
+    ticket = 10000004
+    _seed_peak(tmp_path, ticket, 95.0)
+    position = _make_position(ticket=ticket, price_open=2400.0, tp=2420.0, sl=2400.0, profit=26.0)
+    fake = _FakeMT5(position=position, symbol_info=_symbol_info(), tick=SimpleNamespace(bid=2413.0, ask=2413.2))
+    monkeypatch.setattr(tm, "mt5", fake)
+
+    held = _manage(ticket, hold_to_target=True)
+    assert held.position_open is True
+    assert fake.sent_requests == []
+
+
+def test_hold_to_target_is_remembered_for_the_ticket(monkeypatch, tmp_path):
+    # A later call that could not tell the strategy (hold_to_target left
+    # at its default) must not start managing a carry position.
+    ticket, fake = _profitable_position_every_rule_wants_to_act_on(monkeypatch, tmp_path)
+
+    _manage(ticket, hold_to_target=True)
+    later = _manage(ticket)
+
+    assert later.position_open is True
+    assert fake.sent_requests == []
+    assert tm._load_state("test-account")[str(ticket)]["hold_to_target"] is True
