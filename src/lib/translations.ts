@@ -572,6 +572,14 @@ const en: TranslationDictionary = {
   "settingsPage.ai.statusUnknown": "Status unknown until your accounts load",
   "settingsPage.ai.pauseUnreachable": "Could not reach your accounts, so nothing was paused. Check your connection and try again.",
   "settingsPage.enable.goldNote": "Two gold (XAUUSD) strategies, gold_1 and gold_2, also trade on demo accounts. Their backtests are small samples, which is not enough evidence of an edge.",
+  // G6 keys
+  "subscription.subtitle": "What your ForexAI access includes.",
+  "subscription.yourAccess": "Your access",
+  "subscription.earlyAccess": "Early access",
+  "subscription.earlyAccessTerms": "Free, demo accounts only.",
+  "subscription.accountLimitOne": "Up to 1 MT5 account",
+  "subscription.accountLimitMany": "Up to {count} MT5 accounts",
+  "subscription.validationNotice": "Automated trading runs on demo accounts only. A strategy is approved for demo trading from a check on historical data: minimum trade count, profit factor and drawdown. Some current approvals were made under an earlier, lower trade-count minimum and have not yet been re-checked against the current one. Passing this check is not proof of future results, and no strategy here guarantees a profit.",
 };
 
 const ar: TranslationDictionary = {
@@ -1142,6 +1150,14 @@ const ar: TranslationDictionary = {
   "settingsPage.ai.statusUnknown": "الحالة غير معروفة حتى يتم تحميل حساباتك",
   "settingsPage.ai.pauseUnreachable": "تعذّر الوصول إلى حساباتك، لذلك لم يتم إيقاف أي شيء. تحقّق من اتصالك وحاول مرة أخرى.",
   "settingsPage.enable.goldNote": "تتداول أيضاً استراتيجيتان للذهب (XAUUSD)، هما gold_1 و gold_2، على الحسابات التجريبية. اختباراتهما التاريخية مبنية على عيّنات صغيرة، وهذا ليس دليلاً كافياً على وجود أفضلية.",
+  // G6 keys
+  "subscription.subtitle": "ما يشمله وصولك إلى ForexAI.",
+  "subscription.yourAccess": "وصولك الحالي",
+  "subscription.earlyAccess": "وصول مبكر",
+  "subscription.earlyAccessTerms": "مجاني، للحسابات التجريبية (ديمو) فقط.",
+  "subscription.accountLimitOne": "حساب MT5 واحد كحد أقصى",
+  "subscription.accountLimitMany": "الحد الأقصى لحسابات MT5: {count}",
+  "subscription.validationNotice": "التداول الآلي يعمل على الحسابات التجريبية (ديمو) فقط. تُعتمد الاستراتيجية للتداول التجريبي بعد فحص على بيانات تاريخية: حد أدنى لعدد الصفقات، وعامل الربح، وأقصى تراجع. بعض الاعتمادات الحالية مُنحت وفق حد أدنى سابق وأقل لعدد الصفقات، ولم يُعَد فحصها بعد وفق الحد الحالي. اجتياز هذا الفحص ليس دليلاً على النتائج المستقبلية، ولا تضمن أي استراتيجية هنا تحقيق ربح.",
 };
 
 const translations: Record<string, TranslationDictionary> = {

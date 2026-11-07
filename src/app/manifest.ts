@@ -4,7 +4,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "ForexAI Trading Platform",
     short_name: "ForexAI",
-    description: "Secure AI-assisted Forex and MT5 Demo trading workspace.",
+    description: "Rule-based Forex strategy research workspace (demo accounts).",
     start_url: "/dashboard",
     scope: "/",
     display: "standalone",

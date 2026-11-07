@@ -16,7 +16,7 @@ export const metadata: Metadata = {
     default: "ForexAI",
     template: "%s | ForexAI",
   },
-  description: "AI-powered Forex and MT5 trading platform.",
+  description: "Rule-based Forex strategy research workspace (demo accounts).",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
