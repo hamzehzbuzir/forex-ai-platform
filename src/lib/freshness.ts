@@ -6,9 +6,13 @@ import type { MT5Account } from "@/lib/forex-api";
 //
 // The backend keeps connection_status at CONNECTED until someone presses
 // "disconnect", so it says nothing about whether the trading engine is still
-// running. last_synced_at is the only signal that moves with the engine: while
-// the runner is alive it is rewritten at least every 60 s, so anything older
-// than a few minutes means the numbers on screen are no longer current.
+// running. last_synced_at is the only signal that moves with the engine.
+//
+// The runner only rewrites it every 60 s once the snapshot-loop heartbeat
+// (fe/g1-carry-live) is deployed and the runner restarted. Before that it moves
+// only when balance, equity or positions change, so an idle but healthy runner
+// also ages into "stale". The UI copy therefore says how old the data is and
+// that no update has arrived, never that the engine is offline.
 export const LIVE_MAX_AGE_MS = 3 * 60_000;
 export const DELAYED_MAX_AGE_MS = 15 * 60_000;
 
