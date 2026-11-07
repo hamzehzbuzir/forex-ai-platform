@@ -81,6 +81,17 @@ from .base import Direction, Signal, Strategy
 # supply fresh data; a live/backtest caller should still pass a
 # current snapshot explicitly when precision matters, since these
 # drift as brokers adjust rates over time.
+#
+# LIVE CALLERS MUST PASS BROKER SWAPS. These tables are a research
+# convenience, not a live input. AUDJPY - the only symbol this
+# strategy is approved on - is deliberately absent, so CarryTrade()
+# built bare never trades it. Do not add it: a swap-free (Islamic)
+# account earns no carry, and a static entry here would make such an
+# account trade this strategy without the swap income its validated
+# edge depends on. The live runner reads mt5.symbol_info(symbol)
+# .swap_long/.swap_short (raw MT5 points, the same units
+# scripts/backtest_carry_trade.py passes) and builds this class with
+# them via AIEngineAdapter's strategy_kwargs.
 DEFAULT_SWAP_LONG = {
     "GBPUSD": -0.2, "EURUSD": -0.7, "USDJPY": -0.1, "AUDUSD": 6.3,
     "USDCAD": -0.8, "USDCHF": 0.1, "NZDUSD": 2.8, "XAUUSD": -12.6,
