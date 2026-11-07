@@ -369,6 +369,51 @@ def test_swap_free_account_is_skipped_with_a_reason(runner):
     assert skip["meta"]["swap_long"] == 0.0
 
 
+def test_disabled_swap_mode_is_swap_free_even_with_nonzero_swaps(runner):
+    # SYMBOL_SWAP_MODE_DISABLED (0): no swap is charged or paid, so the
+    # reported 5.6 / -12.8 points are not income the strategy can earn.
+    kwargs, skip = runner.carry_trade_swap_decision(
+        symbol="AUDJPY",
+        swap_read={
+            "error": None,
+            "swap_long": 5.6,
+            "swap_short": -12.8,
+            "swap_mode": 0,
+        },
+    )
+
+    assert kwargs is None
+    assert skip["outcome"] == "NOT_VALIDATED"
+    assert skip["reject_reason"] == "SWAP_FREE_NO_CARRY"
+    assert skip["meta"]["swap_mode"] == 0
+    assert skip["meta"]["swap_long"] == 5.6
+
+
+def test_other_swap_modes_keep_the_raw_points_behaviour(runner):
+    for swap_mode in (1, 2, 3, 4, 5, 6, 7, 8, None):
+        kwargs, skip = runner.carry_trade_swap_decision(
+            symbol="AUDJPY",
+            swap_read={
+                "error": None,
+                "swap_long": 5.6,
+                "swap_short": -12.8,
+                "swap_mode": swap_mode,
+            },
+        )
+
+        assert skip is None, swap_mode
+        assert kwargs == _carry_kwargs()
+
+
+def test_swap_mode_constant_matches_the_metatrader5_package(runner):
+    import MetaTrader5
+
+    assert (
+        runner.SYMBOL_SWAP_MODE_DISABLED
+        == MetaTrader5.SYMBOL_SWAP_MODE_DISABLED
+    )
+
+
 def test_unavailable_swap_is_skipped_never_defaulted(runner):
     kwargs, skip = runner.carry_trade_swap_decision(
         symbol="AUDJPY",
@@ -518,6 +563,24 @@ async def test_scan_records_swap_free_account_and_does_not_analyze(runner, monke
     assert evaluation["timeframe"] == "H1"
     assert evaluation["outcome"] == "NOT_VALIDATED"
     assert evaluation["reject_reason"] == "SWAP_FREE_NO_CARRY"
+
+
+async def test_scan_records_disabled_swap_mode_and_does_not_analyze(
+    runner, monkeypatch
+):
+    calls = _patch_scan(
+        runner,
+        monkeypatch,
+        swap_read={"error": None, "swap_long": 5.6, "swap_short": -12.8, "swap_mode": 0},
+    )
+
+    assert await _scan(runner) is None
+
+    assert calls["analyze"] == []
+    [evaluation] = calls["evaluations"]
+    assert evaluation["outcome"] == "NOT_VALIDATED"
+    assert evaluation["reject_reason"] == "SWAP_FREE_NO_CARRY"
+    assert evaluation["meta"]["swap_mode"] == 0
 
 
 async def test_scan_skips_carry_trade_when_symbol_info_is_missing(runner, monkeypatch):

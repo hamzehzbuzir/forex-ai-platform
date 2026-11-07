@@ -860,10 +860,16 @@ def missing_context_timeframes(
 
 CARRY_TRADE_STRATEGY = "carry_trade"
 
-# A swap-free (Islamic) account reports 0 both ways.
+# A swap-free (Islamic) account reports 0 both ways,
+# or a DISABLED swap_mode (below); either one skips.
 # Real carry on the validated pair is several points,
 # so this only has to separate "zero" from "not zero".
 SWAP_FREE_TOLERANCE_POINTS = 1e-6
+
+# MT5's SYMBOL_SWAP_MODE_DISABLED: the account is charged and paid no
+# swap on this symbol, whatever swap_long/swap_short still report. Kept
+# as a literal so the check does not depend on the installed package.
+SYMBOL_SWAP_MODE_DISABLED = 0
 
 
 def read_symbol_swaps(
@@ -1024,14 +1030,23 @@ def carry_trade_swap_decision(
         "swap_mode": swap_read.get("swap_mode"),
     }
 
-    if (
+    swaps_disabled = (
+        swap_read.get("swap_mode") == SYMBOL_SWAP_MODE_DISABLED
+    )
+
+    swaps_zero = (
         abs(swap_long) <= SWAP_FREE_TOLERANCE_POINTS
         and abs(swap_short) <= SWAP_FREE_TOLERANCE_POINTS
-    ):
+    )
+
+    if swaps_disabled or swaps_zero:
 
         # Swap-free account: the carry income that is part of the
         # validated edge does not exist here, so the strategy is not
-        # validated for this account and must not trade.
+        # validated for this account and must not trade. A symbol whose
+        # swap_mode is DISABLED counts as swap-free even if it still
+        # reports non-zero swap_long/swap_short, because no swap is
+        # actually charged or paid. Fail closed on either signal.
         return None, {
             "outcome": "NOT_VALIDATED",
             "reject_reason": "SWAP_FREE_NO_CARRY",
@@ -2886,8 +2901,14 @@ APP_SYNC_SECONDS = 0.5
 # The web app's freshness label reads account.last_synced_at, which only
 # moves when a snapshot is persisted. Persisting only on change made an
 # idle but healthy runner (flat account, no open positions) look dead,
-# so a snapshot is also written at least this often, changed or not.
+# so the sync time is also refreshed at least this often, changed or not.
 APP_SNAPSHOT_HEARTBEAT_SECONDS = 60.0
+
+# A changed (or first) snapshot is written in full. An unchanged one is
+# only a heartbeat: it moves last_synced_at and nothing else - see
+# persist_runtime_mt5_heartbeat for why it must not re-assert CONNECTED.
+SNAPSHOT_PERSIST_FULL = "full"
+SNAPSHOT_PERSIST_HEARTBEAT = "heartbeat"
 
 
 def snapshot_persist_due(
@@ -2897,19 +2918,26 @@ def snapshot_persist_due(
     last_persisted_at: float | None,
     now: float,
     heartbeat_seconds: float = APP_SNAPSHOT_HEARTBEAT_SECONDS,
-) -> bool:
-    """Persist on any change, and at least every heartbeat_seconds.
+) -> str | None:
+    """Say what to write for this snapshot, if anything.
+
+    SNAPSHOT_PERSIST_FULL on any change or the first snapshot,
+    SNAPSHOT_PERSIST_HEARTBEAT when nothing changed but heartbeat_seconds
+    have passed since the last write, otherwise None.
 
     `now` and `last_persisted_at` are monotonic-clock seconds.
     """
 
     if signature != last_signature:
-        return True
+        return SNAPSHOT_PERSIST_FULL
 
     if last_persisted_at is None:
-        return True
+        return SNAPSHOT_PERSIST_FULL
 
-    return (now - last_persisted_at) >= heartbeat_seconds
+    if (now - last_persisted_at) >= heartbeat_seconds:
+        return SNAPSHOT_PERSIST_HEARTBEAT
+
+    return None
 
 
 def _runtime_optional_price(
@@ -3389,6 +3417,92 @@ async def persist_runtime_mt5_snapshot(
             raise
 
 
+async def persist_runtime_mt5_heartbeat(
+    *,
+    account_info,
+    synced_at,
+) -> bool:
+    """Move only account.last_synced_at, and only on a CONNECTED account.
+
+    A heartbeat means "nothing changed, the runner is still reading MT5".
+    It must not go through apply_mt5_snapshot, which always sets
+    connection_status to CONNECTED: doing that every minute would undo a
+    Disconnect the user clicked in Settings within 60 s, and would keep
+    load_demo_account's CONNECTED startup gate permanently open. An
+    account that is not CONNECTED is left untouched, so its sync time
+    does not advertise a live connection the user switched off.
+
+    Returns True when last_synced_at was written.
+    """
+
+    if synced_at is None:
+
+        return False
+
+
+    async with AsyncSessionLocal() as db:
+
+        account = await db.get(
+            MT5Account,
+
+            account_info[
+                "account_id"
+            ],
+        )
+
+
+        if account is None:
+
+            raise RuntimeError(
+                "MT5 account disappeared "
+                "from PostgreSQL."
+            )
+
+
+        if (
+            account.user_id
+            != account_info[
+                "user_id"
+            ]
+        ):
+
+            raise RuntimeError(
+                "HARD BLOCK: MT5 account "
+                "ownership mismatch."
+            )
+
+
+        connection_status = getattr(
+            account.connection_status,
+            "value",
+            account.connection_status,
+        )
+
+
+        if str(
+            connection_status
+        ).upper() != "CONNECTED":
+
+            return False
+
+
+        try:
+
+            account.last_synced_at = synced_at
+
+            await db.commit()
+
+
+        except Exception:
+
+            await db.rollback()
+
+            raise
+
+
+        return True
+
+
 async def app_live_snapshot_loop(
     *,
     account_info,
@@ -3397,6 +3511,7 @@ async def app_live_snapshot_loop(
     last_signature = None
     last_report_signature = None
     last_persisted_at: float | None = None
+    last_heartbeat_written = True
 
 
     while True:
@@ -3441,12 +3556,42 @@ async def app_live_snapshot_loop(
                 ),
             )
 
-            if snapshot_persist_due(
+            persist_kind = snapshot_persist_due(
                 signature=signature,
                 last_signature=last_signature,
                 last_persisted_at=last_persisted_at,
                 now=time.monotonic(),
-            ):
+            )
+
+            if persist_kind == SNAPSHOT_PERSIST_HEARTBEAT:
+
+                heartbeat_written = (
+                    await persist_runtime_mt5_heartbeat(
+                        account_info=(
+                            account_info
+                        ),
+
+                        synced_at=(
+                            snapshot.synced_at
+                        ),
+                    )
+                )
+
+                # Count the attempt either way, so a DISCONNECTED account
+                # is looked up once a minute, not every APP_SYNC_SECONDS.
+                last_persisted_at = time.monotonic()
+
+                if heartbeat_written != last_heartbeat_written:
+                    if not heartbeat_written:
+                        print(
+                            "APP LIVE HEARTBEAT SKIPPED | "
+                            "account is not marked CONNECTED; "
+                            "sync time left unchanged."
+                        )
+
+                    last_heartbeat_written = heartbeat_written
+
+            elif persist_kind == SNAPSHOT_PERSIST_FULL:
 
                 await persist_runtime_mt5_snapshot(
                     account_info=(
