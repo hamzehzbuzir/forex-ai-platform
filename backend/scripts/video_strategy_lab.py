@@ -88,6 +88,7 @@ class Order:
     stop: float  # chart (bid) level
     target: float | None = None  # chart (bid) level, None = no fixed target
     tag: str = ""
+    intrabar_stop: bool = True  # False: stop only acts on closes, via manage()
 
 
 @dataclass
@@ -143,6 +144,8 @@ def simulate(strategy: Strategy, symbol: str, bars: pd.DataFrame, m1: pd.DataFra
     spread = spread_pips * pip
     slip = slip_pips * pip
 
+    strategy.symbol = symbol
+    strategy.pip = pip
     bars = strategy.prepare(bars.copy())
     tf_open = bars["open"].to_numpy()
     tf_index = bars.index
@@ -191,11 +194,15 @@ def simulate(strategy: Strategy, symbol: str, bars: pd.DataFrame, m1: pd.DataFra
                 h = m_h[lo:hi]
                 l = m_l[lo:hi]
                 o = m_o[lo:hi]
-                if d > 0:
+                if not order.intrabar_stop:
+                    sl_hit = np.zeros(len(h), dtype=bool)
+                elif d > 0:
                     sl_hit = l <= stop
-                    tp_hit = (h >= target) if target is not None else np.zeros_like(sl_hit)
                 else:
                     sl_hit = (h + spread) >= stop
+                if d > 0:
+                    tp_hit = (h >= target) if target is not None else np.zeros_like(sl_hit)
+                else:
                     tp_hit = ((l + spread) <= target) if target is not None else np.zeros_like(sl_hit)
                 k_sl = int(np.argmax(sl_hit)) if sl_hit.any() else -1
                 k_tp = int(np.argmax(tp_hit)) if tp_hit.any() else -1
