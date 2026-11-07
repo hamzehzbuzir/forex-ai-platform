@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import ProfilePageHeader from "@/components/profile/ProfilePageHeader";
+import { useLocalization } from "@/components/providers/localization-provider";
 import { replaceWith } from "@/lib/hard-navigation";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -25,6 +26,7 @@ import {
 
 export default function SecurityPageClient() {
   const { user, signOut } = useAuth();
+  const { locale, t } = useLocalization();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -41,25 +43,25 @@ export default function SecurityPageClient() {
     setErrorMessage("");
 
     if (newPassword.length < 8) {
-      setErrorMessage("The new password must contain at least 8 characters.");
+      setErrorMessage(t("security.errorLength"));
       return;
     }
     if (!/[A-Z]/.test(newPassword)) {
-      setErrorMessage("The new password must include an uppercase letter.");
+      setErrorMessage(t("security.errorUppercase"));
       return;
     }
     if (!/[0-9]/.test(newPassword)) {
-      setErrorMessage("The new password must include a number.");
+      setErrorMessage(t("security.errorNumber"));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setErrorMessage("The new passwords do not match.");
+      setErrorMessage(t("security.errorMismatch"));
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const response = await apiRequest<MessageResponse>(
+      await apiRequest<MessageResponse>(
         "/users/me/change-password",
         {
           method: "POST",
@@ -70,7 +72,7 @@ export default function SecurityPageClient() {
         },
       );
 
-      setMessage(response.message);
+      setMessage(t("security.changed"));
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
@@ -83,7 +85,7 @@ export default function SecurityPageClient() {
       setErrorMessage(
         error instanceof ForexApiError
           ? error.message
-          : "Password change failed.",
+          : t("security.failed"),
       );
     } finally {
       setIsSubmitting(false);
@@ -95,8 +97,8 @@ export default function SecurityPageClient() {
   return (
     <div className="pb-10">
       <ProfilePageHeader
-        title="Password and Security"
-        subtitle="Protect your backend ForexAI account."
+        title={t("security.title")}
+        subtitle={t("security.subtitle")}
       />
 
       <form
@@ -105,39 +107,44 @@ export default function SecurityPageClient() {
       >
         <div className="flex items-center gap-2">
           <KeyRound size={19} className="text-[#00d9b5]" />
-          <h2 className="font-bold">Change Password</h2>
+          <h2 className="font-bold">{t("security.changeTitle")}</h2>
         </div>
 
         <div className="mt-5 space-y-4">
           <PasswordField
-            label="Current password"
+            label={t("security.currentPassword")}
             value={currentPassword}
             setValue={setCurrentPassword}
             visible={showCurrent}
             setVisible={setShowCurrent}
             autoComplete="current-password"
+            showLabel={t("security.show")}
+            hideLabel={t("security.hide")}
           />
           <PasswordField
-            label="New password"
+            label={t("security.newPassword")}
             value={newPassword}
             setValue={setNewPassword}
             visible={showNew}
             setVisible={setShowNew}
             autoComplete="new-password"
+            showLabel={t("security.show")}
+            hideLabel={t("security.hide")}
           />
           <PasswordField
-            label="Confirm new password"
+            label={t("security.confirmPassword")}
             value={confirmPassword}
             setValue={setConfirmPassword}
             visible={showConfirm}
             setVisible={setShowConfirm}
             autoComplete="new-password"
+            showLabel={t("security.show")}
+            hideLabel={t("security.hide")}
           />
         </div>
 
         <p className="mt-3 text-[10px] leading-5 text-[#8294af]">
-          Use at least 8 characters, one uppercase letter, and one number.
-          Changing the password revokes all refresh sessions.
+          {t("security.rules")}
         </p>
 
         {errorMessage && (
@@ -159,12 +166,12 @@ export default function SecurityPageClient() {
           ) : isSubmitting ? (
             <>
               <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#04120f]/30 border-t-[#04120f]" />
-              Updating...
+              {t("security.updating")}
             </>
           ) : (
             <>
               <LockKeyhole size={18} />
-              Update Password
+              {t("security.update")}
             </>
           )}
         </button>
@@ -173,19 +180,18 @@ export default function SecurityPageClient() {
       <section className="mt-5 rounded-[24px] border border-[#1d2c45] bg-[#0c1628] p-5">
         <div className="flex items-center gap-2">
           <ShieldCheck size={19} className="text-[#4f8cff]" />
-          <h2 className="font-bold">Account Protection</h2>
+          <h2 className="font-bold">{t("security.protectionTitle")}</h2>
         </div>
         <div className="mt-4 rounded-2xl bg-[#091323] p-4">
-          <p className="text-sm font-semibold">Password hashing</p>
+          <p className="text-sm font-semibold">{t("security.storageTitle")}</p>
           <p className="mt-1 text-[10px] leading-5 text-[#8294af]">
-            Your platform password is verified by the backend and stored only
-            as an Argon2 password hash.
+            {t("security.storageBody")}
           </p>
         </div>
         <div className="mt-3 rounded-2xl bg-[#091323] p-4">
-          <p className="text-sm font-semibold">Two-factor authentication</p>
+          <p className="text-sm font-semibold">{t("security.twoStepTitle")}</p>
           <p className="mt-1 text-[10px] leading-5 text-[#ffad32]">
-            Backend 2FA enrollment will be added before production launch.
+            {t("security.twoStepBody")}
           </p>
         </div>
       </section>
@@ -193,22 +199,22 @@ export default function SecurityPageClient() {
       <section className="mt-5 rounded-[24px] border border-[#1d2c45] bg-[#0c1628] p-5">
         <div className="flex items-center gap-2">
           <Laptop size={19} className="text-[#00d9b5]" />
-          <h2 className="font-bold">Current Session</h2>
+          <h2 className="font-bold">{t("security.sessionTitle")}</h2>
         </div>
         <div className="mt-4 flex items-start gap-3 rounded-2xl bg-[#091323] p-4">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#4f8cff]/10 text-[#4f8cff]">
             <Smartphone size={18} />
           </span>
           <div className="min-w-0">
-            <p className="text-sm font-semibold">Current browser</p>
+            <p className="text-sm font-semibold">{t("security.currentBrowser")}</p>
             <p className="mt-1 truncate text-[10px] text-[#8294af]">
               {user.email}
             </p>
             <p className="mt-1 text-[10px] text-[#8294af]">
-              Last backend login:{" "}
+              {t("security.lastSignIn")}{" "}
               {user.last_login_at
-                ? new Date(user.last_login_at).toLocaleString()
-                : "Not available"}
+                ? new Date(user.last_login_at).toLocaleString(locale)
+                : t("security.notAvailable")}
             </p>
           </div>
         </div>
@@ -222,7 +228,7 @@ export default function SecurityPageClient() {
           className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5263]/30 bg-[#ff5263]/10 text-sm font-semibold text-[#ff5263]"
         >
           <LogOut size={17} />
-          Sign Out from This Browser
+          {t("security.signOut")}
         </button>
       </section>
     </div>
@@ -236,6 +242,8 @@ function PasswordField({
   visible,
   setVisible,
   autoComplete,
+  showLabel,
+  hideLabel,
 }: {
   label: string;
   value: string;
@@ -243,11 +251,13 @@ function PasswordField({
   visible: boolean;
   setVisible: (visible: boolean) => void;
   autoComplete: string;
+  showLabel: string;
+  hideLabel: string;
 }) {
   return (
     <label className="block">
       <span className="text-xs font-semibold text-[#b7c3d4]">{label}</span>
-      <div className="relative mt-2">
+      <div dir="ltr" className="relative mt-2">
         <KeyRound
           size={17}
           className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8294af]"
@@ -262,7 +272,7 @@ function PasswordField({
         />
         <button
           type="button"
-          aria-label={visible ? `Hide ${label}` : `Show ${label}`}
+          aria-label={`${visible ? hideLabel : showLabel}: ${label}`}
           onClick={() => setVisible(!visible)}
           className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#8294af]"
         >
