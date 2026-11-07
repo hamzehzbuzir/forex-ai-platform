@@ -2,6 +2,12 @@
 any run on our data (2026-11-07). Each class fixes its rules from the
 original source; nothing here is tuned on the results.
 
+Caveat, from the 2026-11-08 audit: R2 and R6 add a stop to a video strategy
+(Rayner's RSI(10) pullback, both sides). That strategy had already been run
+on both lab periods on 7 symbols, all main symbols except USDCAD, before R2
+was written. For R2 and R6, 2016-2026 on those 7 symbols is therefore in
+sample. Only USDCAD, the new pairs and 2010-2015 are unseen.
+
 Research log (every variant ever run counts toward the multiple-testing
 pool; do not delete entries that failed):
   R1 connors_rsi2            Connors & Alvarez, "Short Term Trading
@@ -46,6 +52,28 @@ Controls (not strategies; they test whether a result is more than chance):
          holdouts (new pairs, 2010-2015) still decide.
        - Otherwise: no evidence that the timing beats chance. R2 can then
          only survive if it also beats this control on the holdouts.
+
+Outcome. R2 was closed on 2026-11-08 under the C1 rule above, and must not
+be traded.
+  - C1 on the 8 main symbols gave p = 0.011 for 2016-21 and p = 0.156 for
+    2021-26, so there is no evidence the timing beats chance.
+  - R2 therefore had to beat C1 on the holdouts, and it did not. On EURJPY
+    and NZDUSD it took 41 trades at PF 0.60 / 0.91, with C1 p = 0.73 / 0.52.
+  - Audit wf_2bad2855-add: 3 lenses, each finding checked by a verifier told
+    to refute it. It reproduced every number above and added:
+      - On the three symbols R2's parent never saw (USDCAD, EURJPY, NZDUSD):
+        62 trades, PF 0.72, -4.70 R.
+      - Selection effect: among 22 no-edge tries with R2's trade shape, the
+        best one reaches R2's 2016-21 PF 32% of the time. One that matches
+        R2 in both periods turns up 3-8% of the time.
+      - 2021-26: t = 0.89. Without 2025 the PF is 0.97. All the profit comes
+        from 27 shorts. R2 sits at the 91st-95th percentile of its own
+        parameter neighbourhood.
+      - Rollover spread and swap modelled: PF falls from 1.90 / 1.28 to
+        1.62 / 1.10. On New York close D1 bars, the 2016-21 PF falls to 1.66.
+      - C1 draws each symbol independently, which narrows its null. A null
+        that keeps R2's clustering gives p of about 0.02-0.035 for 2016-21
+        instead of 0.011. The verdict does not change.
 """
 from __future__ import annotations
 

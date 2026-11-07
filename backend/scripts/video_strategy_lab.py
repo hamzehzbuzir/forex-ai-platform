@@ -22,12 +22,35 @@ Execution model (deliberately conservative, all prices from BID bars):
 - One position per symbol at a time. Swap is NOT modelled (noted per
   strategy; it matters for multi-day holds).
 
-Gate A (same as subscription_entitlements.py): on the unseen period
-2016-01-01 .. 2021-11-01, at least 100 trades, PF >= 1.2 after costs, and no
-single year carrying the result. The 2021-11 .. 2026-11 period is reported
-next to it; because no rule is tuned here, both periods are out-of-sample
-for these strategies, but Gate A is still judged on 2016-2021 so the bar is
-identical to the one the existing strategies failed.
+Known biases, measured by the 2026-11-08 audit. Each makes a result look
+better than live trading would:
+- D1 fills land on the daily rollover minute (17:00 New York) or the weekly
+  open. The real spread there is several times the constant one charged
+  here: the BID steps down 0.9-4.3 pips in that minute on FX, and gold's
+  reopen print sits about $0.53 below the next minute. Cost for R2: about
+  0.02 R per trade.
+- No swap. R2 held about 6 swap-nights per trade, costing about 0.01 R per
+  trade. A carry strategy must model swap, because there it is the return.
+- D1 bars are cut at Athens midnight. In the 3-4 weeks a year when US and
+  EU daylight saving differ, this leaves a one-hour Sunday bar that
+  indicators and time exits count as a full day. On New York close bars,
+  R2's 2016-2021 PF moved from 1.90 to 1.66, so threshold strategies are
+  sensitive to this.
+- The store holds no data before 2016-01-04, so a strategy that needs 200
+  bars of warmup cannot trade before 2016-10. Once older years land in the
+  same root, a re-run gives different 2016 trades. run() therefore refuses
+  to replace an existing result file unless --overwrite is passed.
+- Stop exits pay a fixed slippage even when the M1 bar runs far past the
+  stop. Small: at most -0.25 R over R2's 13 stop-outs.
+
+Gate A (same as subscription_entitlements.py): on period 1, 2016-01-01 ..
+2021-11-01, at least 100 trades, PF >= 1.2 after costs, and no single year
+carrying the result. Period 2, 2021-11 .. 2026-11, is reported next to it.
+Period 1 is unseen only for a strategy designed without looking at it, as
+with the video transcriptions. R1-R6 in research_strategies.py were designed
+after both periods had been seen, so for them only untouched data counts:
+the new pairs and 2010-2015. That is why the report keys say p1/p2, not
+"unseen".
 
 Usage (from backend/):
   python scripts/video_strategy_lab.py --strategy ttc_50ema_pullback
@@ -290,22 +313,22 @@ def metrics(rs: list[float]) -> dict:
 
 
 def period_labels() -> tuple[str, str]:
-    """Report keys for the two periods. With the default dates these are the
-    historical "unseen_2016_2021" / "design_2021_2026"; a run with --start /
-    --split / --end gets keys naming its own years, so a holdout result can
-    never be mistaken for the main one."""
-    return f"unseen_{START[:4]}_{SPLIT[:4]}", f"design_{SPLIT[:4]}_{END[:4]}"
+    """Report keys for the two periods, naming their own years (p1_2016_2021,
+    p2_2021_2026 with the default dates), so a holdout result can never be
+    mistaken for the main one. Result files written before 2026-11-08 use
+    the old keys unseen_* / design_*."""
+    return f"p1_{START[:4]}_{SPLIT[:4]}", f"p2_{SPLIT[:4]}_{END[:4]}"
 
 
 def period_report(trades: list[Trade]) -> dict:
     split = pd.Timestamp(SPLIT)
-    unseen = [t for t in trades if pd.Timestamp(t.entry_time) < split]
-    design = [t for t in trades if pd.Timestamp(t.entry_time) >= split]
+    p1 = [t for t in trades if pd.Timestamp(t.entry_time) < split]
+    p2 = [t for t in trades if pd.Timestamp(t.entry_time) >= split]
     by_year: dict[str, float] = {}
-    for t in unseen:
+    for t in p1:
         y = t.entry_time[:4]
         by_year[y] = by_year.get(y, 0.0) + t.r
-    u = metrics([t.r for t in unseen])
+    u = metrics([t.r for t in p1])
     net = u["net_r"]
     top_share = None
     if net > 0:
@@ -322,10 +345,10 @@ def period_report(trades: list[Trade]) -> dict:
     return {
         "periods": {a_key: [START, SPLIT], b_key: [SPLIT, END]},
         a_key: u,
-        b_key: metrics([t.r for t in design]),
+        b_key: metrics([t.r for t in p2]),
         "full": metrics([t.r for t in trades]),
-        "unseen_by_year_r": {k: round(v, 2) for k, v in sorted(by_year.items())},
-        "unseen_top_year_share": top_share,
+        "p1_by_year_r": {k: round(v, 2) for k, v in sorted(by_year.items())},
+        "p1_top_year_share": top_share,
         "gate_a": gate,
     }
 
@@ -333,10 +356,17 @@ def period_report(trades: list[Trade]) -> dict:
 # --------------------------------------------------------------------------- runner
 
 
-def run(strategy: Strategy, symbols: list[str], root: Path, tag: str = "") -> dict:
+def run(strategy: Strategy, symbols: list[str], root: Path, tag: str = "",
+        overwrite: bool = False) -> dict:
     """Run one strategy on each symbol. Results go to OUT_DIR/<name>.json, or
     <name>__<tag>.json when a tag is given, so a holdout or partial-symbol run
-    never overwrites the main result file."""
+    never overwrites the main result file. An existing file is only replaced
+    with overwrite=True: the same command can give different trades once
+    more history lands in the store."""
+    stem = f"{strategy.name}__{tag}" if tag else strategy.name
+    target = OUT_DIR / f"{stem}.json"
+    if target.exists() and not overwrite:
+        raise SystemExit(f"{target} exists; pass a new --tag, or --overwrite to replace it")
     a_key, b_key = period_labels()
     out: dict = {
         "strategy": strategy.name,
@@ -359,8 +389,7 @@ def run(strategy: Strategy, symbols: list[str], root: Path, tag: str = "") -> di
               f"{b_key} {rep[b_key]}  gate={rep['gate_a']['pass']}", flush=True)
     out["pooled"] = period_report(all_trades)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    stem = f"{strategy.name}__{tag}" if tag else strategy.name
-    (OUT_DIR / f"{stem}.json").write_text(json.dumps(out, indent=1))
+    target.write_text(json.dumps(out, indent=1))
     pd.DataFrame([asdict(t) for t in all_trades]).to_csv(OUT_DIR / f"{stem}_trades.csv", index=False)
     return out
 
@@ -380,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--end", default=END, help="end of data (default %(default)s)")
     ap.add_argument("--tag", default="", help="output suffix; required unless the run uses the "
                     "default dates and default symbols, so the main result is never overwritten")
+    ap.add_argument("--overwrite", action="store_true", help="replace an existing result file")
     args = ap.parse_args(argv)
     names = list(REGISTRY) if args.strategy == "all" else args.strategy.split(",")
     symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
@@ -390,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = {}
     for name in names:
         print(f"== {name}", flush=True)
-        res = run(REGISTRY[name](), symbols, Path(args.root), tag=args.tag)
+        res = run(REGISTRY[name](), symbols, Path(args.root), tag=args.tag, overwrite=args.overwrite)
         summary[name] = res["pooled"]
         p = res["pooled"]
         a_key, b_key = period_labels()
