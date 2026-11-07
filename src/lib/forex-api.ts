@@ -160,6 +160,7 @@ const WRITE_TIMEOUT_MESSAGE =
   "The server did not respond in time. Your change may still have been saved, so check before trying again.";
 const STORAGE_BLOCKED_MESSAGE =
   "This browser is blocking site storage, so you cannot stay signed in. Allow cookies and site data for this site, then try again.";
+const SESSION_EXPIRED_MESSAGE = "Your session has expired.";
 
 let refreshPromise: Promise<ApiSession> | null = null;
 
@@ -454,9 +455,33 @@ async function publicRequest<T>(
   return parseResponse<T>(response);
 }
 
+function sessionExpiredError() {
+  return new ForexApiError(401, SESSION_EXPIRED_MESSAGE, "session_expired");
+}
+
+// Best effort: revokes a refresh token this browser should no longer hold,
+// and the answer deletes the refresh cookie. keepalive lets it finish even
+// when the page navigates away (sign-out goes straight to /login), and the
+// "refresh" time limit outlasts the proxy, so the cookie-clearing answer (the
+// backend's or the proxy's own) always arrives. Never rejects.
+function sendLogout(refreshToken: string | null | undefined): Promise<void> {
+  return publicRequest<MessageResponse>(
+    "/auth/logout",
+    {
+      method: "POST",
+      body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+      keepalive: true,
+    },
+    "refresh",
+  ).then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
 export async function refreshApiSession(): Promise<ApiSession> {
   const session = readApiSession();
-  if (!session) throw new ForexApiError(401, "Your session has expired.");
+  if (!session) throw sessionExpiredError();
 
   // Its own, longer time limit: aborting a refresh the server still completes
   // would leave this browser with a revoked token (see REFRESH_TIMEOUT_MS).
@@ -472,6 +497,17 @@ export async function refreshApiSession(): Promise<ApiSession> {
     },
     "refresh",
   );
+
+  // On a sleeping backend the refresh can take tens of seconds. If the user
+  // signed out meanwhile (in this tab or another), or another account signed
+  // in, saving this session would silently undo that. Drop it instead, and
+  // after a sign-out revoke the refresh token the server just issued into
+  // the shared cookie.
+  const stored = readApiSession();
+  if (!stored || stored.user.id !== session.user.id) {
+    if (!stored) void sendLogout(response.tokens.refresh_token);
+    throw sessionExpiredError();
+  }
 
   const nextSession: ApiSession = {
     user: response.user,
@@ -492,9 +528,11 @@ export async function getRefreshedSession() {
   return refreshPromise;
 }
 
-function readNewerSession(rejectedAccessToken: string) {
+function readNewerSession(rejectedAccessToken: string, userId?: string) {
   const session = readApiSession();
-  return session && session.tokens.access_token !== rejectedAccessToken
+  return session &&
+    session.tokens.access_token !== rejectedAccessToken &&
+    (userId === undefined || session.user.id === userId)
     ? session
     : null;
 }
@@ -511,10 +549,12 @@ function readNewerSession(rejectedAccessToken: string) {
  */
 export async function refreshAfterUnauthorized(
   rejectedAccessToken: string,
+  userId?: string,
 ): Promise<ApiSession> {
   // An earlier refresh, in this tab or another one, may already have saved
   // a new token; reuse it rather than spending the refresh token again.
-  const alreadyRefreshed = readNewerSession(rejectedAccessToken);
+  // Another user's session is never reused for this user's request.
+  const alreadyRefreshed = readNewerSession(rejectedAccessToken, userId);
   if (alreadyRefreshed) return alreadyRefreshed;
 
   try {
@@ -525,12 +565,12 @@ export async function refreshAfterUnauthorized(
     // Refresh tokens are single use and every tab shares the same cookie,
     // so this refusal can mean another tab won the race. Its new session
     // may land a moment later.
-    let sibling = readNewerSession(rejectedAccessToken);
+    let sibling = readNewerSession(rejectedAccessToken, userId);
     if (!sibling && error.status === 401) {
       await new Promise((resolve) =>
         setTimeout(resolve, SIBLING_REFRESH_GRACE_MS),
       );
-      sibling = readNewerSession(rejectedAccessToken);
+      sibling = readNewerSession(rejectedAccessToken, userId);
     }
     if (sibling) return sibling;
 
@@ -583,6 +623,7 @@ export async function apiRequest<T>(
   // request returns, data or error, goes back to the caller untouched.
   const refreshed = await refreshAfterUnauthorized(
     session.tokens.access_token,
+    session.user.id,
   );
   const retry = await fetchWithTimeout(
     url,
@@ -614,35 +655,18 @@ export function loginAccount(input: { email: string; password: string }) {
   );
 }
 
-export async function logoutAccount() {
-  const session = readApiSession();
-  if (session) {
-    try {
-      // The local sign-out below happens either way, so a sleeping backend
-      // should hold it up for the shorter read timeout at most.
-      await publicRequest<MessageResponse>(
-        "/auth/logout",
-        {
-          method: "POST",
-          body: JSON.stringify(
-            session.tokens.refresh_token
-              ? { refresh_token: session.tokens.refresh_token }
-              : {},
-          ),
-        },
-        "read",
-      );
-    } catch {
-      // Local sign-out still succeeds if the API is temporarily unavailable.
-    }
-  }
+/**
+ * Signs this browser out. The local session is cleared at once, before any
+ * network call, so closing the app right after tapping "Sign out" never
+ * leaves the user signed in. The server-side revoke, whose answer also
+ * deletes the HttpOnly refresh cookie, then runs in the background; the
+ * returned promise settles when it is done and never rejects.
+ */
+export function logoutAccount(): Promise<void> {
+  const refreshToken = readApiSession()?.tokens.refresh_token;
   clearApiSession();
-}
-
-export function getPlanLabel(plan: SubscriptionPlan) {
-  if (plan === "ULTIMATE") return "Ultimate Trader";
-  if (plan === "PRO") return "Pro Trader";
-  return "Starter";
+  // Sent even without a stored session: the refresh cookie may still be set.
+  return sendLogout(refreshToken);
 }
 
 

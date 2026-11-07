@@ -41,10 +41,17 @@ function AuthGateContent({
   const {
     isLoading,
     isAuthenticated,
+    isVerified,
   } = useAuth();
 
   const isPublicRoute = PUBLIC_ROUTES.has(pathname);
   const isAuthRoute = AUTH_ROUTES.has(pathname);
+
+  // Protected pages render from the cached session at once (and keep working
+  // offline). The sign-in pages are different: a cached session may already
+  // be revoked (password changed elsewhere, reset by an operator), so they
+  // stay usable until the server has confirmed it, and only then move on.
+  const leaveAuthRoute = isAuthenticated && isVerified && isAuthRoute;
 
   useEffect(() => {
     if (isLoading) {
@@ -56,14 +63,14 @@ function AuthGateContent({
       return;
     }
 
-    if (isAuthenticated && isAuthRoute) {
+    if (leaveAuthRoute) {
       replaceWith("/dashboard");
     }
   }, [
     isAuthenticated,
     isLoading,
-    isAuthRoute,
     isPublicRoute,
+    leaveAuthRoute,
   ]);
 
   if (isLoading) {
@@ -72,7 +79,7 @@ function AuthGateContent({
 
   if (
     (!isAuthenticated && !isPublicRoute) ||
-    (isAuthenticated && isAuthRoute)
+    leaveAuthRoute
   ) {
     return <AuthLoadingScreen />;
   }

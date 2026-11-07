@@ -18,7 +18,7 @@ import { useLocalization } from "@/components/providers/localization-provider";
 import { replaceWith } from "@/lib/hard-navigation";
 import { useAuth } from "@/lib/auth-context";
 import {
-  ForexApiError,
+  apiErrorText,
   apiRequest,
   clearApiSession,
   type MessageResponse,
@@ -27,6 +27,7 @@ import {
 export default function SecurityPageClient() {
   const { user, signOut } = useAuth();
   const { locale, t } = useLocalization();
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -83,9 +84,7 @@ export default function SecurityPageClient() {
       }, 1500);
     } catch (error) {
       setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : t("security.failed"),
+        apiErrorText(error, t, t("security.failed")),
       );
     } finally {
       setIsSubmitting(false);
@@ -221,14 +220,18 @@ export default function SecurityPageClient() {
 
         <button
           type="button"
+          disabled={isSigningOut}
+          aria-busy={isSigningOut || undefined}
           onClick={async () => {
+            if (isSigningOut) return;
+            setIsSigningOut(true);
             await signOut();
             replaceWith("/login");
           }}
-          className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5263]/30 bg-[#ff5263]/10 text-sm font-semibold text-[#ff5263]"
+          className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5263]/30 bg-[#ff5263]/10 text-sm font-semibold text-[#ff5263] disabled:cursor-wait disabled:opacity-60"
         >
           <LogOut size={17} />
-          {t("security.signOut")}
+          {isSigningOut ? t("security.signingOut") : t("security.signOut")}
         </button>
       </section>
     </div>
