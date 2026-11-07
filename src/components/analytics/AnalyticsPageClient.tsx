@@ -24,10 +24,17 @@ import {
   YAxis,
 } from "recharts";
 
+import { NoAccountState } from "@/components/accounts/AccountSetup";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { useLocalization } from "@/components/providers/localization-provider";
 import { AccountModeTag } from "@/components/trades/TradesPageClient";
+import { useMt5ConnectAvailability } from "@/hooks/use-mt5-connect-availability";
 import { useMt5TradeAnalytics } from "@/hooks/use-mt5-trade-analytics";
+import {
+  formatSyncTime,
+  getAccountFreshness,
+  useNow,
+} from "@/lib/freshness";
 
 
 // Below this many closed trades, win rate and profit factor are mostly noise.
@@ -87,16 +94,6 @@ function formatCount(
 }
 
 
-function formatDateTime(value: string) {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-
-  return date.toLocaleString();
-}
-
 
 function profitTextClass(
   value: number | null,
@@ -115,12 +112,14 @@ function MetricCard({
   description,
   icon,
   valueClass = "text-white",
+  descriptionClass = "text-[#8294af]",
 }: {
   title: string;
   value: string;
   description: string;
   icon: React.ReactNode;
   valueClass?: string;
+  descriptionClass?: string;
 }) {
   return (
     <article className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4">
@@ -140,7 +139,7 @@ function MetricCard({
         {value}
       </p>
 
-      <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
+      <p className={`mt-1 text-[10px] leading-4 ${descriptionClass}`}>
         {description}
       </p>
     </article>
@@ -150,11 +149,15 @@ function MetricCard({
 
 export default function AnalyticsPageClient() {
   const {
+    accounts,
     selectedAccount,
     isLoading: accountsLoading,
+    errorMessage: accountsError,
   } = useSelectedAccount();
 
-  const { t } = useLocalization();
+  const { t, locale } = useLocalization();
+  const { available: connectAvailable } = useMt5ConnectAvailability();
+  const now = useNow();
 
   const {
     analytics: loadedAnalytics,
@@ -178,10 +181,34 @@ export default function AnalyticsPageClient() {
     selectedAccount?.currency ?? null;
 
   // The account cards are the last synced MT5 snapshot, not a live feed.
-  const snapshotDescription =
-    selectedAccount?.last_synced_at
-      ? `${t("analytics.asOf")} ${formatDateTime(selectedAccount.last_synced_at)}`
-      : t("trade.notSynced");
+  // Same wording and amber "as of" treatment as the dashboard cards.
+  const syncTime = formatSyncTime(
+    selectedAccount?.last_synced_at ?? null,
+    locale,
+    now,
+  );
+
+  const snapshotDescription = syncTime
+    ? t("status.asOf").replace("{time}", syncTime)
+    : t("trade.notSynced");
+
+  const snapshotClass =
+    selectedAccount &&
+    getAccountFreshness(selectedAccount, now) !== "live"
+      ? "text-[#ffad32]"
+      : "text-[#8294af]";
+
+  const historySyncTime = formatSyncTime(
+    analytics?.last_synced_at ?? null,
+    locale,
+    now,
+  );
+
+  const historySyncClass =
+    analytics &&
+    getAccountFreshness(analytics, now) !== "live"
+      ? "text-[#ffad32]"
+      : "text-[#8294af]";
 
   const marginLevel =
     selectedAccount?.margin_level;
@@ -278,33 +305,12 @@ export default function AnalyticsPageClient() {
       </div>
 
       {!selectedAccount ? (
-        <div className="mt-5 rounded-[22px] border border-dashed border-[#1d2c45] bg-[#0c1628] p-7 text-center">
-          <WalletCards
-            size={30}
-            className="mx-auto text-[#4f8cff]"
-          />
-
-          <p className="mt-3 text-sm font-semibold text-white">
-            {accountsLoading
-              ? t("header.loadingAccount")
-              : t("header.noAccountSelected")}
-          </p>
-
-          {!accountsLoading && (
-            <>
-              <p className="mx-auto mt-2 max-w-[330px] text-xs leading-5 text-[#8294af]">
-                {t("trades.selectAccountHint")}
-              </p>
-
-              <a
-                href="/settings"
-                className="mt-4 inline-flex rounded-xl border border-[#1d2c45] bg-[#091323] px-4 py-2 text-xs font-semibold text-[#00d9b5]"
-              >
-                {t("trades.openSettings")}
-              </a>
-            </>
-          )}
-        </div>
+        <NoAccountState
+          accountsLoading={accountsLoading}
+          hasAccounts={accounts.length > 0}
+          loadFailed={Boolean(accountsError) && accounts.length === 0}
+          connectAvailable={connectAvailable}
+        />
       ) : (
         <>
           {/* LAST SYNCED MT5 ACCOUNT SNAPSHOT */}
@@ -318,6 +324,7 @@ export default function AnalyticsPageClient() {
                 currency,
               )}
               description={snapshotDescription}
+              descriptionClass={snapshotClass}
               icon={
                 <CircleDollarSign size={17} />
               }
@@ -330,6 +337,7 @@ export default function AnalyticsPageClient() {
                 currency,
               )}
               description={snapshotDescription}
+              descriptionClass={snapshotClass}
               valueClass="text-[#00d9b5]"
               icon={<WalletCards size={17} />}
             />
@@ -341,6 +349,7 @@ export default function AnalyticsPageClient() {
                 currency,
               )}
               description={snapshotDescription}
+              descriptionClass={snapshotClass}
               valueClass={profitTextClass(
                 floatingProfit,
               )}
@@ -354,6 +363,7 @@ export default function AnalyticsPageClient() {
                 currency,
               )}
               description={snapshotDescription}
+              descriptionClass={snapshotClass}
               icon={<Gauge size={17} />}
             />
 
@@ -364,6 +374,9 @@ export default function AnalyticsPageClient() {
                 marginInUse
                   ? snapshotDescription
                   : t("analytics.noMarginInUse")
+              }
+              descriptionClass={
+                marginInUse ? snapshotClass : undefined
               }
               valueClass={
                 marginLevelText === "—"
@@ -416,10 +429,11 @@ export default function AnalyticsPageClient() {
                     />
                   </div>
 
-                  <p className="mt-1 text-[10px] text-[#8294af]">
-                    {analytics?.last_synced_at
-                      ? formatDateTime(
-                          analytics.last_synced_at,
+                  <p className={`mt-1 text-[10px] ${historySyncClass}`}>
+                    {historySyncTime
+                      ? t("status.asOf").replace(
+                          "{time}",
+                          historySyncTime,
                         )
                       : t("trade.notSynced")}
                   </p>
