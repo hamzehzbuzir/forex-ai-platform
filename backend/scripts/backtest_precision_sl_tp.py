@@ -51,6 +51,15 @@ Usage:
   python scripts/backtest_precision_sl_tp.py --floor=1.0
   python scripts/backtest_precision_sl_tp.py --strategy=macd_momentum
   python scripts/backtest_precision_sl_tp.py --symbol=EURUSD
+  python scripts/backtest_precision_sl_tp.py --strategy=macd_momentum --symbol=EURUSD \\
+      --source dukascopy --start 2016-01-01 --end 2021-11-01   # Dukascopy candles, same logic
+
+Context join: the default ("reference") hands build_precision_sl_tp_plan
+every context bar that OPENED at or before the primary bar's open time,
+which includes the still-forming context bar with its full future OHLC.
+Live, the runner only ever reads closed candles (copy_rates_from_pos start
+position 1), so --context-join=closed reproduces that instead. The default
+is unchanged so earlier results stay reproducible.
 """
 
 from __future__ import annotations
@@ -65,6 +74,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.services.ai_strategy_schedule import STRATEGY_SCHEDULES, validate_live_zone_entry
 from app.services.precision_sl_tp import build_precision_sl_tp_plan
@@ -78,6 +88,7 @@ from ai_trading_engine.strategies.mean_reversion import RsiBollingerMeanReversio
 from ai_trading_engine.strategies.momentum import MacdMomentum
 from ai_trading_engine.strategies.support_resistance import SupportResistanceRejection
 from ai_trading_engine.strategies.trend_following import EmaTrendFollowing
+from history_source import get_frames, parse_source_args
 
 # Same constants as ai_demo_learning_runner.py (lines 198/200) - kept in
 # sync deliberately so this reproduces the exact live gate sequence.
@@ -114,6 +125,8 @@ BAR_COUNT = {"M5": 60_000, "M15": 25_000, "H1": 10_000}
 # ~50-70 trade sample is not evidence, whatever the profit factor says.
 BAR_MULTIPLIER = 1.0
 MINUTES_PER_BAR = {"M5": 5, "M15": 15, "H1": 60}
+# Context bar durations, for the closed-candle context join below.
+CONTEXT_MINUTES = {"M15": 15, "H1": 60, "H4": 240}
 CONTEXT_COUNT = 5_000
 LOOKBACK = 60  # trailing candles handed to build_precision_sl_tp_plan (its own windows are <=40)
 # generate_signal() recomputes indicators over its whole input each call,
@@ -143,6 +156,17 @@ ADX_TREND_THRESHOLD = 22.0
 VOL_HIGH_PCT = 0.8
 VOL_LOW_PCT = 0.2
 REGIME_LOOKBACK = 250
+
+# Data source (main() sets these from --source/--start/--end). MT5 unless
+# asked otherwise; see history_source.py for the Dukascopy frame contract.
+SOURCE = "mt5"
+START: pd.Timestamp | None = None
+END: pd.Timestamp | None = None
+# Primary warm-up for Dukascopy runs: SIGNAL_WINDOW for the strategy slice
+# plus enough bars for classify_series' ADX/ATR-rank to settle.
+DUKASCOPY_PRIMARY_WARMUP = 3_000
+CONTEXT_JOINS = ("reference", "closed")
+CONTEXT_JOIN = "reference"
 
 
 def rates_to_frame(rates) -> pd.DataFrame:
@@ -174,11 +198,36 @@ def classify_series(df: pd.DataFrame) -> pd.Series:
     return regime
 
 
+def context_join_shift(primary_tf: str, context_tf: str, join: str) -> pd.Timedelta:
+    """Offset added to a primary bar's OPEN time before the context
+    searchsorted(..., side="right"): context bars with open <= that moment
+    are handed to the plan.
+
+    "reference": shift 0, i.e. every context bar opened by the primary
+    bar's open - including the still-forming one (its full OHLC is future
+    data at decision time). "closed": shift = primary - context duration,
+    i.e. context open + context duration <= primary open + primary
+    duration - exactly the candles already closed when the primary bar
+    closes, which is what the live runner reads.
+    """
+    if join == "reference":
+        return pd.Timedelta(0)
+    if join == "closed":
+        return pd.Timedelta(minutes=MINUTES_PER_BAR[primary_tf] - CONTEXT_MINUTES[context_tf])
+    raise ValueError(f"unknown context join {join!r}; use one of {CONTEXT_JOINS}")
+
+
 def candles_from_df(df: pd.DataFrame) -> list[dict]:
     return df[["open", "high", "low", "close"]].to_dict("records")
 
 
 def load_frames(symbol: str, primary_tf: str, context_tf: str):
+    if SOURCE == "dukascopy":
+        frames = get_frames(
+            symbol, [primary_tf, context_tf], START, END,
+            warmup_bars={primary_tf: DUKASCOPY_PRIMARY_WARMUP, context_tf: LOOKBACK + 10},
+        )
+        return frames[primary_tf], frames[context_tf]
     if not mt5.initialize():
         raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}")
     try:
@@ -205,17 +254,33 @@ def run_symbol(
     floor_mult: float | None,
     max_stop: float | None = None,
     zone_mult: float | None = None,
+    *,
+    trade_start: pd.Timestamp | None = None,
+    trade_end: pd.Timestamp | None = None,
+    frames: tuple[pd.DataFrame, pd.DataFrame] | None = None,
+    spread_pips: float | None = None,
 ) -> dict:
+    """trade_start/trade_end (optional) bound the bars at which a NEW trade
+    may be considered: earlier bars are warm-up only, and the walk stops at
+    trade_end (an open trade still runs to its exit on later bars). frames
+    and spread_pips let a caller supply its own (primary, context) candles
+    and spread; all four default to this script's own behaviour."""
     strategy, primary_tf, context_tf = STRATEGIES[strategy_name]
-    primary, context = load_frames(symbol, primary_tf, context_tf)
+    if frames is not None:
+        primary, context = frames
+    else:
+        primary, context = load_frames(symbol, primary_tf, context_tf)
 
     empty = {"symbol": symbol, "strategy": strategy_name, "trades": [], "n_bars": 0}
     if primary is None or len(primary) == 0:
         return empty
 
     pip_size = 0.01 if symbol.upper().endswith("JPY") else PIP_SIZE.get(symbol, DEFAULT_PIP_SIZE)
-    spread_price = ASSUMED_SPREAD_PIPS.get(symbol, DEFAULT_SPREAD_PIPS) * pip_size
+    if spread_pips is None:
+        spread_pips = ASSUMED_SPREAD_PIPS.get(symbol, DEFAULT_SPREAD_PIPS)
+    spread_price = spread_pips * pip_size
     minutes_per_bar = MINUTES_PER_BAR[primary_tf]
+    context_shift = context_join_shift(primary_tf, context_tf, CONTEXT_JOIN)
 
     min_bars = strategy.min_bars_required
     n = len(primary)
@@ -266,7 +331,12 @@ def run_symbol(
         context_index = context.index
 
     i = min_bars
-    while i < n - 1:
+    if trade_start is not None:
+        i = max(i, int(index.searchsorted(trade_start, side="left")))
+    stop_at = n - 1
+    if trade_end is not None:
+        stop_at = min(stop_at, int(index.searchsorted(trade_end, side="left")))
+    while i < stop_at:
         df_slice = primary.iloc[max(0, i + 1 - SIGNAL_WINDOW) : i + 1]
 
         signal = strategy.generate_signal(df_slice, symbol)
@@ -311,7 +381,7 @@ def run_symbol(
             # searchsorted instead of a boolean mask over the whole
             # context frame: same "everything at or before this bar"
             # slice, without rescanning it on every signal.
-            cutoff = int(context_index.searchsorted(index[i], side="right"))
+            cutoff = int(context_index.searchsorted(index[i] + context_shift, side="right"))
             if cutoff:
                 context_candles = context_candles_all[max(0, cutoff - LOOKBACK) : cutoff]
 
@@ -393,6 +463,13 @@ def run_symbol(
                 "exit_reason": exit_reason,
                 "minutes_to_exit": (exit_idx - i) * minutes_per_bar,
                 "r_multiple": rr if exit_reason == "tp" else -1.0,
+                # Not used by this script's own summary; kept so callers
+                # can re-price the trade (costs) and place it in time.
+                "exit_time": index[exit_idx],
+                "entry": entry,
+                "stop_loss": sl,
+                "take_profit": tp,
+                "spread_price": spread_price,
             }
         )
 
@@ -465,7 +542,14 @@ def summarize(strategy_name: str, results: list[dict]) -> dict:
 
 
 def main():
+    global SOURCE, START, END, CONTEXT_JOIN
     args = sys.argv[1:]
+    SOURCE, START, END = parse_source_args(args)
+    for arg in args:
+        if arg.startswith("--context-join="):
+            CONTEXT_JOIN = arg.split("=", 1)[1]
+            if CONTEXT_JOIN not in CONTEXT_JOINS:
+                raise SystemExit(f"--context-join must be one of {CONTEXT_JOINS}")
     floor_mult = None
     max_stop = None
     zone_mult = None
@@ -496,6 +580,8 @@ def main():
         parts.append(f"floor={floor_mult}x median range")
     label = " + ".join(parts) if parts else "BASELINE (production logic, unmodified)"
     print(f"Variant: {label}")
+    window = f" {START:%Y-%m-%d} -> {END:%Y-%m-%d}" if SOURCE == "dukascopy" else ""
+    print(f"Source: {SOURCE}{window} | context join: {CONTEXT_JOIN}")
 
     summaries = []
     for strategy_name in STRATEGIES:
