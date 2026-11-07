@@ -111,7 +111,25 @@ def _analysis(*, direction, entry, stop_loss, take_profit):
     }
 
 
-def test_gold_1_now_reaches_a_candidate_on_its_own_levels():
+def _approve_for_test(monkeypatch, name):
+    # These tests cover own-plan mechanics, not approval: gold_1 and
+    # gold_2_zero_reversal were retired 2026-11-07 (Gate A), so approve
+    # them here only to reach the plan code.
+    from app.services.subscription_entitlements import (
+        STRATEGY_ENTITLEMENTS,
+        StrategyEntitlement,
+        SubscriptionPlan,
+    )
+
+    monkeypatch.setitem(
+        STRATEGY_ENTITLEMENTS,
+        name,
+        StrategyEntitlement(SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"),
+    )
+
+
+def test_gold_1_now_reaches_a_candidate_on_its_own_levels(monkeypatch):
+    _approve_for_test(monkeypatch, "gold_1")
     sink = []
     candidate = build_candidate(
         batch=_gold_batch(),
@@ -130,7 +148,8 @@ def test_gold_1_now_reaches_a_candidate_on_its_own_levels():
     assert sink[-1]["outcome"] == "ACCEPTED"
 
 
-def test_gold_2_scalp_target_clears_its_own_rr_floor():
+def test_gold_2_scalp_target_clears_its_own_rr_floor(monkeypatch):
+    _approve_for_test(monkeypatch, "gold_2_zero_reversal")
     # 1.3:1 is the ratio gold_2 was validated at; the global 1.5 floor
     # would have silently rejected every one of its signals.
     assert STRATEGY_MIN_RISK_REWARD["gold_2_zero_reversal"] < 1.3 < MIN_RISK_REWARD
@@ -149,7 +168,8 @@ def test_gold_2_scalp_target_clears_its_own_rr_floor():
     assert sink[-1]["outcome"] == "ACCEPTED"
 
 
-def test_global_rr_floor_still_applies_to_everything_else():
+def test_global_rr_floor_still_applies_to_everything_else(monkeypatch):
+    _approve_for_test(monkeypatch, "gold_1")
     sink = []
     candidate = build_candidate(
         batch=_gold_batch(),
@@ -164,7 +184,9 @@ def test_global_rr_floor_still_applies_to_everything_else():
     assert sink[-1]["outcome"] == "RR_TOO_LOW"
 
 
-@pytest.mark.parametrize("strategy", ["smc_hazam", "quick_scalp"])
+@pytest.mark.parametrize(
+    "strategy", ["smc_hazam", "quick_scalp", "gold_1", "gold_2_zero_reversal"]
+)
 def test_research_strategies_do_not_trade_on_their_own_levels(strategy):
     # Even with ALLOW_RESEARCH_DEMO_STRATEGIES=true (which waives the
     # governance gate), a research strategy must not trade on its own levels.

@@ -134,11 +134,11 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
     # against H4 structure, exactly as the course teaches it. Backtest
     # (2026-08-24, 14mo M1 history, 400k bars): mixed long+short fails
     # the profit-factor/Sharpe gate; short-only alone clears every
-    # threshold (55 trades, PF 1.32, Sharpe 1.13). Approved for demo
-    # on that evidence - see subscription_entitlements.py and
-    # gold_supply_demand.py's module docstring for the full picture.
-    # A larger (~3.3yr) confirmation run was started but killed before
-    # completion at the account owner's request, for time.
+    # threshold (55 trades, PF 1.32, Sharpe 1.13). That was a short
+    # sample: on 10 years of Dukascopy data it fails Gate A (unseen
+    # 2016-2021 PF 0.287) and was retired to RESEARCH 2026-11-07 - see
+    # subscription_entitlements.py. The schedule stays so research
+    # logging keeps working.
     "gold_1": StrategySchedule(
         strategy_name="gold_1",
         primary_timeframe="M1",
@@ -149,11 +149,10 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
     # the same original course transcripts (video_03) - re-derived
     # 2026-08-24 after the course's own instructor sent live scalp-zone
     # levels. Same M1/H4 structure as gold_1, but a lighter entry
-    # confirmation and a scalp-sized target. Backtest passed the full
-    # validation gate outright (72 trades, PF 1.238, Sharpe 1.022,
-    # consistency 0.833, max DD 2.00%) after a 7-step evidence-based
-    # tuning arc - see Gold2ZeroReversal's own docstring for the full
-    # history, every step a real backtest, not a guess.
+    # confirmation and a scalp-sized target. Its 14-month pass (72
+    # trades, PF 1.238) did not hold on 10 years of Dukascopy data
+    # (unseen 2016-2021: 15 trades, PF 0.370); retired to RESEARCH
+    # 2026-11-07 - see subscription_entitlements.py.
     "gold_2_zero_reversal": StrategySchedule(
         strategy_name="gold_2_zero_reversal",
         primary_timeframe="M1",
@@ -246,6 +245,12 @@ STRATEGY_SCHEDULES: dict[str, StrategySchedule] = {
     # The wider lesson, which cost two wrong calls this week: a ~50-70
     # trade sample is not evidence. AUDUSD cleared the 30-trade gate on
     # 57 trades while having no real edge at all.
+    #
+    # 2026-11-07, 10 years of Dukascopy data: AUDJPY too falls short of
+    # Gate A on the unseen 2016-2021 period (203 trades, PF 1.11 at a
+    # realistic swap, 1.20 only with today's swap credited to every
+    # year). Kept on demo as a forward test only - see
+    # subscription_entitlements.py.
     "carry_trade": StrategySchedule(
         strategy_name="carry_trade",
         primary_timeframe="H1",

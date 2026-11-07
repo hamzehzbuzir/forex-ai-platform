@@ -48,10 +48,15 @@ class StrategyEntitlement:
 
 
 # Access is cumulative by plan; validation is a separate mandatory gate.
-# Approved for demo execution 2026-08-19 at the account owner's explicit
-# direction, ahead of the formal backtest/walk-forward/OOS evidence this
-# gate was originally designed to require - deliberately accepted risk on
-# a demo (non-real-money) account to observe live behaviour end-to-end.
+#
+# Gate A (2026-11-07): demo approval requires, on the unseen 2016-01 ..
+# 2021-10 Dukascopy period (scripts/validate_on_dukascopy.py, real
+# spreads, the runner's own live gates): at least 100 trades, profit
+# factor >= 1.2 after costs, and profit not concentrated in one year.
+# As of 2026-11-07 NO strategy passes it - every approved strategy and
+# all 54 screen runs of the other twelve were measured. carry_trade is
+# kept on demo as a forward test only (see its entry); nothing may be
+# offered for real money until a strategy passes Gate A.
 STRATEGY_ENTITLEMENTS = {
     # Retired from demo execution 2026-08-24. This strategy (implemented
     # in xau_ema_rsi_atr_scalper.py, a generic EMA/RSI/ATR crossover
@@ -64,10 +69,8 @@ STRATEGY_ENTITLEMENTS = {
     # 87 closed trades, 22.99% win rate, PF 0.306, -$392.38 net (queried
     # from mt5_deals via ai_trade_decisions, 2026-08-24) - not a small-
     # sample fluke. gold_1 and gold_2_zero_reversal are the actual
-    # faithful implementation of this course, each independently passing
-    # the full validation gate on real backtest evidence - they replace
-    # this strategy rather than "fixing" a system that was never built
-    # on the right methodology to begin with.
+    # faithful implementation of this course (both themselves retired
+    # 2026-11-07 after failing Gate A on 10 years of data - see below).
     "gold_scalp_video_strategy": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
@@ -144,14 +147,16 @@ STRATEGY_ENTITLEMENTS = {
     "double_top_bottom_reversal": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
-    # Approved for demo 2026-08-24 on real evidence, not a risk-acceptance
-    # override: the short-only configuration (Gold1SupplyDemand now
-    # defaults to allow_long=False) passed the full validation gate -
-    # 55 trades/14mo, PF 1.32, Sharpe 1.13, consistency 0.67, max DD
-    # 2.9%. Mixed long+short had failed it (PF 1.06, Sharpe 0.37); see
-    # gold_supply_demand.py's module docstring for the full comparison.
+    # Retired from demo execution 2026-11-07: fails every Gate A check.
+    # Its 2026-08-24 approval (55 trades/14mo, PF 1.32) was a short
+    # sample. On 10 years of Dukascopy M1 (data/validation/gold_1_live),
+    # unseen 2016-2021 with the runner's live gates: 20 trades, PF 0.287,
+    # -12.1R, no profitable year. Without the gates: 212 trades, PF
+    # 0.292. Even at zero cost the unseen signal loses (PF 0.83). Full
+    # 10.85 years: 120 trades, PF 0.790. A $0.30 spread against a $2 M1
+    # stop leaves no room for an edge.
     "gold_1": StrategyEntitlement(
-        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
+        SubscriptionPlan.STARTER
     ),
     # Retired from demo execution 2026-09-02. Its backtest evidence was
     # negative from the start (PF 0.63-0.67 on all 4 majors tested,
@@ -166,21 +171,15 @@ STRATEGY_ENTITLEMENTS = {
     "fx_ema_rsi_atr_scalper": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
-    # Re-approved for demo 2026-09-02 at the account owner's request,
-    # on the strength of its own already-standing validation evidence -
-    # it passed the full gate on 2026-08-24 after a 7-step evidence-based
-    # tuning arc (short-only, light confirmation, skip first zone touch,
-    # 1.3:1 target, tighter stop - 72 trades/14mo, PF 1.238, Sharpe
-    # 1.022, consistency 0.833, max DD 2.00%; see Gold2ZeroReversal's own
-    # docstring in gold_supply_demand.py for the full history). It had
-    # been paused from live execution 2026-08-25 as a precaution, not
-    # for any performance reason, and had 0 live trades at the time -
-    # so nothing is being walked back by resuming it. Caveat that stands:
-    # the margin over the PF 1.20 gate is thin (1.238), so this one is
-    # worth watching more closely than gold_1 (PF 1.32) once real live
-    # trades start landing.
+    # Retired from demo execution 2026-11-07: fails every Gate A check.
+    # Its 2026-08-24 pass (72 trades/14mo, PF 1.238) was a short sample.
+    # On 10 years of Dukascopy M1 (data/validation/gold_2_live), the
+    # approved step-7 configuration, unseen 2016-2021: 15 trades, PF
+    # 0.370, -6.93R. Full 10.85 years: 111 trades, PF 0.971, with all
+    # the profit in 2026 alone. The hit-and-run variant is worse (unseen
+    # PF 0.127).
     "gold_2_zero_reversal": StrategyEntitlement(
-        SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
+        SubscriptionPlan.STARTER
     ),
     # New, unvalidated (2026-08-25): stays at the default RESEARCH status
     # until a real multi-symbol backtest passes the same gate every
@@ -196,15 +195,17 @@ STRATEGY_ENTITLEMENTS = {
     "quick_scalp": StrategyEntitlement(
         SubscriptionPlan.STARTER
     ),
-    # Approved for demo 2026-08-30 on real evidence, scoped to AUDUSD
-    # only: a 14mo H1 backtest with swap accrual enabled (stop_atr_mult
-    # widened from 2.5 to 4.5, now the strategy's default) fully passed
-    # the validation gate - 57 trades, PF 1.322, Sharpe 0.881,
-    # consistency 0.667, max DD 1.58%, +2.75% return. The same settings
-    # did NOT generalize to NZDUSD (PF 1.008, Sharpe 0.039) - see
-    # ai_strategy_schedule.py's allowed_symbol_roots for this strategy
-    # (AUDUSD only) and carry_trade.py's module docstring for the full
-    # tuning history.
+    # Kept on DEMO ONLY as a forward test (owner decision 2026-11-07).
+    # It does NOT pass Gate A: on 10 years of Dukascopy H1 AUDJPY
+    # (data/validation/carry_audjpy_live), unseen 2016-2021 gives 203
+    # trades at PF 1.112 with a realistic (near-zero) swap, and 1.202
+    # only when today's swap is credited to every year (1.198 with
+    # gap-through-stop fills). Design 2021-11..2026: 161 trades, PF
+    # 1.189. It is still the only strategy with positive expectancy
+    # after costs in both periods (364 trades), and the live carry path
+    # (swap read through symbol_info, HOLD_TO_TARGET) has only been
+    # tested with fakes - a demo forward test is how both get real
+    # evidence. Never offer it for real money on these numbers.
     "carry_trade": StrategyEntitlement(
         SubscriptionPlan.STARTER, validation_status="APPROVED_FOR_DEMO"
     ),
