@@ -73,6 +73,7 @@ class AIEngineAdapter:
     @staticmethod
     def _build_selected_strategy(
         strategy_name: str,
+        strategy_kwargs: dict[str, Any] | None = None,
     ) -> Strategy:
         normalized = strategy_name.strip()
 
@@ -90,7 +91,14 @@ class AIEngineAdapter:
                 f"Available strategies: {available}"
             )
 
-        return strategy_class()
+        # Some strategies need live inputs that are not candles.
+        # carry_trade picks its direction from the broker's swap
+        # rates; built bare it falls back to a static table with no
+        # AUDJPY entry, so it could never fire on the one symbol it
+        # is validated on. The caller supplies those inputs here.
+        return strategy_class(
+            **(strategy_kwargs or {})
+        )
 
     @staticmethod
     def candles_to_dataframe(
@@ -181,13 +189,15 @@ class AIEngineAdapter:
         symbol: str,
         strategy_name: str,
         context_candles: dict[str, list[object]] | None = None,
+        strategy_kwargs: dict[str, Any] | None = None,
     ) -> AIEngineV11Analysis:
         frame = self.candles_to_dataframe(
             candles
         )
 
         strategy = self._build_selected_strategy(
-            strategy_name
+            strategy_name,
+            strategy_kwargs,
         )
 
         minimum_bars = max(

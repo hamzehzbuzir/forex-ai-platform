@@ -1094,7 +1094,20 @@ def manage_demo_position(
     position_ticket: int,
     expected_login: int,
     expected_server: str,
+    hold_to_target: bool = False,
 ) -> TradeManagementResult:
+    """Read one AI position and apply the management rules to it.
+
+    hold_to_target=True is for a strategy whose validated backtest held
+    every trade until its own stop-loss or take-profit (the runner's
+    HOLD_TO_TARGET_STRATEGIES). For such a position the break-even move,
+    the M1 reversal close and the peak-retracement close are all skipped,
+    because none of them was part of the evidence the strategy passed on.
+    The identity, ownership and volume checks still run, and the peak
+    progress is still tracked. Once a ticket has been managed as
+    hold-to-target the flag is kept in its state file, so a later call
+    that could not tell the strategy does not start managing it.
+    """
 
     if not mt5.initialize(
         path=str(
@@ -1425,16 +1438,32 @@ def manage_demo_position(
         ] = _utc_iso()
 
 
+        # Sticky per ticket: once known to be hold-to-target it stays so.
+        hold_to_target = bool(
+            hold_to_target
+            or state.get(
+                "hold_to_target",
+                False,
+            )
+        )
+
+        state[
+            "hold_to_target"
+        ] = hold_to_target
+
+
         event = None
 
 
         # --------------------------------------------------
         # RULE 1:
         # 50% → SL TO ENTRY
+        # (never for a hold-to-target position)
         # --------------------------------------------------
 
         if (
-            progress
+            not hold_to_target
+            and progress
             >= BREAK_EVEN_TRIGGER
             and not bool(
                 state[
@@ -1491,11 +1520,15 @@ def manage_demo_position(
         # the recent swing level confirmed by RSI, or a
         # volatility spike against the position, evaluated
         # against actual M1 candles.
+        # (never for a hold-to-target position)
         # --------------------------------------------------
 
         close_reason = None
 
-        if float(position.profit) > 0.0:
+        if (
+            not hold_to_target
+            and float(position.profit) > 0.0
+        ):
 
             reversal_candles = mt5.copy_rates_from_pos(
                 symbol,
@@ -1518,9 +1551,13 @@ def manage_demo_position(
         # Peak retracement profit protection - fallback
         # safety net only, when the market-aware check above
         # found no reversal (or candle data wasn't available).
+        # (never for a hold-to-target position)
         # --------------------------------------------------
 
-        if close_reason is None:
+        if (
+            close_reason is None
+            and not hold_to_target
+        ):
 
             close_reason = (
                 profit_protection_reason(

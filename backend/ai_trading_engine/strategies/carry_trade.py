@@ -81,6 +81,17 @@ from .base import Direction, Signal, Strategy
 # supply fresh data; a live/backtest caller should still pass a
 # current snapshot explicitly when precision matters, since these
 # drift as brokers adjust rates over time.
+#
+# LIVE CALLERS MUST PASS BROKER SWAPS. These tables are a research
+# convenience, not a live input. AUDJPY - the only symbol this
+# strategy is approved on - is deliberately absent, so CarryTrade()
+# built bare never trades it. Do not add it: a swap-free (Islamic)
+# account earns no carry, and a static entry here would make such an
+# account trade this strategy without the swap income its validated
+# edge depends on. The live runner reads mt5.symbol_info(symbol)
+# .swap_long/.swap_short (raw MT5 points, the same units
+# scripts/backtest_carry_trade.py passes) and builds this class with
+# them via AIEngineAdapter's strategy_kwargs.
 DEFAULT_SWAP_LONG = {
     "GBPUSD": -0.2, "EURUSD": -0.7, "USDJPY": -0.1, "AUDUSD": 6.3,
     "USDCAD": -0.8, "USDCHF": 0.1, "NZDUSD": 2.8, "XAUUSD": -12.6,
@@ -175,7 +186,7 @@ class CarryTrade(Strategy):
             tp = entry + self.reward_risk * (entry - sl)
             return Signal(
                 Direction.LONG, entry, sl, tp, self.name,
-                f"Positive carry ({self.swap_long.get(symbol):.1f} pips/day) + "
+                f"Positive carry ({self.swap_long.get(symbol):.1f} swap points/day) + "
                 f"EMA{self.trend_ema_period} uptrend, pullback to EMA{self.pullback_ema_period} bounce",
                 raw_score=0.5, meta=meta,
             )
@@ -193,7 +204,7 @@ class CarryTrade(Strategy):
             tp = entry - self.reward_risk * (sl - entry)
             return Signal(
                 Direction.SHORT, entry, sl, tp, self.name,
-                f"Positive carry ({self.swap_short.get(symbol):.1f} pips/day) + "
+                f"Positive carry ({self.swap_short.get(symbol):.1f} swap points/day) + "
                 f"EMA{self.trend_ema_period} downtrend, pullback to EMA{self.pullback_ema_period} bounce",
                 raw_score=0.5, meta=meta,
             )

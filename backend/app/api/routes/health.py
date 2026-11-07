@@ -21,4 +21,7 @@ async def health_check(
         status="READY",
         database="CONNECTED",
         environment=settings.app_env,
+        mt5_connect_available=(
+            settings.mt5_connector_mode.strip().lower() != "disabled"
+        ),
     )

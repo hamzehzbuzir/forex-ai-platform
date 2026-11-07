@@ -10,7 +10,10 @@ import {
 } from "react";
 
 import { useAuth } from "@/lib/auth-context";
-import { connectRealtimeStream } from "@/lib/realtime";
+import {
+  connectRealtimeStream,
+  dispatchRealtimeResync,
+} from "@/lib/realtime";
 
 type RealtimeStatus =
   | "offline"
@@ -19,6 +22,14 @@ type RealtimeStatus =
 
 const RealtimeContext =
   createContext<RealtimeStatus>("offline");
+
+const RECONNECT_BASE_DELAY_MS = 1_000;
+const RECONNECT_MAX_DELAY_MS = 15_000;
+// A stream has to stay open this long before the reconnect backoff starts
+// over. One that sends 'ready' and dies right away (a backend poll error,
+// the platform cutting the function) keeps backing off instead of
+// reconnecting, and reloading every page, every second or two.
+const STABLE_STREAM_MS = 30_000;
 
 export function RealtimeProvider({
   children,
@@ -36,12 +47,17 @@ export function RealtimeProvider({
     }
 
     let active = true;
-    let reconnectDelay = 1_000;
+    let reconnectDelay = RECONNECT_BASE_DELAY_MS;
     let reconnectTimer: number | undefined;
     let controller: AbortController | null = null;
+    // Set whenever a stream attempt ends or cannot start. The backend takes
+    // a fresh baseline on every connection and reports nothing about what
+    // changed during the gap, so the next 'ready' tells every page to reload.
+    let missedUpdates = false;
 
     const connect = async () => {
       if (!active || !navigator.onLine) {
+        missedUpdates = true;
         setStatus("offline");
         return;
       }
@@ -54,14 +70,22 @@ export function RealtimeProvider({
       const attemptController = new AbortController();
       controller = attemptController;
       setStatus("connecting");
+      // An object, so the assignment in onReady is visible after the await.
+      const attempt: { readyAt: number | null } = { readyAt: null };
 
       try {
         await connectRealtimeStream(
           attemptController.signal,
           {
-            onConnected: () => {
-              reconnectDelay = 1_000;
+            onReady: () => {
+              attempt.readyAt = Date.now();
               setStatus("live");
+              // Throttled in dispatchRealtimeResync, so a stream that keeps
+              // dying right after 'ready' cannot reload every page each time.
+              if (missedUpdates) {
+                missedUpdates = false;
+                dispatchRealtimeResync();
+              }
             },
             onDisconnected: () => {
               if (active && !attemptController.signal.aborted) {
@@ -76,7 +100,17 @@ export function RealtimeProvider({
         }
       }
 
+      missedUpdates = true;
+
       if (!active || attemptController.signal.aborted) return;
+
+      // Only a stream that really stayed up earns a fast reconnect.
+      if (
+        attempt.readyAt !== null &&
+        Date.now() - attempt.readyAt >= STABLE_STREAM_MS
+      ) {
+        reconnectDelay = RECONNECT_BASE_DELAY_MS;
+      }
 
       reconnectTimer = window.setTimeout(
         () => void connect(),
@@ -84,7 +118,7 @@ export function RealtimeProvider({
       );
       reconnectDelay = Math.min(
         reconnectDelay * 2,
-        15_000,
+        RECONNECT_MAX_DELAY_MS,
       );
     };
 
@@ -94,12 +128,14 @@ export function RealtimeProvider({
         reconnectTimer = undefined;
       }
       // The network just returned; don't serve out a long backoff.
-      reconnectDelay = 1_000;
+      reconnectDelay = RECONNECT_BASE_DELAY_MS;
+      missedUpdates = true;
       controller?.abort();
       void connect();
     };
 
     const handleOffline = () => {
+      missedUpdates = true;
       controller?.abort();
       setStatus("offline");
     };

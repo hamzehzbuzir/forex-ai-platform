@@ -32,7 +32,7 @@ import { navigateTo } from "@/lib/hard-navigation";
 import { useAuth } from "@/lib/auth-context";
 import { useLocalization } from "@/components/providers/localization-provider";
 import {
-  ForexApiError,
+  apiErrorText,
   apiRequest,
   type ApiUser,
   type MT5AccountListResponse,
@@ -133,9 +133,7 @@ export default function ProfilePageClient() {
       window.setTimeout(() => setMessage(""), 2500);
     } catch (error) {
       setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : t("profile.updateFailed"),
+        apiErrorText(error, t, t("profile.updateFailed")),
       );
     } finally {
       setIsSaving(false);
@@ -144,7 +142,14 @@ export default function ProfilePageClient() {
 
   if (!user) return null;
 
-  const planLabel = t(`settings.plan.${user.plan.toLowerCase()}`);
+  // There are no paid tiers: every account is on free early access, and the
+  // backend plan only sets how many MT5 accounts can be connected.
+  const planLabel = t("subscription.earlyAccess");
+  const accountLimitText = (
+    user.account_limit === 1
+      ? t("subscription.accountLimitOne")
+      : t("subscription.accountLimitMany")
+  ).replace("{count}", String(user.account_limit));
   const statusLabel = t(`settings.status.${user.status.toLowerCase()}`);
 
   return (
@@ -305,7 +310,7 @@ export default function ProfilePageClient() {
         <NavigationItem
           icon={<WalletCards size={18} />}
           title={t("profile.subscription")}
-          subtitle={`${planLabel} · Up to ${user.account_limit} MT5 accounts.`}
+          subtitle={`${planLabel} · ${accountLimitText}.`}
           onClick={() => navigateTo("/profile/subscription")}
         />
         <NavigationItem

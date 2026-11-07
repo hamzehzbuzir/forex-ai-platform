@@ -138,3 +138,78 @@ def test_refresh_token_cookie_is_http_only_and_rotates(client):
 
     assert refreshed.status_code == 200
     assert "forexai_refresh=" in refreshed.headers["set-cookie"].lower()
+
+
+# ---------------------------------------------------------------------
+# POST /auth/token is the Swagger form login. It returns the raw refresh
+# token in JSON, so it only exists where the docs and JS-readable refresh
+# tokens do: not in production, and not when EXPOSE_REFRESH_TOKEN is off.
+# ---------------------------------------------------------------------
+
+
+def _swagger_login(client, email: str):
+    return client.post(
+        "/api/v1/auth/token",
+        data={"username": email, "password": "StrongPass1"},
+    )
+
+
+def test_swagger_token_login_works_in_development(client):
+    register_user(client, email="swagger-dev@example.com")
+
+    response = _swagger_login(client, "swagger-dev@example.com")
+
+    assert response.status_code == 200
+    assert response.json()["access_token"]
+
+
+def _with_settings(monkeypatch, **overrides):
+    from app.api.routes import auth as auth_routes
+
+    monkeypatch.setattr(
+        auth_routes,
+        "settings",
+        auth_routes.settings.model_copy(update=overrides),
+    )
+
+
+def test_swagger_token_login_is_404_in_production(client, monkeypatch):
+    register_user(client, email="swagger-prod@example.com")
+    _with_settings(monkeypatch, app_env="production", expose_refresh_token=False)
+
+    response = _swagger_login(client, "swagger-prod@example.com")
+
+    assert response.status_code == 404
+    assert "refresh_token" not in response.text
+
+
+def test_swagger_token_login_is_404_when_refresh_tokens_are_hidden(
+    client, monkeypatch
+):
+    register_user(client, email="swagger-hidden@example.com")
+    _with_settings(monkeypatch, expose_refresh_token=False)
+
+    response = _swagger_login(client, "swagger-hidden@example.com")
+
+    assert response.status_code == 404
+    assert "refresh_token" not in response.text
+
+
+def test_disabled_swagger_token_login_is_404_whatever_the_body(client, monkeypatch):
+    # The gate runs before the form is read: no 422 hinting the route exists.
+    _with_settings(monkeypatch, app_env="production", expose_refresh_token=False)
+
+    assert client.post("/api/v1/auth/token").status_code == 404
+
+
+def test_regular_login_still_works_when_swagger_login_is_off(client, monkeypatch):
+    register_user(client, email="regular-login@example.com")
+    _with_settings(monkeypatch, expose_refresh_token=False)
+
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"email": "regular-login@example.com", "password": "StrongPass1"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["tokens"]["refresh_token"] is None

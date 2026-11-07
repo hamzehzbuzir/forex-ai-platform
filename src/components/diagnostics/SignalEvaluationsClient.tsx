@@ -1,15 +1,17 @@
 "use client";
 
 import { AlertTriangle, Filter, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useLocalization } from "@/components/providers/localization-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import {
   getSignalEvaluations,
+  type SignalEvaluation,
   type SignalEvaluationsResponse,
   type SignalOutcome,
 } from "@/lib/ai-api";
+import { apiErrorText } from "@/lib/forex-api";
 
 /**
  * Gate -> translation key. The enum values mean nothing on their own, so
@@ -28,41 +30,96 @@ const OUTCOME_KEY: Record<SignalOutcome, string> = {
   RISK_CAP: "outcome.RISK_CAP",
   NEWS_BLACKOUT: "outcome.NEWS_BLACKOUT",
   ERROR: "outcome.ERROR",
+  SWAP_UNSUITABLE: "outcome.SWAP_UNSUITABLE",
 };
+
+/**
+ * The carry strategy's swap checks. Each reason has a plain-language label,
+ * and the outcome it belongs to: the backend records the first two under
+ * SWAP_UNSUITABLE and the third under ERROR. Older rows recorded them under
+ * NOT_VALIDATED, which reads "Strategy not approved" for the one approved
+ * strategy, so a row with one of these codes always shows this outcome and
+ * the reason, whatever outcome it was stored with.
+ */
+const SWAP_REASONS: Record<string, { key: string; outcome: SignalOutcome }> = {
+  SWAP_FREE_NO_CARRY: {
+    key: "rejectReason.SWAP_FREE_NO_CARRY",
+    outcome: "SWAP_UNSUITABLE",
+  },
+  SWAP_UNITS_NOT_POINTS: {
+    key: "rejectReason.SWAP_UNITS_NOT_POINTS",
+    outcome: "SWAP_UNSUITABLE",
+  },
+  SWAP_INFO_UNAVAILABLE: {
+    key: "rejectReason.SWAP_INFO_UNAVAILABLE",
+    outcome: "ERROR",
+  },
+};
+
+function swapReasonOf(row: Pick<SignalEvaluation, "reject_reason">) {
+  return row.reject_reason ? (SWAP_REASONS[row.reject_reason] ?? null) : null;
+}
 
 function outcomeTone(outcome: SignalOutcome): string {
   if (outcome === "ACCEPTED") return "text-emerald-300 bg-emerald-500/10";
   if (outcome === "ERROR") return "text-rose-300 bg-rose-500/10";
+  // The account's swap terms, not a gate that stopped a signal.
+  if (outcome === "SWAP_UNSUITABLE") return "text-slate-300 bg-slate-500/10";
   return "text-amber-200 bg-amber-500/10";
 }
 
 export default function SignalEvaluationsClient() {
   const { selectedAccount } = useSelectedAccount();
   const { t, direction } = useLocalization();
+  // A backend newer than this build may send an outcome this map does not
+  // know yet: show the raw value rather than a missing label.
+  const outcomeLabel = (outcome: SignalOutcome) => {
+    const key = OUTCOME_KEY[outcome];
+    return key ? t(key) : outcome;
+  };
   const [data, setData] = useState<SignalEvaluationsResponse | null>(null);
-  const [error, setError] = useState("");
+  // null means no error. Otherwise the raw request error, translated at
+  // render time so it follows the current language.
+  const [error, setError] = useState<{ error: unknown } | null>(null);
   const [loading, setLoading] = useState(false);
   const [outcomeFilter, setOutcomeFilter] = useState<SignalOutcome | "ALL">("ALL");
 
+  // Depend on the id, not the account object: the provider rebuilds that
+  // object on every account sync, which would refetch 200 rows each time.
+  const accountId = selectedAccount?.id ?? null;
+  const requestIdRef = useRef(0);
+
   const load = useCallback(async () => {
-    if (!selectedAccount) return;
+    if (!accountId) return;
+    const requestId = ++requestIdRef.current;
     setLoading(true);
-    setError("");
+    setError(null);
     try {
-      setData(await getSignalEvaluations(selectedAccount.id, 200));
+      const response = await getSignalEvaluations(accountId, 200);
+      // A newer request (another account, or a later refresh) owns the page.
+      if (requestId !== requestIdRef.current) return;
+      setData(response);
     } catch (loadError) {
-      setError(
-        loadError instanceof Error
-          ? loadError.message
-          : t("diag.loadFailed"),
-      );
+      if (requestId !== requestIdRef.current) return;
+      setError({ error: loadError });
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
-  }, [selectedAccount, t]);
+  }, [accountId]);
 
   useEffect(() => {
+    // Never show the previous account's signals under a new account.
+    setData(null);
+    setError(null);
+    setLoading(false);
     void load();
+
+    return () => {
+      // Any response still in flight belongs to the previous account.
+      requestIdRef.current += 1;
+    };
   }, [load]);
 
   if (!selectedAccount) {
@@ -99,10 +156,10 @@ export default function SignalEvaluationsClient() {
         </button>
       </header>
 
-      {error ? (
+      {error !== null ? (
         <p className="mt-4 flex items-start gap-2 rounded-lg bg-rose-500/10 p-3 text-xs text-rose-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          {error}
+          {apiErrorText(error.error, t, t("diag.loadFailed"))}
         </p>
       ) : null}
 
@@ -124,7 +181,7 @@ export default function SignalEvaluationsClient() {
             <p className="mt-3 rounded-lg bg-white/5 p-3 text-xs leading-relaxed text-slate-300">
               {t("diag.topBlocker")}:{" "}
               <span className="font-medium text-white">
-                {t(OUTCOME_KEY[topReason.outcome])}
+                {outcomeLabel(topReason.outcome)}
               </span>{" "}
               — {topReason.count} {t("diag.ofSignals")} {totals.signals}
             </p>
@@ -153,7 +210,7 @@ export default function SignalEvaluationsClient() {
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="text-slate-200">
-                        {t(OUTCOME_KEY[item.outcome])}
+                        {outcomeLabel(item.outcome)}
                       </span>
                       <span className="shrink-0 tabular-nums text-slate-400">
                         {item.count} · {share}%
@@ -164,7 +221,9 @@ export default function SignalEvaluationsClient() {
                         className={
                           item.outcome === "ACCEPTED"
                             ? "h-full bg-emerald-400"
-                            : "h-full bg-amber-400"
+                            : item.outcome === "SWAP_UNSUITABLE"
+                              ? "h-full bg-slate-400"
+                              : "h-full bg-amber-400"
                         }
                         style={{ width: `${share}%` }}
                       />
@@ -184,29 +243,39 @@ export default function SignalEvaluationsClient() {
                 className="flex items-center gap-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] normal-case tracking-normal text-slate-200"
               >
                 <Filter className="h-3 w-3" />
-                {t(OUTCOME_KEY[outcomeFilter])} ✕
+                {outcomeLabel(outcomeFilter)} ✕
               </button>
             ) : null}
           </h2>
 
           <ul className="mt-2 space-y-1.5">
-            {recent.map((row) => (
+            {recent.map((row) => {
+              const swapReason = swapReasonOf(row);
+              const shownOutcome = swapReason?.outcome ?? row.outcome;
+              return (
               <li key={row.id} className="rounded-lg bg-white/5 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium text-white">
                     {row.symbol}
                   </span>
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] ${outcomeTone(row.outcome)}`}
+                    className={`rounded px-1.5 py-0.5 text-[10px] ${outcomeTone(shownOutcome)}`}
                   >
-                    {t(OUTCOME_KEY[row.outcome])}
+                    {outcomeLabel(shownOutcome)}
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-400">
                   {row.strategy} · {row.timeframe} · {row.direction}
                   {row.market_regime ? ` · ${row.market_regime}` : ""}
                 </p>
-                {row.reject_reason ? (
+                {swapReason ? (
+                  <p
+                    className="mt-1 text-[11px] leading-relaxed text-slate-300"
+                    title={row.reject_reason ?? undefined}
+                  >
+                    {t(swapReason.key)}
+                  </p>
+                ) : row.reject_reason ? (
                   <p className="mt-1 break-words font-mono text-[10px] text-slate-500">
                     {row.reject_reason}
                   </p>
@@ -217,7 +286,8 @@ export default function SignalEvaluationsClient() {
                   </p>
                 ) : null}
               </li>
-            ))}
+              );
+            })}
           </ul>
 
           {recent.length === 0 ? (

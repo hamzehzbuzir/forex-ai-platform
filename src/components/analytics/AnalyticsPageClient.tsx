@@ -24,9 +24,21 @@ import {
   YAxis,
 } from "recharts";
 
+import { NoAccountState } from "@/components/accounts/AccountSetup";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { useLocalization } from "@/components/providers/localization-provider";
+import { AccountModeTag } from "@/components/trades/TradesPageClient";
+import { useMt5ConnectAvailability } from "@/hooks/use-mt5-connect-availability";
 import { useMt5TradeAnalytics } from "@/hooks/use-mt5-trade-analytics";
+import {
+  formatSyncTime,
+  getAccountFreshness,
+  useNow,
+} from "@/lib/freshness";
+
+
+// Below this many closed trades, win rate and profit factor are mostly noise.
+const MIN_MEANINGFUL_TRADES = 100;
 
 
 function formatMoney(
@@ -73,18 +85,41 @@ function formatRatio(
 }
 
 
+function formatCount(
+  value: number | null | undefined,
+) {
+  if (value === null || value === undefined) return "—";
+
+  return String(value);
+}
+
+
+
+function profitTextClass(
+  value: number | null,
+) {
+  if (value === null || value === 0) return "text-white";
+
+  return value > 0
+    ? "text-[#00d9b5]"
+    : "text-[#ff5263]";
+}
+
+
 function MetricCard({
   title,
   value,
   description,
   icon,
   valueClass = "text-white",
+  descriptionClass = "text-[#8294af]",
 }: {
   title: string;
   value: string;
   description: string;
   icon: React.ReactNode;
   valueClass?: string;
+  descriptionClass?: string;
 }) {
   return (
     <article className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4">
@@ -104,7 +139,7 @@ function MetricCard({
         {value}
       </p>
 
-      <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
+      <p className={`mt-1 text-[10px] leading-4 ${descriptionClass}`}>
         {description}
       </p>
     </article>
@@ -113,13 +148,19 @@ function MetricCard({
 
 
 export default function AnalyticsPageClient() {
-  const { selectedAccount } =
-    useSelectedAccount();
+  const {
+    accounts,
+    selectedAccount,
+    isLoading: accountsLoading,
+    errorMessage: accountsError,
+  } = useSelectedAccount();
 
-  const { t } = useLocalization();
+  const { t, locale } = useLocalization();
+  const { available: connectAvailable } = useMt5ConnectAvailability();
+  const now = useNow();
 
   const {
-    analytics,
+    analytics: loadedAnalytics,
     isLoading,
     error,
     refreshAnalytics,
@@ -127,23 +168,87 @@ export default function AnalyticsPageClient() {
     selectedAccount?.id,
   );
 
+  // Only ever show analytics computed for the selected account, so another
+  // account's figures are never formatted in this account's currency.
+  const analytics =
+    loadedAnalytics &&
+    selectedAccount &&
+    loadedAnalytics.account_id === selectedAccount.id
+      ? loadedAnalytics
+      : null;
+
   const currency =
     selectedAccount?.currency ?? null;
+
+  // The account cards are the last synced MT5 snapshot, not a live feed.
+  // Same wording and amber "as of" treatment as the dashboard cards.
+  const syncTime = formatSyncTime(
+    selectedAccount?.last_synced_at ?? null,
+    locale,
+    now,
+  );
+
+  const snapshotDescription = syncTime
+    ? t("status.asOf").replace("{time}", syncTime)
+    : t("trade.notSynced");
+
+  const snapshotClass =
+    selectedAccount &&
+    getAccountFreshness(selectedAccount, now) !== "live"
+      ? "text-[#ffad32]"
+      : "text-[#8294af]";
+
+  const historySyncTime = formatSyncTime(
+    analytics?.last_synced_at ?? null,
+    locale,
+    now,
+  );
+
+  const historySyncClass =
+    analytics &&
+    getAccountFreshness(analytics, now) !== "live"
+      ? "text-[#ffad32]"
+      : "text-[#8294af]";
 
   const marginLevel =
     selectedAccount?.margin_level;
 
+  // MT5 reports a margin level of 0 when no margin is in use. That is not a
+  // 0% (stop-out) level, so show it as unavailable.
+  const marginInUse =
+    (selectedAccount?.margin ?? 0) !== 0;
+
   const marginLevelText =
     marginLevel === null ||
-    marginLevel === undefined
+    marginLevel === undefined ||
+    !marginInUse
       ? "—"
       : `${marginLevel.toFixed(2)}%`;
 
   const floatingProfit =
-    selectedAccount?.profit ?? 0;
+    selectedAccount?.profit ?? null;
 
   const netProfit =
-    analytics?.net_profit ?? 0;
+    analytics?.net_profit ?? null;
+
+  const winsAndLosses = analytics
+    ? `${analytics.wins} ${t("analytics.wins")} · ${analytics.losses} ${t("analytics.losses")}`
+    : "—";
+
+  const isSmallSample =
+    analytics !== null &&
+    analytics.total_trades > 0 &&
+    analytics.total_trades < MIN_MEANINGFUL_TRADES;
+
+  const winRateClass =
+    analytics?.win_rate === null ||
+    analytics?.win_rate === undefined
+      ? "text-[#8294af]"
+      : analytics.total_trades < MIN_MEANINGFUL_TRADES
+        ? "text-white"
+        : analytics.win_rate >= 50
+          ? "text-[#00d9b5]"
+          : "text-[#ffad32]";
 
   const dailyHistory = (analytics?.daily_performance ?? []).map((row) => ({
     ...row,
@@ -200,88 +305,95 @@ export default function AnalyticsPageClient() {
       </div>
 
       {!selectedAccount ? (
-        <div className="mt-5 rounded-[22px] border border-dashed border-[#1d2c45] bg-[#0c1628] p-7 text-center">
-          <WalletCards
-            size={30}
-            className="mx-auto text-[#4f8cff]"
-          />
-
-          <p className="mt-3 text-sm font-semibold text-white">
-            No MT5 account selected
-          </p>
-        </div>
+        <NoAccountState
+          accountsLoading={accountsLoading}
+          hasAccounts={accounts.length > 0}
+          loadFailed={Boolean(accountsError) && accounts.length === 0}
+          connectAvailable={connectAvailable}
+        />
       ) : (
         <>
-          {/* CURRENT REAL MT5 SNAPSHOT */}
+          {/* LAST SYNCED MT5 ACCOUNT SNAPSHOT */}
 
           <div className="mt-5 grid grid-cols-2 gap-3">
 
             <MetricCard
-              title="Balance"
+              title={t("metrics.balance")}
               value={formatMoney(
                 selectedAccount.balance,
                 currency,
               )}
-              description="Current MT5 balance"
+              description={snapshotDescription}
+              descriptionClass={snapshotClass}
               icon={
                 <CircleDollarSign size={17} />
               }
             />
 
             <MetricCard
-              title="Equity"
+              title={t("dashboard.equity")}
               value={formatMoney(
                 selectedAccount.equity,
                 currency,
               )}
-              description="Current MT5 equity"
+              description={snapshotDescription}
+              descriptionClass={snapshotClass}
               valueClass="text-[#00d9b5]"
               icon={<WalletCards size={17} />}
             />
 
             <MetricCard
-              title="Floating P/L"
+              title={t("analytics.floatingPl")}
               value={formatMoney(
-                selectedAccount.profit,
+                floatingProfit,
                 currency,
               )}
-              description="Current open-position P/L"
-              valueClass={
-                floatingProfit > 0
-                  ? "text-[#00d9b5]"
-                  : floatingProfit < 0
-                    ? "text-[#ff5263]"
-                    : "text-white"
-              }
+              description={snapshotDescription}
+              descriptionClass={snapshotClass}
+              valueClass={profitTextClass(
+                floatingProfit,
+              )}
               icon={<Activity size={17} />}
             />
 
             <MetricCard
-              title="Free Margin"
+              title={t("metrics.freeMargin")}
               value={formatMoney(
                 selectedAccount.margin_free,
                 currency,
               )}
-              description="Available MT5 margin"
+              description={snapshotDescription}
+              descriptionClass={snapshotClass}
               icon={<Gauge size={17} />}
             />
 
             <MetricCard
-              title="Margin Level"
+              title={t("analytics.marginLevel")}
               value={marginLevelText}
-              description="Current broker margin level"
-              valueClass="text-[#ffad32]"
+              description={
+                marginInUse
+                  ? snapshotDescription
+                  : t("analytics.noMarginInUse")
+              }
+              descriptionClass={
+                marginInUse ? snapshotClass : undefined
+              }
+              valueClass={
+                marginLevelText === "—"
+                  ? "text-[#8294af]"
+                  : "text-[#ffad32]"
+              }
               icon={<Percent size={17} />}
             />
 
             <MetricCard
-              title="Leverage"
+              title={t("analytics.leverage")}
               value={
                 selectedAccount.leverage === null
                   ? "—"
                   : `1:${selectedAccount.leverage}`
               }
-              description="Broker account leverage"
+              description={t("analytics.leverageDescription")}
               icon={<Gauge size={17} />}
             />
 
@@ -293,7 +405,7 @@ export default function AnalyticsPageClient() {
             </div>
           )}
 
-          {/* REAL CLOSED-TRADE ANALYTICS */}
+          {/* CLOSED-TRADE ANALYTICS FOR THE SELECTED ACCOUNT */}
 
           <div className="mt-5 rounded-[22px] border border-[#1d2c45] bg-[#0c1628] p-4">
 
@@ -305,43 +417,62 @@ export default function AnalyticsPageClient() {
                 />
 
                 <div>
-                  <h2 className="font-bold text-white">
-                    {t(
-                      "analytics.realHistory",
-                    )}
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-bold text-white">
+                      {t(
+                        "analytics.realHistory",
+                      )}
+                    </h2>
 
-                  <p className="mt-1 text-[10px] text-[#8294af]">
-                    {analytics?.last_synced_at
-                      ? new Date(
-                          analytics.last_synced_at,
-                        ).toLocaleString()
-                      : "Not synced"}
+                    <AccountModeTag
+                      mode={selectedAccount.trading_mode}
+                    />
+                  </div>
+
+                  <p className={`mt-1 text-[10px] ${historySyncClass}`}>
+                    {historySyncTime
+                      ? t("status.asOf").replace(
+                          "{time}",
+                          historySyncTime,
+                        )
+                      : t("trade.notSynced")}
                   </p>
                 </div>
               </div>
 
-              <span className="rounded-full bg-[#4f8cff]/10 px-2.5 py-1 text-[10px] font-bold text-[#4f8cff]">
-                {analytics?.total_trades ?? 0}
+              <span className="shrink-0 rounded-full bg-[#4f8cff]/10 px-2.5 py-1 text-[10px] font-bold text-[#4f8cff]">
+                {formatCount(analytics?.total_trades)}
               </span>
             </div>
 
             {isLoading && !analytics ? (
               <div className="py-12 text-center text-sm text-[#8294af]">
-                Loading real MT5 analytics...
+                {t("analytics.loading")}
               </div>
             ) : (
               <>
+                {isSmallSample && (
+                  <div className="mt-4 rounded-2xl border border-[#1d2c45] bg-[#091323] p-3">
+                    <p className="text-xs font-semibold text-white">
+                      {t("analytics.smallSample")}
+                    </p>
+
+                    <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
+                      {t("analytics.smallSampleDescription")}
+                    </p>
+                  </div>
+                )}
+
                 <div className="mt-4 grid grid-cols-2 gap-3">
 
                   <MetricCard
                     title={t(
                       "analytics.totalTrades",
                     )}
-                    value={String(
-                      analytics?.total_trades ?? 0,
+                    value={formatCount(
+                      analytics?.total_trades,
                     )}
-                    description={`${analytics?.wins ?? 0} ${t("analytics.wins")} · ${analytics?.losses ?? 0} ${t("analytics.losses")}`}
+                    description={winsAndLosses}
                     icon={<History size={17} />}
                   />
 
@@ -352,15 +483,8 @@ export default function AnalyticsPageClient() {
                     value={formatPercent(
                       analytics?.win_rate ?? null,
                     )}
-                    description={`${analytics?.wins ?? 0} ${t("analytics.wins")} · ${analytics?.losses ?? 0} ${t("analytics.losses")}`}
-                    valueClass={
-                      analytics?.win_rate === null ||
-                      analytics?.win_rate === undefined
-                        ? "text-[#8294af]"
-                        : analytics.win_rate >= 50
-                          ? "text-[#00d9b5]"
-                          : "text-[#ffad32]"
-                    }
+                    description={winsAndLosses}
+                    valueClass={winRateClass}
                     icon={<Percent size={17} />}
                   />
 
@@ -372,14 +496,10 @@ export default function AnalyticsPageClient() {
                       netProfit,
                       currency,
                     )}
-                    description={`${analytics?.total_trades ?? 0} ${t("analytics.completedTrades")}`}
-                    valueClass={
-                      netProfit > 0
-                        ? "text-[#00d9b5]"
-                        : netProfit < 0
-                          ? "text-[#ff5263]"
-                          : "text-white"
-                    }
+                    description={`${formatCount(analytics?.total_trades)} ${t("analytics.completedTrades")}`}
+                    valueClass={profitTextClass(
+                      netProfit,
+                    )}
                     icon={<TrendingUp size={17} />}
                   />
 
@@ -406,7 +526,7 @@ export default function AnalyticsPageClient() {
                       analytics?.maximum_drawdown_percent ?? null,
                     )}
                     description={formatMoney(
-                      analytics?.maximum_drawdown ?? 0,
+                      analytics?.maximum_drawdown ?? null,
                       currency,
                     )}
                     valueClass="text-[#ffad32]"
@@ -414,12 +534,12 @@ export default function AnalyticsPageClient() {
                   />
 
                   <MetricCard
-                    title="Starting balance"
+                    title={t("analytics.startingBalance")}
                     value={formatMoney(
                       analytics?.starting_balance ?? null,
                       currency,
                     )}
-                    description="Reconstructed from current balance and closed trades"
+                    description={t("analytics.startingBalanceDescription")}
                     valueClass="text-[#4f8cff]"
                     icon={<WalletCards size={17} />}
                   />
@@ -464,10 +584,10 @@ export default function AnalyticsPageClient() {
                     )}
                     value={formatMoney(
                       analytics?.winning_profit ??
-                        0,
+                        null,
                       currency,
                     )}
-                    description={`${analytics?.wins ?? 0} ${t("analytics.wins")}`}
+                    description={`${formatCount(analytics?.wins)} ${t("analytics.wins")}`}
                     valueClass="text-[#00d9b5]"
                     icon={<TrendingUp size={17} />}
                   />
@@ -478,10 +598,10 @@ export default function AnalyticsPageClient() {
                     )}
                     value={formatMoney(
                       analytics?.losing_profit ??
-                        0,
+                        null,
                       currency,
                     )}
-                    description={`${analytics?.losses ?? 0} ${t("analytics.losses")}`}
+                    description={`${formatCount(analytics?.losses)} ${t("analytics.losses")}`}
                     valueClass="text-[#ff5263]"
                     icon={
                       <TrendingDown size={17} />
@@ -492,8 +612,8 @@ export default function AnalyticsPageClient() {
                     title={t(
                       "analytics.breakEven",
                     )}
-                    value={String(
-                      analytics?.break_even ?? 0,
+                    value={formatCount(
+                      analytics?.break_even,
                     )}
                     description={t(
                       "analytics.completedTrades",
@@ -508,7 +628,7 @@ export default function AnalyticsPageClient() {
                     )}
                     value={formatMoney(
                       analytics?.trading_costs ??
-                        0,
+                        null,
                       currency,
                     )}
                     description={t(
@@ -529,8 +649,8 @@ export default function AnalyticsPageClient() {
 
                 </div>
 
-                {(analytics?.total_trades ?? 0) ===
-                  0 && (
+                {analytics !== null &&
+                  analytics.total_trades === 0 && (
                   <div className="mt-4 rounded-2xl border border-dashed border-[#1d2c45] bg-[#091323] p-6 text-center">
 
                     <BarChart3
@@ -569,7 +689,7 @@ export default function AnalyticsPageClient() {
                   </p>
                 </div>
                 <span className="rounded-full bg-[#091323] px-2.5 py-1 text-[10px] text-[#8294af]">
-                  {dailyHistory.length} days
+                  {dailyHistory.length} {t("analytics.days")}
                 </span>
               </div>
 
@@ -581,7 +701,7 @@ export default function AnalyticsPageClient() {
                     <YAxis tick={{ fill: "#8294af", fontSize: 9 }} axisLine={false} tickLine={false} width={48} />
                     <Tooltip
                       contentStyle={{ background: "#0c1628", border: "1px solid #1d2c45", borderRadius: 12, fontSize: 11 }}
-                      formatter={(value) => [formatMoney(Number(value), currency), "Net P/L"]}
+                      formatter={(value) => [formatMoney(Number(value), currency), t("trades.netPl")]}
                     />
                     <Bar dataKey="net_profit" radius={[5, 5, 0, 0]}>
                       {dailyHistory.map((row) => (

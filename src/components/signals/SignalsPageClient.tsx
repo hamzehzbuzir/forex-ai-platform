@@ -4,21 +4,27 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
+  type ReactNode,
 } from "react";
 
 import {
   Activity,
-  BrainCircuit,
+  AlertTriangle,
   CheckCircle2,
   Clock3,
+  ListChecks,
   RefreshCw,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
 
+import { useLocalization } from "@/components/providers/localization-provider";
+import { useRealtimeStatus } from "@/components/providers/realtime-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
-import { apiRequest } from "@/lib/forex-api";
+import { apiErrorText, apiRequest } from "@/lib/forex-api";
+import { DELAYED_MAX_AGE_MS, LIVE_MAX_AGE_MS } from "@/lib/freshness";
 import { subscribeToRealtime } from "@/lib/realtime";
 
 
@@ -166,34 +172,360 @@ const filters: SignalFilter[] = [
 ];
 
 
-function numberText(
-  value: number | null,
-  digits = 3,
-) {
-  if (value === null) {
-    return "—";
+const OPEN_STATUSES = ["OPEN", "PLACED", "PARTIAL"];
+const ENTERED_STATUSES = [...OPEN_STATUSES, "CLOSED"];
+const NOT_TRADED_STATUSES = ["REJECTED", "ERROR"];
+
+const EMPTY_VALUE = "—";
+
+
+// Same windows as the header's freshness label (src/lib/freshness.ts): under
+// 3 minutes is live, under 15 minutes is delayed, anything older (or no
+// timestamp) is stale.
+
+type Freshness = "live" | "delayed" | "stale";
+
+function freshnessOf(
+  lastUpdate: number | null,
+  now: number,
+): Freshness {
+  if (lastUpdate === null) {
+    return "stale";
   }
 
-  return value.toLocaleString(undefined, {
-    maximumFractionDigits: digits,
+  const age = now - lastUpdate;
+
+  if (age < LIVE_MAX_AGE_MS) {
+    return "live";
+  }
+
+  if (age < DELAYED_MAX_AGE_MS) {
+    return "delayed";
+  }
+
+  return "stale";
+}
+
+
+function parseTimestamp(
+  value: string | null | undefined,
+): number | null {
+  if (!value) {
+    return null;
+  }
+
+  // The API stores timezone-aware UTC times. A value without an offset is
+  // still UTC, so it must not be read as the browser's local time.
+  const hasZone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(value);
+  const parsed = Date.parse(hasZone ? value : `${value}Z`);
+
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+
+function priceDigits(symbol: string) {
+  const value = symbol.toUpperCase();
+
+  if (value.startsWith("XAU")) {
+    return 2;
+  }
+
+  if (value.includes("JPY")) {
+    return 3;
+  }
+
+  return 5;
+}
+
+
+function normalizeDirection(
+  direction: string,
+): "BUY" | "SELL" | null {
+  const value = direction.trim().toLowerCase();
+
+  if (value === "long" || value === "buy") {
+    return "BUY";
+  }
+
+  if (value === "short" || value === "sell") {
+    return "SELL";
+  }
+
+  return null;
+}
+
+
+function humanize(value: string) {
+  return value.replaceAll("_", " ");
+}
+
+
+function strategyLabel(strategy: string) {
+  return humanize(strategy)
+    .replace(/\bmacd\b/gi, "MACD")
+    .replace(/\brsi\b/gi, "RSI")
+    .replace(/\bema\b/gi, "EMA");
+}
+
+
+function fill(
+  template: string,
+  values: Record<string, string | number>,
+) {
+  return template.replace(
+    /\{(\w+)\}/g,
+    (match, name: string) =>
+      name in values ? String(values[name]) : match,
+  );
+}
+
+
+// Prices and P/L always use Latin digits, whatever the app language, so
+// Entry, SL, TP and P/L never mix two digit systems on one card. Dates use
+// the Gregorian calendar (ar-SA would otherwise default to Hijri).
+function latnLocale(locale: string) {
+  try {
+    return new Intl.Locale(locale, {
+      numberingSystem: "latn",
+      calendar: "gregory",
+    }).toString();
+  } catch {
+    return "en-US";
+  }
+}
+
+
+const RELATIVE_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
+  ["year", 365 * 86_400],
+  ["month", 30 * 86_400],
+  ["week", 7 * 86_400],
+  ["day", 86_400],
+  ["hour", 3_600],
+  ["minute", 60],
+];
+
+
+function createFormatters(locale: string) {
+  const tag = latnLocale(locale);
+
+  const numberFormats = new Map<string, Intl.NumberFormat>();
+
+  const cached = (
+    key: string,
+    build: () => Intl.NumberFormat,
+  ) => {
+    let format = numberFormats.get(key);
+
+    if (!format) {
+      format = build();
+      numberFormats.set(key, format);
+    }
+
+    return format;
+  };
+
+  const number = (
+    value: number | null,
+    minDigits: number,
+    maxDigits = minDigits,
+  ) => {
+    if (value === null || !Number.isFinite(value)) {
+      return EMPTY_VALUE;
+    }
+
+    return cached(
+      `n:${minDigits}:${maxDigits}`,
+      () =>
+        new Intl.NumberFormat(tag, {
+          minimumFractionDigits: minDigits,
+          maximumFractionDigits: maxDigits,
+        }),
+    ).format(value);
+  };
+
+  const relativeFormat = new Intl.RelativeTimeFormat(tag, {
+    numeric: "auto",
   });
+
+  const absoluteFormat = new Intl.DateTimeFormat(tag, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+
+  return {
+    number,
+
+    price(value: number | null, symbol: string) {
+      return number(value, priceDigits(symbol));
+    },
+
+    // value is already in percent units (0.25 means 0.25 %).
+    percent(
+      value: number | null,
+      minDigits: number,
+      maxDigits = minDigits,
+    ) {
+      if (value === null || !Number.isFinite(value)) {
+        return EMPTY_VALUE;
+      }
+
+      return cached(
+        `p:${minDigits}:${maxDigits}`,
+        () =>
+          new Intl.NumberFormat(tag, {
+            style: "percent",
+            minimumFractionDigits: minDigits,
+            maximumFractionDigits: maxDigits,
+          }),
+      ).format(value / 100);
+    },
+
+    money(value: number, currency: string | null) {
+      if (currency) {
+        try {
+          return cached(
+            `m:${currency}`,
+            () =>
+              new Intl.NumberFormat(tag, {
+                style: "currency",
+                currency,
+                signDisplay: "exceptZero",
+              }),
+          ).format(value);
+        } catch {
+          // Unknown currency code: fall through to a plain signed number.
+        }
+      }
+
+      return cached(
+        "m:plain",
+        () =>
+          new Intl.NumberFormat(tag, {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+            signDisplay: "exceptZero",
+          }),
+      ).format(value);
+    },
+
+    relative(timestamp: number, now: number) {
+      const diffSeconds = (timestamp - now) / 1000;
+      const size = Math.abs(diffSeconds);
+
+      for (const [unit, unitSeconds] of RELATIVE_UNITS) {
+        if (size >= unitSeconds) {
+          return relativeFormat.format(
+            Math.trunc(diffSeconds / unitSeconds),
+            unit,
+          );
+        }
+      }
+
+      return relativeFormat.format(0, "second");
+    },
+
+    absolute(timestamp: number) {
+      return absoluteFormat.format(new Date(timestamp));
+    },
+
+    duration(seconds: number | null) {
+      if (
+        seconds === null ||
+        !Number.isFinite(seconds) ||
+        seconds < 0
+      ) {
+        return EMPTY_VALUE;
+      }
+
+      const total = Math.round(seconds);
+      const days = Math.floor(total / 86_400);
+      const hours = Math.floor((total % 86_400) / 3_600);
+      const minutes = Math.floor((total % 3_600) / 60);
+
+      const parts: [string, number][] = [];
+
+      if (days > 0) parts.push(["day", days]);
+      if (hours > 0) parts.push(["hour", hours]);
+      if (days === 0 && minutes > 0) parts.push(["minute", minutes]);
+
+      if (parts.length === 0) {
+        parts.push(["second", total]);
+      }
+
+      return parts
+        .slice(0, 2)
+        .map(([unit, amount]) =>
+          cached(
+            `u:${unit}`,
+            () =>
+              new Intl.NumberFormat(tag, {
+                style: "unit",
+                unit,
+                unitDisplay: "short",
+              }),
+          ).format(amount),
+        )
+        .join(" ");
+    },
+  };
 }
 
 
-function scoreText(
-  value: number | null,
-) {
-  if (value === null) {
-    return "—";
+type ExplanationKind =
+  | "entered"
+  | "notTraded"
+  | "notSent"
+  | "neutral";
+
+
+// The heading follows what actually happened to the order (status), not
+// the explanation the runner saved before its final checks. A decision
+// that was later REJECTED or ERRORed still carries an "entry approved"
+// explanation, so the explanation alone must never decide the heading.
+function explanationKind(
+  status: string,
+  decisionType: string | null,
+): ExplanationKind {
+  if (ENTERED_STATUSES.includes(status)) {
+    return "entered";
   }
 
-  const score =
-    Math.abs(value) <= 1
-      ? value * 100
-      : value;
+  if (NOT_TRADED_STATUSES.includes(status)) {
+    return "notTraded";
+  }
 
-  return `${score.toFixed(1)}%`;
+  if (status === "CANDIDATE") {
+    return "notSent";
+  }
+
+  return decisionType?.toUpperCase() === "REJECTED"
+    ? "notTraded"
+    : "neutral";
 }
+
+
+const KIND_TEXT: Record<ExplanationKind, string> = {
+  entered: "text-[#00d9b5]",
+  notTraded: "text-[#ff5263]",
+  notSent: "text-[#ffad32]",
+  neutral: "text-[#8294af]",
+};
+
+
+const KIND_CHIP: Record<ExplanationKind, string> = {
+  entered: "border-[#00d9b5]/30 bg-[#00d9b5]/10 text-[#00d9b5]",
+  notTraded: "border-[#ff5263]/30 bg-[#ff5263]/10 text-[#ff5263]",
+  notSent: "border-[#ffad32]/30 bg-[#ffad32]/10 text-[#ffad32]",
+  neutral: "border-[#1d2c45] bg-[#0c1628] text-[#8294af]",
+};
+
+
+const KIND_HEADING: Record<ExplanationKind, string> = {
+  entered: "signalsPage.explain.entered",
+  notTraded: "signalsPage.explain.notTraded",
+  notSent: "signalsPage.explain.notSent",
+  neutral: "signalsPage.explain.details",
+};
 
 
 function statusClasses(
@@ -202,11 +534,7 @@ function statusClasses(
   const value =
     status.toUpperCase();
 
-  if (
-    value === "OPEN" ||
-    value === "PLACED" ||
-    value === "PARTIAL"
-  ) {
+  if (OPEN_STATUSES.includes(value)) {
     return "border-[#00d9b5]/30 bg-[#00d9b5]/10 text-[#00d9b5]";
   }
 
@@ -214,10 +542,7 @@ function statusClasses(
     return "border-[#4f8cff]/30 bg-[#4f8cff]/10 text-[#4f8cff]";
   }
 
-  if (
-    value === "ERROR" ||
-    value === "REJECTED"
-  ) {
+  if (NOT_TRADED_STATUSES.includes(value)) {
     return "border-[#ff5263]/30 bg-[#ff5263]/10 text-[#ff5263]";
   }
 
@@ -228,7 +553,17 @@ function statusClasses(
 export default function SignalsPageClient() {
   const {
     selectedAccount,
+    isLoading: accountsLoading,
+    errorMessage: accountsError,
+    refreshAccounts,
   } = useSelectedAccount();
+
+  const {
+    t,
+    locale,
+  } = useLocalization();
+
+  const realtimeStatus = useRealtimeStatus();
 
   const [
     data,
@@ -237,10 +572,12 @@ export default function SignalsPageClient() {
     null,
   );
 
+  // null means no error. Otherwise the raw request error, translated at
+  // render time so it follows the current language.
   const [
     error,
     setError,
-  ] = useState("");
+  ] = useState<{ error: unknown } | null>(null);
 
   const [
     loading,
@@ -257,35 +594,88 @@ export default function SignalsPageClient() {
     setSearch,
   ] = useState("");
 
-  const selectedAccountId = selectedAccount?.id;
+  const [
+    now,
+    setNow,
+  ] = useState(() => Date.now());
+
+  const requestIdRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const followUpRef = useRef(false);
+
+  const selectedAccountId = selectedAccount?.id ?? null;
+
+  const tOr = useCallback(
+    (key: string, fallback: string) => {
+      const value = t(key);
+
+      return value === key ? fallback : value;
+    },
+    [t],
+  );
+
+  const format = useMemo(
+    () => createFormatters(locale),
+    [locale],
+  );
 
   const loadSignals =
     useCallback(
-      async () => {
+      async (fromRealtime = false) => {
         if (!selectedAccountId) {
-          setData(null);
           return;
         }
 
-        try {
-          setLoading(true);
-
-          const response =
-            await apiRequest<RuntimeResponse>(
-              `/ai/mt5-accounts/${selectedAccountId}/runtime-decisions`,
-            );
-
-          setData(response);
-          setError("");
-        } catch (caught) {
-          setError(
-            caught instanceof Error
-              ? caught.message
-              : "Could not load real AI decisions.",
-          );
-        } finally {
-          setLoading(false);
+        // Realtime events can arrive every second. While a request is
+        // running, remember that one more refresh is wanted and run it
+        // once the current one finishes, instead of stacking requests.
+        if (fromRealtime && inFlightRef.current) {
+          followUpRef.current = true;
+          return;
         }
+
+        const accountId = selectedAccountId;
+
+        inFlightRef.current = true;
+        setLoading(true);
+
+        do {
+          followUpRef.current = false;
+
+          const requestId = ++requestIdRef.current;
+
+          try {
+            const response =
+              await apiRequest<RuntimeResponse>(
+                `/ai/mt5-accounts/${accountId}/runtime-decisions`,
+              );
+
+            // A newer request (another account, or a manual refresh)
+            // owns the page now.
+            if (requestId !== requestIdRef.current) {
+              return;
+            }
+
+            if (
+              String(response.account_id).toLowerCase() !==
+              accountId.toLowerCase()
+            ) {
+              continue;
+            }
+
+            setData(response);
+            setError(null);
+          } catch (caught) {
+            if (requestId !== requestIdRef.current) {
+              return;
+            }
+
+            setError({ error: caught });
+          }
+        } while (followUpRef.current);
+
+        inFlightRef.current = false;
+        setLoading(false);
       },
       [
         selectedAccountId,
@@ -294,13 +684,47 @@ export default function SignalsPageClient() {
 
 
   useEffect(() => {
+    // Never show the previous account's decisions under a new account.
+    setData(null);
+    setError(null);
+    setLoading(false);
+
     void loadSignals();
 
-    return subscribeToRealtime(
+    const unsubscribe = subscribeToRealtime(
       ["signals"],
-      () => void loadSignals(),
+      () => void loadSignals(true),
     );
+
+    return () => {
+      unsubscribe();
+
+      // Any response still in flight belongs to the old account.
+      requestIdRef.current += 1;
+      inFlightRef.current = false;
+      followUpRef.current = false;
+    };
   }, [loadSignals]);
+
+
+  useEffect(() => {
+    const timer = window.setInterval(
+      () => setNow(Date.now()),
+      30_000,
+    );
+
+    return () => window.clearInterval(timer);
+  }, []);
+
+
+  const lastSyncedRaw =
+    selectedAccount?.last_synced_at ?? null;
+
+  // Re-read the clock when new data arrives, so "Last update" and the
+  // live/delayed/stale badge never lag a fresh response by a whole tick.
+  useEffect(() => {
+    setNow(Date.now());
+  }, [data, lastSyncedRaw]);
 
 
   const signals =
@@ -324,63 +748,16 @@ export default function SignalsPageClient() {
 
           const matchesFilter =
             filter === "ALL" ||
-
-            (
-              filter === "EXECUTED" &&
-              executed
-            ) ||
-
-            (
-              filter === "OPEN" &&
-              [
-                "OPEN",
-                "PLACED",
-                "PARTIAL",
-              ].includes(
-                status,
-              )
-            ) ||
-
-            (
-              filter === "CLOSED" &&
-              status === "CLOSED"
-            ) ||
-
-            (
-              filter === "REJECTED" &&
-              [
-                "REJECTED",
-                "ERROR",
-              ].includes(
-                status,
-              )
-            );
-
+            (filter === "EXECUTED" && executed) ||
+            (filter === "OPEN" && OPEN_STATUSES.includes(status)) ||
+            (filter === "CLOSED" && status === "CLOSED") ||
+            (filter === "REJECTED" && NOT_TRADED_STATUSES.includes(status));
 
           const matchesSearch =
             !query ||
-
-            signal.symbol
-              .toLowerCase()
-              .includes(
-                query,
-              ) ||
-
-            signal.strategy
-              .toLowerCase()
-              .includes(
-                query,
-              ) ||
-
-            (
-              signal.market_regime ??
-              ""
-            )
-              .toLowerCase()
-              .includes(
-                query,
-              );
-
+            signal.symbol.toLowerCase().includes(query) ||
+            signal.strategy.toLowerCase().includes(query) ||
+            (signal.market_regime ?? "").toLowerCase().includes(query);
 
           return (
             matchesFilter &&
@@ -395,29 +772,96 @@ export default function SignalsPageClient() {
     ]);
 
 
-  const counts =
-    data?.counts ?? {
-      approved: 0,
-      rejected: 0,
-      executed: 0,
-      open: 0,
-      closed: 0,
-    };
+  const newestDecisionAt =
+    useMemo(() => {
+      let newest: number | null = null;
+
+      for (const signal of data?.signals ?? []) {
+        const value = parseTimestamp(signal.decision_at);
+
+        if (value !== null && (newest === null || value > newest)) {
+          newest = value;
+        }
+      }
+
+      return newest;
+    }, [data]);
 
 
   if (!selectedAccount) {
     return (
       <section className="px-4 py-5">
         <h1 className="text-2xl font-bold text-white">
-          AI Signals
+          {t("signalsPage.title")}
         </h1>
 
-        <div className="mt-5 rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-5 text-sm text-[#8294af]">
-          Select an MT5 account first.
-        </div>
+        {accountsLoading ? (
+          <SignalsSkeleton
+            label={t("signalsPage.loadingAccounts")}
+          />
+        ) : accountsError ? (
+          <ErrorCard
+            title={t("signalsPage.accountsFailed")}
+            message={accountsError}
+            retryLabel={t("signalsPage.retry")}
+            onRetry={() => void refreshAccounts()}
+          />
+        ) : (
+          <div className="mt-5 rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-5 text-sm text-[#8294af]">
+            {t("signalsPage.selectAccount")}
+          </div>
+        )}
       </section>
     );
   }
+
+
+  const lastSyncedAt = parseTimestamp(
+    selectedAccount.last_synced_at,
+  );
+
+  const lastUpdate =
+    newestDecisionAt !== null && lastSyncedAt !== null
+      ? Math.max(newestDecisionAt, lastSyncedAt)
+      : newestDecisionAt ?? lastSyncedAt;
+
+  const freshness = freshnessOf(lastUpdate, now);
+
+  // A connected stream only proves the browser can reach the API. "Live"
+  // also needs recent data from the account.
+  const badge =
+    realtimeStatus !== "live"
+      ? {
+          label:
+            realtimeStatus === "connecting"
+              ? t("signalsPage.badge.reconnecting")
+              : t("signalsPage.badge.offline"),
+          classes: "border-[#1d2c45] bg-[#0c1628] text-[#8294af]",
+          pulse: false,
+        }
+      : freshness === "live"
+        ? {
+            label: t("signalsPage.badge.live"),
+            classes: "border-[#00d9b5]/25 bg-[#00d9b5]/10 text-[#00d9b5]",
+            pulse: true,
+          }
+        : {
+            label:
+              freshness === "delayed"
+                ? t("signalsPage.badge.delayed")
+                : t("signalsPage.badge.notLive"),
+            classes: "border-[#ffad32]/25 bg-[#ffad32]/10 text-[#ffad32]",
+            pulse: false,
+          };
+
+  const errorText =
+    error === null
+      ? ""
+      : apiErrorText(error.error, t, t("signalsPage.loadFailed"));
+
+  const counts = data?.counts;
+
+  const currency = selectedAccount.currency;
 
 
   return (
@@ -428,20 +872,45 @@ export default function SignalsPageClient() {
         <div>
           <div className="flex items-center gap-2">
 
-            <BrainCircuit
+            <ListChecks
               size={24}
               className="text-[#00d9b5]"
             />
 
             <h1 className="text-2xl font-bold text-white">
-              AI Signals
+              {t("signalsPage.title")}
             </h1>
 
           </div>
 
           <p className="mt-1 text-sm text-[#8294af]">
-            Real decisions from the AI DEMO learning runner.
+            {t("signalsPage.subtitle")}
           </p>
+
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px] text-[#8294af]">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[9px] font-bold ${badge.classes}`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full bg-current ${
+                  badge.pulse ? "animate-pulse" : ""
+                }`}
+              />
+              {badge.label}
+            </span>
+
+            {lastUpdate !== null ? (
+              <span title={format.absolute(lastUpdate)}>
+                {fill(t("signalsPage.lastUpdate"), {
+                  time: format.relative(lastUpdate, now),
+                })}
+              </span>
+            ) : (
+              <span>
+                {t("signalsPage.noUpdates")}
+              </span>
+            )}
+          </div>
         </div>
 
 
@@ -451,8 +920,9 @@ export default function SignalsPageClient() {
             void loadSignals()
           }
           disabled={loading}
-          className="flex h-10 w-10 items-center justify-center rounded-full border border-[#1d2c45] bg-[#0c1628] text-[#00d9b5]"
-          aria-label="Refresh"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#1d2c45] bg-[#0c1628] text-[#00d9b5]"
+          aria-label={t("signalsPage.refresh")}
+          title={t("signalsPage.refresh")}
         >
           <RefreshCw
             size={17}
@@ -478,13 +948,11 @@ export default function SignalsPageClient() {
 
           <div>
             <p className="text-sm font-bold text-[#00d9b5]">
-              DEMO Learning Mode
+              {t("signalsPage.demoTitle")}
             </p>
 
             <p className="mt-1 text-[11px] leading-5 text-[#8294af]">
-              Live persisted AI decisions and real MT5 execution status.
-              Confidence 70% and historical win-rate gates are disabled
-              during controlled DEMO learning.
+              {t("signalsPage.demoText")}
             </p>
           </div>
 
@@ -493,1011 +961,1182 @@ export default function SignalsPageClient() {
       </div>
 
 
-      {error && (
-        <div className="mt-3 rounded-[16px] border border-[#ff5263]/30 bg-[#ff5263]/5 p-3 text-xs text-[#ff5263]">
-          {error}
-        </div>
-      )}
+      {error !== null && data === null ? (
 
-
-      <div className="mt-4 grid grid-cols-2 gap-3">
-
-        <div className="rounded-[18px] border border-[#1d2c45] bg-[#0c1628] p-3">
-          <CheckCircle2
-            size={17}
-            className="text-[#00d9b5]"
-          />
-
-          <p className="mt-3 text-[9px] uppercase text-[#8294af]">
-            Approved
-          </p>
-
-          <p className="mt-1 text-lg font-bold text-[#00d9b5]">
-            {counts.approved}
-          </p>
-        </div>
-
-
-        <div className="rounded-[18px] border border-[#1d2c45] bg-[#0c1628] p-3">
-          <Activity
-            size={17}
-            className="text-[#ffad32]"
-          />
-
-          <p className="mt-3 text-[9px] uppercase text-[#8294af]">
-            Executed
-          </p>
-
-          <p className="mt-1 text-lg font-bold text-[#ffad32]">
-            {counts.executed}
-          </p>
-        </div>
-
-
-        <div className="rounded-[18px] border border-[#1d2c45] bg-[#0c1628] p-3">
-          <Clock3
-            size={17}
-            className="text-[#4f8cff]"
-          />
-
-          <p className="mt-3 text-[9px] uppercase text-[#8294af]">
-            Open
-          </p>
-
-          <p className="mt-1 text-lg font-bold text-[#4f8cff]">
-            {counts.open}
-          </p>
-        </div>
-
-
-        <div className="rounded-[18px] border border-[#1d2c45] bg-[#0c1628] p-3">
-          <XCircle
-            size={17}
-            className="text-[#ff5263]"
-          />
-
-          <p className="mt-3 text-[9px] uppercase text-[#8294af]">
-            Rejected / Error
-          </p>
-
-          <p className="mt-1 text-lg font-bold text-[#ff5263]">
-            {counts.rejected}
-          </p>
-        </div>
-
-      </div>
-
-
-      <div className="mt-4 rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-3">
-
-        <input
-          value={search}
-          onChange={(event) =>
-            setSearch(
-              event.target.value,
-            )
-          }
-          placeholder="Search symbol, strategy, or regime..."
-          className="h-10 w-full rounded-xl border border-[#1d2c45] bg-[#091323] px-3 text-sm text-white outline-none placeholder:text-[#55657d]"
+        <ErrorCard
+          title={t("signalsPage.loadFailed")}
+          message={errorText}
+          retryLabel={t("signalsPage.retry")}
+          onRetry={() => void loadSignals()}
+          busy={loading}
         />
 
+      ) : data === null ? (
 
-        <div className="mt-3 flex gap-2 flex-wrap overflow-x-visible">
+        <SignalsSkeleton
+          label={t("signalsPage.loading")}
+        />
 
-          {filters.map(
-            (item) => (
+      ) : (
+        <>
+
+          {error !== null && (
+            <div className="mt-3 flex items-start justify-between gap-3 rounded-[16px] border border-[#ff5263]/30 bg-[#ff5263]/5 p-3 text-xs text-[#ff5263]">
+              <p className="break-words">
+                {errorText}
+              </p>
+
               <button
-                key={item}
                 type="button"
-                onClick={() =>
-                  setFilter(
-                    item,
-                  )
-                }
-                className={`rounded-full border px-3 py-2 text-[10px] ${
-                  filter === item
-                    ? "border-[#00d9b5]/50 bg-[#00d9b5]/10 text-[#00d9b5]"
-                    : "border-[#1d2c45] text-[#8294af]"
-                }`}
+                onClick={() => void loadSignals()}
+                disabled={loading}
+                className="shrink-0 rounded-full border border-[#ff5263]/40 px-3 py-1 text-[10px] font-bold"
               >
-                {item}
+                {t("signalsPage.retry")}
               </button>
-            ),
+            </div>
           )}
 
-        </div>
 
-      </div>
+          {freshness === "stale" && newestDecisionAt !== null && (
+            <div className="mt-3 flex gap-2 rounded-[16px] border border-[#ffad32]/30 bg-[#ffad32]/5 p-3 text-xs text-[#ffad32]">
+              <Clock3
+                size={15}
+                className="mt-0.5 shrink-0"
+              />
 
-
-      <div className="mt-5 flex items-center justify-between">
-
-        <p className="text-sm font-bold text-white">
-          Real AI decisions
-        </p>
-
-        <p className="text-xs text-[#8294af]">
-<span className="mr-2 inline-flex items-center gap-1.5 rounded-full border border-[#00d9b5]/25 bg-[#00d9b5]/10 px-2 py-1 text-[9px] font-bold text-[#00d9b5]">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
-              LIVE ? 1s
-            </span>
-                      {signals.length} records
-        </p>
-
-      </div>
+              <p>
+                {fill(t("signalsPage.noDecisionsSince"), {
+                  date: format.absolute(newestDecisionAt),
+                  relative: format.relative(newestDecisionAt, now),
+                })}
+              </p>
+            </div>
+          )}
 
 
-      <div className="mt-3 space-y-3">
+          <p className="mt-4 text-[10px] font-bold uppercase tracking-wider text-[#8294af]">
+            {t("signalsPage.tilesHeading")}
+          </p>
 
-        {signals.length === 0 ? (
+          <div className="mt-2 grid grid-cols-2 gap-3">
 
-          <div className="rounded-[20px] border border-dashed border-[#1d2c45] bg-[#0c1628] p-8 text-center">
-
-            <BrainCircuit
-              size={28}
-              className="mx-auto text-[#4f8cff]"
+            <CountTile
+              icon={
+                <CheckCircle2
+                  size={17}
+                  className="text-[#00d9b5]"
+                />
+              }
+              label={t("signalsPage.tile.approved")}
+              value={counts?.approved ?? 0}
+              tone="text-[#00d9b5]"
             />
 
-            <p className="mt-3 text-sm font-bold text-white">
-              No AI decisions yet
+            <CountTile
+              icon={
+                <Activity
+                  size={17}
+                  className="text-[#ffad32]"
+                />
+              }
+              label={t("signalsPage.tile.executed")}
+              value={counts?.executed ?? 0}
+              tone="text-[#ffad32]"
+            />
+
+            <CountTile
+              icon={
+                <Clock3
+                  size={17}
+                  className="text-[#4f8cff]"
+                />
+              }
+              label={t("signalsPage.tile.open")}
+              value={counts?.open ?? 0}
+              tone="text-[#4f8cff]"
+            />
+
+            <CountTile
+              icon={
+                <XCircle
+                  size={17}
+                  className="text-[#ff5263]"
+                />
+              }
+              label={t("signalsPage.tile.rejected")}
+              value={counts?.rejected ?? 0}
+              tone="text-[#ff5263]"
+            />
+
+          </div>
+
+
+          <div className="mt-4 rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-3">
+
+            <input
+              value={search}
+              onChange={(event) =>
+                setSearch(
+                  event.target.value,
+                )
+              }
+              placeholder={t("signalsPage.search")}
+              aria-label={t("signalsPage.search")}
+              className="h-10 w-full rounded-xl border border-[#1d2c45] bg-[#091323] px-3 text-sm text-white outline-none placeholder:text-[#55657d]"
+            />
+
+
+            <div className="mt-3 flex flex-wrap gap-2 overflow-x-visible">
+
+              {filters.map(
+                (item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() =>
+                      setFilter(
+                        item,
+                      )
+                    }
+                    aria-pressed={filter === item}
+                    className={`rounded-full border px-3 py-2 text-[10px] ${
+                      filter === item
+                        ? "border-[#00d9b5]/50 bg-[#00d9b5]/10 text-[#00d9b5]"
+                        : "border-[#1d2c45] text-[#8294af]"
+                    }`}
+                  >
+                    {t(`signalsPage.filter.${item}`)}
+                  </button>
+                ),
+              )}
+
+            </div>
+
+          </div>
+
+
+          <div className="mt-5 flex items-center justify-between">
+
+            <p className="text-sm font-bold text-white">
+              {t("signalsPage.listTitle")}
             </p>
 
-            <p className="mt-1 text-xs text-[#8294af]">
-              AI is waiting for a valid market setup.
+            <p className="text-xs text-[#8294af]">
+              {fill(t("signalsPage.recordCount"), {
+                count: format.number(signals.length, 0),
+              })}
             </p>
 
           </div>
 
-        ) : (
 
-          signals.map(
-            (signal) => {
+          <div className="mt-3 space-y-3">
 
-              const executed =
-                signal.mt5_order_ticket !== null ||
-                signal.mt5_position_ticket !== null;
+            {signals.length === 0 ? (
 
+              <div className="rounded-[20px] border border-dashed border-[#1d2c45] bg-[#0c1628] p-8 text-center">
 
-              const postTrade =
-                signal.post_trade_diagnosis;
+                <ListChecks
+                  size={28}
+                  className="mx-auto text-[#4f8cff]"
+                />
 
+                {data.signals.length === 0 ? (
+                  <>
+                    <p className="mt-3 text-sm font-bold text-white">
+                      {t("signalsPage.empty.title")}
+                    </p>
 
-              const recordedPostTradeSummary =
-                signal.result === "WIN"
-                  ? signal.why_win
-                  : signal.result === "LOSS"
-                    ? signal.why_loss
-                    : null;
+                    <p className="mt-1 text-xs text-[#8294af]">
+                      {t("signalsPage.empty.body")}
+                    </p>
 
-
-              const hasPostTradeDetails =
-                postTrade !== null ||
-                recordedPostTradeSummary !== null;
-
-
-              const postTradeHeading =
-                signal.result === "WIN"
-                  ? "Why This Trade Won"
-                  : signal.result === "LOSS"
-                    ? "Why This Trade Lost"
-                    : "Post-Trade Diagnosis";
-
-
-              const postTradeAccent =
-                signal.result === "WIN"
-                  ? "text-[#00d9b5]"
-                  : signal.result === "LOSS"
-                    ? "text-[#ff5263]"
-                    : "text-[#ffad32]";
-
-
-              return (
-                <article
-                  key={signal.id}
-                  className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4"
-                >
-
-                  <div className="flex items-start justify-between gap-3">
-
-                    <div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-
-                        <p className="text-base font-bold text-white">
-                          {signal.symbol}
-                        </p>
-
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[9px] font-bold ${statusClasses(
-                            signal.status,
-                          )}`}
-                        >
-                          {signal.status}
-                        </span>
-
-                        {executed && (
-                          <span className="rounded-full border border-[#00d9b5]/30 bg-[#00d9b5]/10 px-2 py-0.5 text-[9px] font-bold text-[#00d9b5]">
-                            EXECUTED
-                          </span>
-                        )}
-
-                      </div>
-
-
-                      <p
-                        className={`mt-2 text-sm font-bold ${
-                          signal.direction
-                            .toUpperCase() ===
-                          "LONG"
-                            ? "text-[#00d9b5]"
-                            : "text-[#ff5263]"
-                        }`}
-                      >
-                        {signal.direction.toUpperCase()}
+                    {lastSyncedAt !== null && (
+                      <p className="mt-1 text-xs text-[#8294af]">
+                        {fill(t("signalsPage.empty.lastSync"), {
+                          date: format.absolute(lastSyncedAt),
+                        })}
                       </p>
-
-
-                      <div className="mt-2 flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center rounded-lg border border-[#4f8cff]/25 bg-[#4f8cff]/10 px-2.5 py-1 text-[10px] font-semibold capitalize text-[#9bbcff]">
-                          <span className="mr-1 text-[#7187a8]">
-                            Strategy:
-                          </span>
-
-                          {signal.strategy
-                            .replaceAll("_", " ")
-                            .replace(
-                              /\bmacd\b/gi,
-                              "MACD",
-                            )
-                            .replace(
-                              /\brsi\b/gi,
-                              "RSI",
-                            )
-                            .replace(
-                              /\bema\b/gi,
-                              "EMA",
-                            )}
-                        </span>
-
-                        <span className="inline-flex items-center rounded-lg border border-[#1d2c45] bg-[#091323] px-2.5 py-1 text-[10px] font-bold text-white">
-                          {signal.timeframe}
-                        </span>
-                      </div>
-
-                    </div>
-
-
-                    {signal.result && (
-                      <div className="text-right">
-
-                        <p
-                          className={`text-sm font-bold ${
-                            signal.result === "WIN"
-                              ? "text-[#00d9b5]"
-                              : signal.result === "LOSS"
-                                ? "text-[#ff5263]"
-                                : "text-[#ffad32]"
-                          }`}
-                        >
-                          {signal.result}
-                        </p>
-
-                        {signal.net_profit !== null && (
-                          <p className="mt-1 text-xs text-white">
-                            {signal.net_profit >= 0
-                              ? "+"
-                              : ""}
-                            {signal.net_profit.toFixed(
-                              2,
-                            )}
-                          </p>
-                        )}
-
-                      </div>
                     )}
+                  </>
+                ) : (
+                  <p className="mt-3 text-sm font-bold text-white">
+                    {t("signalsPage.noMatch")}
+                  </p>
+                )}
 
-                  </div>
+              </div>
+
+            ) : (
+
+              signals.map(
+                (signal) => {
+
+                  const status =
+                    signal.status.toUpperCase();
+
+                  const executed =
+                    signal.mt5_order_ticket !== null ||
+                    signal.mt5_position_ticket !== null;
+
+                  const direction =
+                    normalizeDirection(signal.direction);
+
+                  const decidedAt =
+                    parseTimestamp(signal.decision_at);
+
+                  const closedAt =
+                    parseTimestamp(signal.closed_at);
+
+                  const explanation =
+                    signal.explanation;
+
+                  const kind =
+                    explanationKind(
+                      status,
+                      explanation?.decision_type ?? null,
+                    );
+
+                  const explanationSubtitle = (() => {
+                    if (!explanation) {
+                      return "";
+                    }
+
+                    const savedAsEntry =
+                      explanation.decision_type?.toUpperCase() ===
+                      "EXECUTED";
+
+                    if (savedAsEntry && kind === "notTraded") {
+                      return status === "ERROR"
+                        ? t("signalsPage.explain.sendFailed")
+                        : t("signalsPage.explain.stoppedBeforeSend");
+                    }
+
+                    if (savedAsEntry && kind === "notSent") {
+                      return t("signalsPage.explain.noOrderRecorded");
+                    }
+
+                    if (explanation.title === "AI entry approved") {
+                      return t("signalsPage.explain.planAccepted");
+                    }
+
+                    return (
+                      explanation.title ??
+                      (explanation.reason_code
+                        ? humanize(explanation.reason_code)
+                        : t("signalsPage.explain.details"))
+                    );
+                  })();
+
+                  const action =
+                    explanation?.ai_action?.toUpperCase() ?? null;
+
+                  // An "enter" action is only shown when an order really
+                  // reached MT5.
+                  const showAction =
+                    action !== null &&
+                    (executed || !action.startsWith("ENTER"));
+
+                  const postTrade =
+                    signal.post_trade_diagnosis;
+
+                  const recordedPostTradeSummary =
+                    signal.result === "WIN"
+                      ? signal.why_win
+                      : signal.result === "LOSS"
+                        ? signal.why_loss
+                        : null;
+
+                  const hasPostTradeDetails =
+                    postTrade !== null ||
+                    recordedPostTradeSummary !== null;
+
+                  const postTradeHeading =
+                    signal.result === "WIN"
+                      ? t("signalsPage.post.won")
+                      : signal.result === "LOSS"
+                        ? t("signalsPage.post.lost")
+                        : t("signalsPage.post.review");
+
+                  const postTradeAccent =
+                    signal.result === "WIN"
+                      ? "text-[#00d9b5]"
+                      : signal.result === "LOSS"
+                        ? "text-[#ff5263]"
+                        : "text-[#ffad32]";
+
+                  const diagnosisLevel =
+                    postTrade?.diagnostic_confidence
+                      ? tOr(
+                          `signalsPage.level.${postTrade.diagnostic_confidence.toUpperCase()}`,
+                          postTrade.diagnostic_confidence,
+                        )
+                      : null;
+
+                  const maeR =
+                    signal.mae ?? postTrade?.mae_r ?? null;
+
+                  const mfeR =
+                    signal.mfe ?? postTrade?.mfe_r ?? null;
 
 
-                  <div className="mt-4 grid grid-cols-3 gap-2">
+                  return (
+                    <article
+                      key={signal.id}
+                      className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4"
+                    >
 
-                    <Info
-                      label="Entry"
-                      value={numberText(
-                        signal.entry_price,
-                        5,
-                      )}
-                    />
+                      <div className="flex items-start justify-between gap-3">
 
-                    <Info
-                      label="SL"
-                      value={numberText(
-                        signal.stop_loss,
-                        5,
-                      )}
-                    />
-
-                    <Info
-                      label="TP"
-                      value={numberText(
-                        signal.take_profit,
-                        5,
-                      )}
-                    />
-
-                    <Info
-                      label="Lot"
-                      value={numberText(
-                        signal.lot_size,
-                        2,
-                      )}
-                    />
-
-                    <Info
-                      label="R:R"
-                      value={numberText(
-                        signal.risk_reward,
-                        2,
-                      )}
-                    />
-
-                    <Info
-                      label="Risk"
-                      value={
-                        signal.risk_percent === null
-                          ? "—"
-                          : `${signal.risk_percent.toFixed(
-                              3,
-                            )}%`
-                      }
-                    />
-
-                  </div>
-
-
-                  <div className="mt-3 rounded-xl bg-[#091323] p-3">
-
-                    <div className="flex justify-between gap-3 text-[10px]">
-
-                      <span className="text-[#8294af]">
-                        Strategy raw score
-                      </span>
-
-                      <span className="font-bold text-[#4f8cff]">
-                        {scoreText(
-                          signal.strategy_raw_score,
-                        )}
-                      </span>
-
-                    </div>
-
-
-                    <div className="mt-2 flex justify-between gap-3 text-[10px]">
-
-                      <span className="text-[#8294af]">
-                        Market regime
-                      </span>
-
-                      <span className="font-semibold text-white">
-                        {signal.market_regime ?? "—"}
-                      </span>
-
-                    </div>
-
-
-                    <div className="mt-2 flex justify-between gap-3 text-[10px]">
-
-                      <span className="text-[#8294af]">
-                        Session
-                      </span>
-
-                      <span className="font-semibold text-white">
-                        {signal.session ?? "—"}
-                      </span>
-
-                    </div>
-
-                  </div>
-
-
-                  {signal.explanation ? (
-                    <details className="group mt-4 overflow-hidden rounded-2xl border border-[#1d2c45] bg-[#091323]">
-                      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3">
                         <div>
-                          <p
-                            className={`text-[10px] font-bold uppercase tracking-[0.16em] ${
-                              signal.explanation.decision_type ===
-                              "REJECTED"
-                                ? "text-[#ff5263]"
-                                : "text-[#00d9b5]"
-                            }`}
-                          >
-                            {signal.explanation.decision_type ===
-                            "REJECTED"
-                              ? "Why AI Rejected"
-                              : "Why AI Entered"}
-                          </p>
 
-                          <p className="mt-1 text-xs font-semibold text-white">
-                            {signal.explanation.title ??
-                              signal.explanation.reason_code ??
-                              "AI decision details"}
-                          </p>
-                        </div>
+                          <div className="flex flex-wrap items-center gap-2">
 
-                        <div className="text-right">
-                          {signal.explanation.ai_action && (
+                            <p className="text-base font-bold text-white">
+                              {signal.symbol}
+                            </p>
+
                             <span
-                              className={`inline-flex rounded-full border px-2.5 py-1 text-[9px] font-bold ${
-                                signal.explanation.decision_type ===
-                                "REJECTED"
-                                  ? "border-[#ff5263]/30 bg-[#ff5263]/10 text-[#ff5263]"
-                                  : "border-[#00d9b5]/30 bg-[#00d9b5]/10 text-[#00d9b5]"
-                              }`}
+                              className={`rounded-full border px-2 py-0.5 text-[9px] font-bold ${statusClasses(
+                                signal.status,
+                              )}`}
                             >
-                              {signal.explanation.ai_action.replaceAll(
-                                "_",
-                                " ",
+                              {tOr(
+                                `signalsPage.status.${status}`,
+                                status,
                               )}
                             </span>
-                          )}
 
-                          <p className="mt-1 text-[9px] text-[#55657d]">
-                            Tap to view
-                          </p>
-                        </div>
-                      </summary>
-
-
-                      <div className="border-t border-[#1d2c45] px-4 py-4">
-                        {signal.explanation.reason_code && (
-                          <div className="mb-4">
-                            <p className="text-[9px] uppercase tracking-wider text-[#55657d]">
-                              Decision reason
-                            </p>
-
-                            <p className="mt-1 text-xs font-bold text-white">
-                              {signal.explanation.reason_code.replaceAll(
-                                "_",
-                                " ",
-                              )}
-                            </p>
-                          </div>
-                        )}
-
-
-                        {signal.explanation.passed_checks.length >
-                          0 && (
-                          <div>
-                            <p className="text-[9px] font-bold uppercase tracking-wider text-[#00d9b5]">
-                              Passed checks
-                            </p>
-
-                            <div className="mt-2 space-y-2">
-                              {signal.explanation.passed_checks.map(
-                                (check, index) => (
-                                  <div
-                                    key={`passed-${signal.id}-${index}`}
-                                    className="flex items-start gap-2 rounded-xl bg-[#00d9b5]/5 px-3 py-2"
-                                  >
-                                    <span className="mt-[1px] text-xs font-bold text-[#00d9b5]">
-                                      ?
-                                    </span>
-
-                                    <p className="text-[10px] leading-4 text-[#c8d5e8]">
-                                      {check}
-                                    </p>
-                                  </div>
-                                ),
-                              )}
-                            </div>
-                          </div>
-                        )}
-
-
-                        {signal.explanation.failed_checks.length >
-                          0 && (
-                          <div className="mt-4">
-                            <p className="text-[9px] font-bold uppercase tracking-wider text-[#ff5263]">
-                              Failed checks
-                            </p>
-
-                            <div className="mt-2 space-y-2">
-                              {signal.explanation.failed_checks.map(
-                                (check, index) => (
-                                  <div
-                                    key={`failed-${signal.id}-${index}`}
-                                    className="flex items-start gap-2 rounded-xl bg-[#ff5263]/5 px-3 py-2"
-                                  >
-                                    <span className="mt-[1px] text-xs font-bold text-[#ff5263]">
-                                      ?
-                                    </span>
-
-                                    <p className="text-[10px] leading-4 text-[#c8d5e8]">
-                                      {check}
-                                    </p>
-                                  </div>
-                                ),
-                              )}
-                            </div>
-                          </div>
-                        )}
-
-
-                        {signal.explanation.waiting_for && (
-                          <div className="mt-4 rounded-xl border border-[#ffad32]/20 bg-[#ffad32]/5 p-3">
-                            <p className="text-[9px] font-bold uppercase tracking-wider text-[#ffad32]">
-                              What AI is waiting for
-                            </p>
-
-                            <p className="mt-2 text-[10px] leading-5 text-[#c8d5e8]">
-                              {signal.explanation.waiting_for}
-                            </p>
-                          </div>
-                        )}
-
-
-                        {signal.explanation.entry_reason && (
-                          <div className="mt-4">
-                            <p className="text-[9px] uppercase tracking-wider text-[#55657d]">
-                              Entry reason
-                            </p>
-
-                            <p className="mt-1 text-[10px] leading-5 text-white">
-                              {signal.explanation.entry_reason}
-                            </p>
-                          </div>
-                        )}
-
-
-                        {(signal.explanation.sl_reason ||
-                          signal.explanation.tp_reason) && (
-                          <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                            {signal.explanation.sl_reason && (
-                              <div className="rounded-xl border border-[#1d2c45] bg-[#0c1628] p-3">
-                                <p className="text-[9px] font-bold uppercase tracking-wider text-[#ff5263]">
-                                  SL reason
-                                </p>
-
-                                <p className="mt-2 text-[10px] leading-5 text-[#c8d5e8]">
-                                  {signal.explanation.sl_reason}
-                                </p>
-                              </div>
-                            )}
-
-                            {signal.explanation.tp_reason && (
-                              <div className="rounded-xl border border-[#1d2c45] bg-[#0c1628] p-3">
-                                <p className="text-[9px] font-bold uppercase tracking-wider text-[#00d9b5]">
-                                  TP reason
-                                </p>
-
-                                <p className="mt-2 text-[10px] leading-5 text-[#c8d5e8]">
-                                  {signal.explanation.tp_reason}
-                                </p>
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-
-                        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                          <DecisionMeta
-                            label="Entry quality"
-                            value={
-                              signal.explanation.entry_quality ??
-                              "?"
-                            }
-                          />
-
-                          <DecisionMeta
-                            label="Trap state"
-                            value={
-                              signal.explanation.trap_state ??
-                              "?"
-                            }
-                          />
-
-                          <DecisionMeta
-                            label="Target basis"
-                            value={
-                              signal.explanation.target_basis
-                                ? signal.explanation.target_basis.replaceAll(
-                                    "_",
-                                    " ",
-                                  )
-                                : "?"
-                            }
-                          />
-
-                          <DecisionMeta
-                            label="Invalidation"
-                            value={
-                              signal.explanation
-                                .structural_invalidation === null
-                                ? "?"
-                                : numberText(
-                                    signal.explanation
-                                      .structural_invalidation,
-                                    5,
-                                  )
-                            }
-                          />
-                        </div>
-                      </div>
-                    </details>
-                  ) : (
-                    <div className="mt-4 rounded-xl border border-[#1d2c45] bg-[#091323] px-3 py-3">
-                      <p className="text-[9px] font-bold uppercase tracking-wider text-[#55657d]">
-                        AI Decision Details
-                      </p>
-
-                      <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
-                        Detailed AI explanation was not recorded
-                        for this historical decision.
-                      </p>
-
-                      {signal.setup_reason && (
-                        <p className="mt-2 text-[10px] leading-4 text-[#c8d5e8]">
-                          Recorded setup reason:{" "}
-                          {signal.setup_reason}
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-
-                  {signal.result &&
-                    hasPostTradeDetails && (
-                      <details className="group mt-4 overflow-hidden rounded-2xl border border-[#1d2c45] bg-[#091323]">
-
-                        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3">
-
-                          <div>
-
-                            <p
-                              className={`text-[10px] font-bold uppercase tracking-[0.16em] ${postTradeAccent}`}
-                            >
-                              {postTradeHeading}
-                            </p>
-
-                            <p className="mt-1 text-xs font-semibold text-white">
-                              {postTrade?.title ??
-                                postTrade?.primary_cause?.replaceAll(
-                                  "_",
-                                  " ",
-                                ) ??
-                                "Recorded post-trade analysis"}
-                            </p>
-
-                          </div>
-
-
-                          <div className="text-right">
-
-                            {postTrade?.diagnostic_confidence && (
-                              <span className="inline-flex rounded-full border border-[#4f8cff]/30 bg-[#4f8cff]/10 px-2.5 py-1 text-[9px] font-bold text-[#4f8cff]">
-                                {postTrade.diagnostic_confidence} CONFIDENCE
+                            {executed && (
+                              <span className="rounded-full border border-[#00d9b5]/30 bg-[#00d9b5]/10 px-2 py-0.5 text-[9px] font-bold text-[#00d9b5]">
+                                {t("signalsPage.executed")}
                               </span>
                             )}
 
-                            <p className="mt-1 text-[9px] text-[#55657d]">
-                              Tap to view
-                            </p>
-
                           </div>
 
-                        </summary>
+
+                          <p
+                            className={`mt-2 text-sm font-bold ${
+                              direction === "BUY"
+                                ? "text-[#00d9b5]"
+                                : direction === "SELL"
+                                  ? "text-[#ff5263]"
+                                  : "text-[#8294af]"
+                            }`}
+                          >
+                            {direction
+                              ? t(`signalsPage.direction.${direction}`)
+                              : signal.direction.toUpperCase()}
+                          </p>
 
 
-                        <div className="border-t border-[#1d2c45] px-4 py-4">
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center rounded-lg border border-[#4f8cff]/25 bg-[#4f8cff]/10 px-2.5 py-1 text-[10px] font-semibold capitalize text-[#9bbcff]">
+                              <span className="me-1 text-[#7187a8]">
+                                {t("signalsPage.strategy")}
+                              </span>
 
-                          {postTrade ? (
-                            <>
+                              {strategyLabel(signal.strategy)}
+                            </span>
 
-                              {postTrade.primary_cause && (
-                                <div>
+                            <span className="inline-flex items-center rounded-lg border border-[#1d2c45] bg-[#091323] px-2.5 py-1 text-[10px] font-bold text-white">
+                              {signal.timeframe}
+                            </span>
+                          </div>
 
-                                  <p className="text-[9px] uppercase tracking-wider text-[#55657d]">
-                                    Primary cause
-                                  </p>
+                        </div>
 
-                                  <p className="mt-1 text-xs font-bold text-white">
-                                    {postTrade.primary_cause.replaceAll(
-                                      "_",
-                                      " ",
-                                    )}
-                                  </p>
 
-                                </div>
+                        {signal.result && (
+                          <div className="text-end">
+
+                            <p
+                              className={`text-sm font-bold ${
+                                signal.result === "WIN"
+                                  ? "text-[#00d9b5]"
+                                  : signal.result === "LOSS"
+                                    ? "text-[#ff5263]"
+                                    : "text-[#ffad32]"
+                              }`}
+                            >
+                              {tOr(
+                                `signalsPage.result.${signal.result.toUpperCase()}`,
+                                signal.result,
+                              )}
+                            </p>
+
+                            {signal.net_profit !== null && (
+                              <p className="mt-1 text-xs text-white">
+                                {format.money(
+                                  signal.net_profit,
+                                  currency,
+                                )}
+                              </p>
+                            )}
+
+                          </div>
+                        )}
+
+                      </div>
+
+
+                      <div className="mt-4 grid grid-cols-3 gap-2">
+
+                        <Info
+                          label={t("signalsPage.field.entry")}
+                          value={format.price(
+                            signal.entry_price,
+                            signal.symbol,
+                          )}
+                        />
+
+                        <Info
+                          label={t("signalsPage.field.sl")}
+                          value={format.price(
+                            signal.stop_loss,
+                            signal.symbol,
+                          )}
+                        />
+
+                        <Info
+                          label={t("signalsPage.field.tp")}
+                          value={format.price(
+                            signal.take_profit,
+                            signal.symbol,
+                          )}
+                        />
+
+                        <Info
+                          label={t("signalsPage.field.lot")}
+                          value={format.number(
+                            signal.lot_size,
+                            2,
+                          )}
+                        />
+
+                        <Info
+                          label={t("signalsPage.field.rr")}
+                          value={format.number(
+                            signal.risk_reward,
+                            2,
+                          )}
+                        />
+
+                        <Info
+                          label={t("signalsPage.field.risk")}
+                          value={format.percent(
+                            signal.risk_percent,
+                            2,
+                            3,
+                          )}
+                        />
+
+                      </div>
+
+
+                      <div className="mt-3 space-y-2 rounded-xl bg-[#091323] p-3">
+
+                        <MetaRow
+                          label={t("signalsPage.field.decidedAt")}
+                          value={
+                            decidedAt === null
+                              ? EMPTY_VALUE
+                              : `${format.relative(decidedAt, now)} · ${format.absolute(decidedAt)}`
+                          }
+                        />
+
+                        {closedAt !== null && (
+                          <MetaRow
+                            label={t("signalsPage.field.closedAt")}
+                            value={`${format.relative(closedAt, now)} · ${format.absolute(closedAt)}`}
+                          />
+                        )}
+
+                        {signal.holding_seconds !== null && (
+                          <MetaRow
+                            label={t("signalsPage.field.holding")}
+                            value={format.duration(
+                              signal.holding_seconds,
+                            )}
+                          />
+                        )}
+
+                        <MetaRow
+                          label={t("signalsPage.field.marketRegime")}
+                          value={signal.market_regime ?? EMPTY_VALUE}
+                        />
+
+                        <MetaRow
+                          label={t("signalsPage.field.session")}
+                          value={signal.session ?? EMPTY_VALUE}
+                        />
+
+                      </div>
+
+
+                      {explanation ? (
+                        <details className="group mt-4 overflow-hidden rounded-2xl border border-[#1d2c45] bg-[#091323]">
+                          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3">
+                            <div>
+                              <p
+                                className={`text-[10px] font-bold uppercase tracking-[0.16em] ${KIND_TEXT[kind]}`}
+                              >
+                                {t(KIND_HEADING[kind])}
+                              </p>
+
+                              <p className="mt-1 text-xs font-semibold text-white">
+                                {explanationSubtitle}
+                              </p>
+                            </div>
+
+                            <div className="shrink-0 text-end">
+                              {showAction && action && (
+                                <span
+                                  className={`inline-flex rounded-full border px-2.5 py-1 text-[9px] font-bold ${KIND_CHIP[kind]}`}
+                                >
+                                  {tOr(
+                                    `signalsPage.action.${action}`,
+                                    humanize(action),
+                                  )}
+                                </span>
                               )}
 
+                              <p className="mt-1 text-[9px] text-[#55657d]">
+                                {t("signalsPage.tapToView")}
+                              </p>
+                            </div>
+                          </summary>
 
-                              {postTrade.observations.length > 0 && (
-                                <div className="mt-4">
 
-                                  <p
-                                    className={`text-[9px] font-bold uppercase tracking-wider ${postTradeAccent}`}
-                                  >
-                                    Observed trade behavior
-                                  </p>
+                          <div className="border-t border-[#1d2c45] px-4 py-4">
+                            {explanation.reason_code && (
+                              <div className="mb-4">
+                                <p className="text-[9px] uppercase tracking-wider text-[#55657d]">
+                                  {t("signalsPage.explain.reason")}
+                                </p>
 
-                                  <div className="mt-2 space-y-2">
+                                <p className="mt-1 text-xs font-bold text-white">
+                                  {humanize(explanation.reason_code)}
+                                </p>
+                              </div>
+                            )}
 
-                                    {postTrade.observations.map(
-                                      (
-                                        observation,
-                                        index,
-                                      ) => (
-                                        <div
-                                          key={`post-observation-${signal.id}-${index}`}
-                                          className="flex gap-2 rounded-xl bg-[#0c1628] px-3 py-2.5"
-                                        >
 
-                                          <CheckCircle2
-                                            size={14}
-                                            className="mt-0.5 shrink-0 text-[#4f8cff]"
-                                          />
+                            {explanation.passed_checks.length > 0 && (
+                              <div>
+                                <p className="text-[9px] font-bold uppercase tracking-wider text-[#00d9b5]">
+                                  {t("signalsPage.explain.passed")}
+                                </p>
 
-                                          <p className="text-[10px] leading-5 text-[#c8d5e8]">
-                                            {observation}
-                                          </p>
+                                <div className="mt-2 space-y-2">
+                                  {explanation.passed_checks.map(
+                                    (check, index) => (
+                                      <div
+                                        key={`passed-${signal.id}-${index}`}
+                                        className="flex items-start gap-2 rounded-xl bg-[#00d9b5]/5 px-3 py-2"
+                                      >
+                                        <CheckCircle2
+                                          size={14}
+                                          aria-hidden="true"
+                                          className="mt-[1px] shrink-0 text-[#00d9b5]"
+                                        />
 
-                                        </div>
-                                      ),
-                                    )}
+                                        <p className="text-[10px] leading-4 text-[#c8d5e8]">
+                                          {check}
+                                        </p>
+                                      </div>
+                                    ),
+                                  )}
+                                </div>
+                              </div>
+                            )}
 
+
+                            {explanation.failed_checks.length > 0 && (
+                              <div className="mt-4">
+                                <p className="text-[9px] font-bold uppercase tracking-wider text-[#ff5263]">
+                                  {t("signalsPage.explain.failed")}
+                                </p>
+
+                                <div className="mt-2 space-y-2">
+                                  {explanation.failed_checks.map(
+                                    (check, index) => (
+                                      <div
+                                        key={`failed-${signal.id}-${index}`}
+                                        className="flex items-start gap-2 rounded-xl bg-[#ff5263]/5 px-3 py-2"
+                                      >
+                                        <XCircle
+                                          size={14}
+                                          aria-hidden="true"
+                                          className="mt-[1px] shrink-0 text-[#ff5263]"
+                                        />
+
+                                        <p className="text-[10px] leading-4 text-[#c8d5e8]">
+                                          {check}
+                                        </p>
+                                      </div>
+                                    ),
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+
+                            {explanation.waiting_for && (
+                              <div className="mt-4 rounded-xl border border-[#ffad32]/20 bg-[#ffad32]/5 p-3">
+                                <p className="text-[9px] font-bold uppercase tracking-wider text-[#ffad32]">
+                                  {t("signalsPage.explain.waitingFor")}
+                                </p>
+
+                                <p className="mt-2 text-[10px] leading-5 text-[#c8d5e8]">
+                                  {explanation.waiting_for}
+                                </p>
+                              </div>
+                            )}
+
+
+                            {explanation.entry_reason && (
+                              <div className="mt-4">
+                                <p className="text-[9px] uppercase tracking-wider text-[#55657d]">
+                                  {t("signalsPage.explain.entryReason")}
+                                </p>
+
+                                <p className="mt-1 text-[10px] leading-5 text-white">
+                                  {explanation.entry_reason}
+                                </p>
+                              </div>
+                            )}
+
+
+                            {(explanation.sl_reason ||
+                              explanation.tp_reason) && (
+                              <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                                {explanation.sl_reason && (
+                                  <div className="rounded-xl border border-[#1d2c45] bg-[#0c1628] p-3">
+                                    <p className="text-[9px] font-bold uppercase tracking-wider text-[#ff5263]">
+                                      {t("signalsPage.explain.slReason")}
+                                    </p>
+
+                                    <p className="mt-2 text-[10px] leading-5 text-[#c8d5e8]">
+                                      {explanation.sl_reason}
+                                    </p>
                                   </div>
+                                )}
 
-                                </div>
-                              )}
+                                {explanation.tp_reason && (
+                                  <div className="rounded-xl border border-[#1d2c45] bg-[#0c1628] p-3">
+                                    <p className="text-[9px] font-bold uppercase tracking-wider text-[#00d9b5]">
+                                      {t("signalsPage.explain.tpReason")}
+                                    </p>
 
-
-                              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
-
-                                <DecisionMeta
-                                  label="Exit reason"
-                                  value={
-                                    signal.exit_reason ??
-                                    postTrade.exit_reason ??
-                                    "?"
-                                  }
-                                />
-
-
-                                <DecisionMeta
-                                  label="MAE"
-                                  value={
-                                    signal.mae !== null
-                                      ? `${signal.mae.toFixed(
-                                          2,
-                                        )}R`
-                                      : postTrade.mae_r !== null
-                                        ? `${postTrade.mae_r.toFixed(
-                                            2,
-                                          )}R`
-                                        : "?"
-                                  }
-                                />
+                                    <p className="mt-2 text-[10px] leading-5 text-[#c8d5e8]">
+                                      {explanation.tp_reason}
+                                    </p>
+                                  </div>
+                                )}
+                              </div>
+                            )}
 
 
-                                <DecisionMeta
-                                  label="MFE"
-                                  value={
-                                    signal.mfe !== null
-                                      ? `${signal.mfe.toFixed(
-                                          2,
-                                        )}R`
-                                      : postTrade.mfe_r !== null
-                                        ? `${postTrade.mfe_r.toFixed(
-                                            2,
-                                          )}R`
-                                        : "?"
-                                  }
-                                />
+                            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                              <DecisionMeta
+                                label={t("signalsPage.explain.entryQuality")}
+                                value={
+                                  explanation.entry_quality ??
+                                  EMPTY_VALUE
+                                }
+                              />
+
+                              <DecisionMeta
+                                label={t("signalsPage.explain.trapState")}
+                                value={
+                                  explanation.trap_state ??
+                                  EMPTY_VALUE
+                                }
+                              />
+
+                              <DecisionMeta
+                                label={t("signalsPage.explain.targetBasis")}
+                                value={
+                                  explanation.target_basis
+                                    ? humanize(explanation.target_basis)
+                                    : EMPTY_VALUE
+                                }
+                              />
+
+                              <DecisionMeta
+                                label={t("signalsPage.explain.invalidation")}
+                                value={format.price(
+                                  explanation.structural_invalidation,
+                                  signal.symbol,
+                                )}
+                              />
+                            </div>
+                          </div>
+                        </details>
+                      ) : (
+                        <div className="mt-4 rounded-xl border border-[#1d2c45] bg-[#091323] px-3 py-3">
+                          <p className="text-[9px] font-bold uppercase tracking-wider text-[#55657d]">
+                            {t("signalsPage.explain.details")}
+                          </p>
+
+                          <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
+                            {t("signalsPage.explain.notRecorded")}
+                          </p>
+
+                          {signal.setup_reason && (
+                            <p className="mt-2 text-[10px] leading-4 text-[#c8d5e8]">
+                              {t("signalsPage.explain.setupReason")}{" "}
+                              {signal.setup_reason}
+                            </p>
+                          )}
+                        </div>
+                      )}
 
 
-                                <DecisionMeta
-                                  label="Target progress"
-                                  value={
-                                    postTrade.max_target_progress_percent !==
-                                    null
-                                      ? `${postTrade.max_target_progress_percent.toFixed(
-                                          0,
-                                        )}%`
-                                      : "?"
-                                  }
-                                />
+                      {signal.result &&
+                        hasPostTradeDetails && (
+                          <details className="group mt-4 overflow-hidden rounded-2xl border border-[#1d2c45] bg-[#091323]">
 
+                            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3">
 
-                                <DecisionMeta
-                                  label="Adverse risk"
-                                  value={
-                                    postTrade.max_adverse_percent_of_risk !==
-                                    null
-                                      ? `${postTrade.max_adverse_percent_of_risk.toFixed(
-                                          0,
-                                        )}%`
-                                      : "?"
-                                  }
-                                />
+                              <div>
 
+                                <p
+                                  className={`text-[10px] font-bold uppercase tracking-[0.16em] ${postTradeAccent}`}
+                                >
+                                  {postTradeHeading}
+                                </p>
 
-                                <DecisionMeta
-                                  label="Entry quality"
-                                  value={
-                                    postTrade.entry_quality ??
-                                    "?"
-                                  }
-                                />
-
-
-                                <DecisionMeta
-                                  label="Direction quality"
-                                  value={
-                                    postTrade.direction_quality
-                                      ? postTrade.direction_quality.replaceAll(
-                                          "_",
-                                          " ",
-                                        )
-                                      : "?"
-                                  }
-                                />
-
-
-                                <DecisionMeta
-                                  label="SL quality"
-                                  value={
-                                    postTrade.sl_quality
-                                      ? postTrade.sl_quality.replaceAll(
-                                          "_",
-                                          " ",
-                                        )
-                                      : "?"
-                                  }
-                                />
-
-
-                                <DecisionMeta
-                                  label="Target quality"
-                                  value={
-                                    postTrade.target_quality
-                                      ? postTrade.target_quality.replaceAll(
-                                          "_",
-                                          " ",
-                                        )
-                                      : "?"
-                                  }
-                                />
-
-
-                                <DecisionMeta
-                                  label="Trade management"
-                                  value={
-                                    postTrade.trade_management_quality
-                                      ? postTrade.trade_management_quality.replaceAll(
-                                          "_",
-                                          " ",
-                                        )
-                                      : "?"
-                                  }
-                                />
-
-
-                                <DecisionMeta
-                                  label="Diagnosis confidence"
-                                  value={
-                                    postTrade.diagnostic_confidence ??
-                                    "?"
-                                  }
-                                />
-
-
-                                <DecisionMeta
-                                  label="Exit price"
-                                  value={
-                                    signal.exit_price === null
-                                      ? "?"
-                                      : numberText(
-                                          signal.exit_price,
-                                          5,
-                                        )
-                                  }
-                                />
+                                <p className="mt-1 text-xs font-semibold text-white">
+                                  {postTrade?.title ??
+                                    (postTrade?.primary_cause
+                                      ? humanize(postTrade.primary_cause)
+                                      : t("signalsPage.post.recorded"))}
+                                </p>
 
                               </div>
 
 
-                              {postTrade.ai_lesson && (
-                                <div className="mt-4 rounded-xl border border-[#4f8cff]/20 bg-[#4f8cff]/5 p-3">
+                              <div className="shrink-0 text-end">
 
-                                  <p className="text-[9px] font-bold uppercase tracking-wider text-[#4f8cff]">
-                                    AI Lesson
-                                  </p>
+                                {diagnosisLevel && (
+                                  <span className="inline-flex rounded-full border border-[#4f8cff]/30 bg-[#4f8cff]/10 px-2.5 py-1 text-[9px] font-bold text-[#4f8cff]">
+                                    {fill(t("signalsPage.post.diagnosisData"), {
+                                      level: diagnosisLevel,
+                                    })}
+                                  </span>
+                                )}
 
-                                  <p className="mt-2 text-[10px] leading-5 text-[#c8d5e8]">
-                                    {postTrade.ai_lesson}
-                                  </p>
+                                <p className="mt-1 text-[9px] text-[#55657d]">
+                                  {t("signalsPage.tapToView")}
+                                </p>
 
-                                </div>
-                              )}
+                              </div>
+
+                            </summary>
 
 
-                              {postTrade.cautions.length > 0 && (
-                                <div className="mt-4">
+                            <div className="border-t border-[#1d2c45] px-4 py-4">
 
-                                  <p className="text-[9px] font-bold uppercase tracking-wider text-[#ffad32]">
-                                    Diagnostic cautions
-                                  </p>
+                              {postTrade ? (
+                                <>
 
-                                  <div className="mt-2 space-y-2">
+                                  {postTrade.primary_cause && (
+                                    <div>
 
-                                    {postTrade.cautions.map(
-                                      (
-                                        caution,
-                                        index,
-                                      ) => (
-                                        <div
-                                          key={`post-caution-${signal.id}-${index}`}
-                                          className="rounded-xl border border-[#ffad32]/20 bg-[#ffad32]/5 px-3 py-2.5"
-                                        >
+                                      <p className="text-[9px] uppercase tracking-wider text-[#55657d]">
+                                        {t("signalsPage.post.primaryCause")}
+                                      </p>
 
-                                          <p className="text-[10px] leading-5 text-[#c8d5e8]">
-                                            {caution}
-                                          </p>
+                                      <p className="mt-1 text-xs font-bold text-white">
+                                        {humanize(postTrade.primary_cause)}
+                                      </p>
 
-                                        </div>
-                                      ),
-                                    )}
+                                    </div>
+                                  )}
+
+
+                                  {postTrade.observations.length > 0 && (
+                                    <div className="mt-4">
+
+                                      <p
+                                        className={`text-[9px] font-bold uppercase tracking-wider ${postTradeAccent}`}
+                                      >
+                                        {t("signalsPage.post.observed")}
+                                      </p>
+
+                                      <div className="mt-2 space-y-2">
+
+                                        {postTrade.observations.map(
+                                          (
+                                            observation,
+                                            index,
+                                          ) => (
+                                            <div
+                                              key={`post-observation-${signal.id}-${index}`}
+                                              className="flex gap-2 rounded-xl bg-[#0c1628] px-3 py-2.5"
+                                            >
+
+                                              <CheckCircle2
+                                                size={14}
+                                                aria-hidden="true"
+                                                className="mt-0.5 shrink-0 text-[#4f8cff]"
+                                              />
+
+                                              <p className="text-[10px] leading-5 text-[#c8d5e8]">
+                                                {observation}
+                                              </p>
+
+                                            </div>
+                                          ),
+                                        )}
+
+                                      </div>
+
+                                    </div>
+                                  )}
+
+
+                                  <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.exitReason")}
+                                      value={
+                                        signal.exit_reason ??
+                                        postTrade.exit_reason ??
+                                        EMPTY_VALUE
+                                      }
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.mae")}
+                                      value={
+                                        maeR === null
+                                          ? EMPTY_VALUE
+                                          : `${format.number(maeR, 2)}R`
+                                      }
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.mfe")}
+                                      value={
+                                        mfeR === null
+                                          ? EMPTY_VALUE
+                                          : `${format.number(mfeR, 2)}R`
+                                      }
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.targetProgress")}
+                                      value={format.percent(
+                                        postTrade.max_target_progress_percent,
+                                        0,
+                                      )}
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.adverseRisk")}
+                                      value={format.percent(
+                                        postTrade.max_adverse_percent_of_risk,
+                                        0,
+                                      )}
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.explain.entryQuality")}
+                                      value={
+                                        postTrade.entry_quality ??
+                                        EMPTY_VALUE
+                                      }
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.directionQuality")}
+                                      value={
+                                        postTrade.direction_quality
+                                          ? humanize(postTrade.direction_quality)
+                                          : EMPTY_VALUE
+                                      }
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.slQuality")}
+                                      value={
+                                        postTrade.sl_quality
+                                          ? humanize(postTrade.sl_quality)
+                                          : EMPTY_VALUE
+                                      }
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.targetQuality")}
+                                      value={
+                                        postTrade.target_quality
+                                          ? humanize(postTrade.target_quality)
+                                          : EMPTY_VALUE
+                                      }
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.management")}
+                                      value={
+                                        postTrade.trade_management_quality
+                                          ? humanize(postTrade.trade_management_quality)
+                                          : EMPTY_VALUE
+                                      }
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.diagnosisDataLabel")}
+                                      value={diagnosisLevel ?? EMPTY_VALUE}
+                                    />
+
+                                    <DecisionMeta
+                                      label={t("signalsPage.post.exitPrice")}
+                                      value={format.price(
+                                        signal.exit_price,
+                                        signal.symbol,
+                                      )}
+                                    />
 
                                   </div>
 
+
+                                  {postTrade.ai_lesson && (
+                                    <div className="mt-4 rounded-xl border border-[#4f8cff]/20 bg-[#4f8cff]/5 p-3">
+
+                                      <p className="text-[9px] font-bold uppercase tracking-wider text-[#4f8cff]">
+                                        {t("signalsPage.post.reviewNote")}
+                                      </p>
+
+                                      <p className="mt-2 text-[10px] leading-5 text-[#c8d5e8]">
+                                        {postTrade.ai_lesson}
+                                      </p>
+
+                                    </div>
+                                  )}
+
+
+                                  {postTrade.cautions.length > 0 && (
+                                    <div className="mt-4">
+
+                                      <p className="text-[9px] font-bold uppercase tracking-wider text-[#ffad32]">
+                                        {t("signalsPage.post.cautions")}
+                                      </p>
+
+                                      <div className="mt-2 space-y-2">
+
+                                        {postTrade.cautions.map(
+                                          (
+                                            caution,
+                                            index,
+                                          ) => (
+                                            <div
+                                              key={`post-caution-${signal.id}-${index}`}
+                                              className="rounded-xl border border-[#ffad32]/20 bg-[#ffad32]/5 px-3 py-2.5"
+                                            >
+
+                                              <p className="text-[10px] leading-5 text-[#c8d5e8]">
+                                                {caution}
+                                              </p>
+
+                                            </div>
+                                          ),
+                                        )}
+
+                                      </div>
+
+                                    </div>
+                                  )}
+
+                                </>
+                              ) : (
+
+                                <div>
+
+                                  <p className="text-[9px] font-bold uppercase tracking-wider text-[#55657d]">
+                                    {t("signalsPage.post.summary")}
+                                  </p>
+
+                                  <p className="mt-2 text-[10px] leading-5 text-[#c8d5e8]">
+                                    {recordedPostTradeSummary}
+                                  </p>
+
+                                  <p className="mt-2 text-[9px] leading-4 text-[#55657d]">
+                                    {t("signalsPage.post.notRecorded")}
+                                  </p>
+
                                 </div>
+
                               )}
-
-                            </>
-                          ) : (
-
-                            <div>
-
-                              <p className="text-[9px] font-bold uppercase tracking-wider text-[#55657d]">
-                                Recorded post-trade summary
-                              </p>
-
-                              <p className="mt-2 text-[10px] leading-5 text-[#c8d5e8]">
-                                {recordedPostTradeSummary}
-                              </p>
-
-                              <p className="mt-2 text-[9px] leading-4 text-[#55657d]">
-                                Detailed diagnosis was not recorded for this trade.
-                              </p>
 
                             </div>
 
-                          )}
-
-                        </div>
-
-                      </details>
-                    )}
+                          </details>
+                        )}
 
 
-                  {signal.mt5_position_ticket !== null && (
-                    <p className="mt-3 text-[10px] text-[#55657d]">
-                      MT5 Position:{" "}
-                      {signal.mt5_position_ticket}
-                    </p>
-                  )}
+                      {signal.mt5_position_ticket !== null && (
+                        <p className="mt-3 text-[10px] text-[#55657d]">
+                          {fill(t("signalsPage.mt5Position"), {
+                            ticket: signal.mt5_position_ticket,
+                          })}
+                        </p>
+                      )}
 
-                </article>
-              );
-            },
-          )
+                    </article>
+                  );
+                },
+              )
 
-        )}
+            )}
 
-      </div>
+          </div>
+
+        </>
+      )}
 
     </section>
+  );
+}
+
+
+function SignalsSkeleton({
+  label,
+}: {
+  label: string;
+}) {
+  return (
+    <div
+      className="mt-5 space-y-3"
+      role="status"
+      aria-live="polite"
+    >
+      <span className="sr-only">
+        {label}
+      </span>
+
+      <div className="grid grid-cols-2 gap-3">
+        {[0, 1, 2, 3].map((item) => (
+          <div
+            key={item}
+            className="h-[92px] animate-pulse rounded-[18px] border border-[#1d2c45] bg-[#0c1628]"
+          />
+        ))}
+      </div>
+
+      {[0, 1].map((item) => (
+        <div
+          key={item}
+          className="h-40 animate-pulse rounded-[20px] border border-[#1d2c45] bg-[#0c1628]"
+        />
+      ))}
+    </div>
+  );
+}
+
+
+function ErrorCard({
+  title,
+  message,
+  retryLabel,
+  onRetry,
+  busy = false,
+}: {
+  title: string;
+  message: string;
+  retryLabel: string;
+  onRetry: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <div
+      className="mt-5 rounded-[20px] border border-[#ff5263]/30 bg-[#ff5263]/5 p-5"
+      role="alert"
+    >
+      <div className="flex gap-3">
+        <AlertTriangle
+          size={20}
+          className="mt-0.5 shrink-0 text-[#ff5263]"
+        />
+
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-[#ff5263]">
+            {title}
+          </p>
+
+          {message && (
+            <p className="mt-1 break-words text-xs text-[#c8d5e8]">
+              {message}
+            </p>
+          )}
+
+          <button
+            type="button"
+            onClick={onRetry}
+            disabled={busy}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[#ff5263]/40 px-4 py-2 text-xs font-bold text-[#ff5263] disabled:opacity-50"
+          >
+            <RefreshCw
+              size={13}
+              className={busy ? "animate-spin" : ""}
+            />
+            {retryLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+function CountTile({
+  icon,
+  label,
+  value,
+  tone,
+}: {
+  icon: ReactNode;
+  label: string;
+  value: number;
+  tone: string;
+}) {
+  return (
+    <div className="rounded-[18px] border border-[#1d2c45] bg-[#0c1628] p-3">
+      {icon}
+
+      <p className="mt-3 text-[9px] uppercase text-[#8294af]">
+        {label}
+      </p>
+
+      <p className={`mt-1 text-lg font-bold ${tone}`}>
+        {value}
+      </p>
+    </div>
+  );
+}
+
+
+function MetaRow({
+  label,
+  value,
+}: {
+  label: string;
+  value: string;
+}) {
+  return (
+    <div className="flex justify-between gap-3 text-[10px]">
+      <span className="shrink-0 text-[#8294af]">
+        {label}
+      </span>
+
+      <span className="text-end font-semibold text-white">
+        {value}
+      </span>
+    </div>
   );
 }
 
