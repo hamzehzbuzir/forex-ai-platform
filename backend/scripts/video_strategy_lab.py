@@ -22,8 +22,8 @@ Execution model (deliberately conservative, all prices from BID bars):
 - One position per symbol at a time. Swap is NOT modelled (noted per
   strategy; it matters for multi-day holds).
 
-Known biases, measured by the 2026-11-08 audit. Each makes a result look
-better than live trading would:
+Known biases, measured by the 2026-11-08 audit. The cost items make a result
+look better than live trading would; the bar clock can move it either way:
 - D1 fills land on the daily rollover minute (17:00 New York) or the weekly
   open. The real spread there is several times the constant one charged
   here: the BID steps down 0.9-4.3 pips in that minute on FX, and gold's
@@ -35,7 +35,11 @@ better than live trading would:
   EU daylight saving differ, this leaves a one-hour Sunday bar that
   indicators and time exits count as a full day. On New York close bars,
   R2's 2016-2021 PF moved from 1.90 to 1.66, so threshold strategies are
-  sensitive to this.
+  sensitive to this. Across five clocks that MT5 brokers use (Athens, New
+  York close, fixed UTC+2, UTC+3, UTC), R2's 2016-2021 PF ranged from 1.44
+  to 2.09, and its holdout swung from -3.7 R to +3.2 R. A D1 or H4 verdict
+  only counts if it holds on New York close bars and on the broker's own
+  clock.
 - The store holds no data before 2016-01-04, so a strategy that needs 200
   bars of warmup cannot trade before 2016-10. Once older years land in the
   same root, a re-run gives different 2016 trades. run() therefore refuses
@@ -48,9 +52,16 @@ Gate A (same as subscription_entitlements.py): on period 1, 2016-01-01 ..
 carrying the result. Period 2, 2021-11 .. 2026-11, is reported next to it.
 Period 1 is unseen only for a strategy designed without looking at it, as
 with the video transcriptions. R1-R6 in research_strategies.py were designed
-after both periods had been seen, so for them only untouched data counts:
-the new pairs and 2010-2015. That is why the report keys say p1/p2, not
-"unseen".
+after both periods had been seen, so for them only untouched data counts.
+That is why the report keys say p1/p2, not "unseen". research_strategies.py
+lists which data is still clean.
+
+Gate A is a screen, not a certificate. With R2's trade shape it passes a
+strategy that has no edge 4-9% of the time, so across 20 or more tries a
+false pass is likely. At 100 trades it also rejects a real +0.05 R edge
+about two times in three. A strategy is certified only by a pre-registered
+holdout that is used once. The holdout is judged against a control that
+keeps the trades' clustering, with a correction for the number of tries.
 
 Usage (from backend/):
   python scripts/video_strategy_lab.py --strategy ttc_50ema_pullback

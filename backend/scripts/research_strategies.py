@@ -74,6 +74,36 @@ be traded.
       - C1 draws each symbol independently, which narrows its null. A null
         that keeps R2's clustering gives p of about 0.02-0.035 for 2016-21
         instead of 0.011. The verdict does not change.
+
+Multiple-testing pool and data already used. From the audit's completeness
+check, 2026-11-08:
+  - Runs so far: R1-R6, the 13 video strategies and controls, and the
+    app's 54 screen runs (subscription_entitlements.py). About 76 in all.
+  - The audit itself added RSI-pullback grids:
+      - 2625 variants on data that includes USDCAD, EURJPY and NZDUSD;
+      - 270 variants on the main symbols;
+      - 50 R2 variants on EURJPY and NZDUSD.
+    For the RSI-pullback family those three pairs are no longer clean.
+  - The new pairs are also correlated with the main set. EURJPY's July 2024
+    stop-outs coincide with AUDJPY's and USDJPY's.
+  - Clean data left:
+      - 2009-2015, separated in time; downloading, with 2009 as the warm-up
+        year;
+      - pairs never loaded.
+    Carry has seen AUDJPY 2016-2026 through the app's carry_trade run.
+  - The app's real-money gate engine is optimistic. That is
+    validate_on_dukascopy.py with ai_trading_engine/backtest/engine.py.
+      - Its stops fill exactly at the stop level even through a gap, with
+        no slippage.
+      - Shorts trigger on the bid.
+      - Today's AUDJPY swap is applied to every year.
+    So carry_trade's PF of 1.11 is probably optimistic. Re-check it before
+    it counts for anything.
+  - Certification rule from now on: Gate A is only a screen. A strategy is
+    certified by a pre-registered holdout used once. The holdout is judged
+    against a control that keeps clustering, with a Holm correction for the
+    number of tries. The verdict must also hold on New York close bars and
+    on the broker's clock.
 """
 from __future__ import annotations
 
