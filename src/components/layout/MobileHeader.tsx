@@ -23,13 +23,6 @@ import {
 } from "@/lib/freshness";
 import NotificationBell from "@/components/notifications/NotificationBell";
 
-// The auth provider exposes these once the session-resilience work lands. Until
-// then they are simply undefined and the reconnecting banner never shows.
-type AuthConnectionState = {
-  connectionError?: unknown;
-  retry?: () => unknown;
-};
-
 function formatMoney(
   value: number | null,
   currency: string | null,
@@ -178,8 +171,7 @@ function AccountOption({
 export default function MobileHeader() {
   const { t, locale } = useLocalization();
   const realtimeStatus = useRealtimeStatus();
-  const auth = useAuth() as ReturnType<typeof useAuth> &
-    AuthConnectionState;
+  const auth = useAuth();
   const {
     accounts,
     selectedAccount,
@@ -234,10 +226,7 @@ export default function MobileHeader() {
   const authReconnecting = Boolean(
     auth.connectionError,
   );
-  const retryConnection =
-    typeof auth.retry === "function"
-      ? auth.retry
-      : null;
+  const retryConnection = auth.retry;
 
   const statusText =
     isLoading && !selectedAccount

@@ -24,6 +24,7 @@ import { useLocalization } from "@/components/providers/localization-provider";
 import { useRealtimeStatus } from "@/components/providers/realtime-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { apiRequest } from "@/lib/forex-api";
+import { DELAYED_MAX_AGE_MS, LIVE_MAX_AGE_MS } from "@/lib/freshness";
 import { subscribeToRealtime } from "@/lib/realtime";
 
 
@@ -178,10 +179,9 @@ const NOT_TRADED_STATUSES = ["REJECTED", "ERROR"];
 const EMPTY_VALUE = "—";
 
 
-// Same windows as the header's freshness label: under 3 minutes is live,
-// under 15 minutes is delayed, anything older (or no timestamp) is stale.
-const LIVE_WINDOW_MS = 3 * 60_000;
-const DELAYED_WINDOW_MS = 15 * 60_000;
+// Same windows as the header's freshness label (src/lib/freshness.ts): under
+// 3 minutes is live, under 15 minutes is delayed, anything older (or no
+// timestamp) is stale.
 
 type Freshness = "live" | "delayed" | "stale";
 
@@ -195,11 +195,11 @@ function freshnessOf(
 
   const age = now - lastUpdate;
 
-  if (age < LIVE_WINDOW_MS) {
+  if (age < LIVE_MAX_AGE_MS) {
     return "live";
   }
 
-  if (age < DELAYED_WINDOW_MS) {
+  if (age < DELAYED_MAX_AGE_MS) {
     return "delayed";
   }
 
