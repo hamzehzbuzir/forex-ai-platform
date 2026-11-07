@@ -17,7 +17,7 @@ import {
 import ProfilePageHeader from "@/components/profile/ProfilePageHeader";
 import { useLocalization } from "@/components/providers/localization-provider";
 import { useAuth } from "@/lib/auth-context";
-import { ForexApiError, apiRequest, type ApiUser } from "@/lib/forex-api";
+import { apiErrorText, apiRequest, type ApiUser } from "@/lib/forex-api";
 
 type LocalPreferences = {
   appearance: "DARK" | "SYSTEM";
@@ -101,11 +101,11 @@ export default function PreferencesPageClient() {
       window.setTimeout(() => setMessage(""), 2500);
     } catch (error) {
       setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : isArabic
-            ? "تعذر حفظ التفضيلات."
-            : "Could not save preferences.",
+        apiErrorText(
+          error,
+          t,
+          isArabic ? "تعذر حفظ التفضيلات." : "Could not save preferences.",
+        ),
       );
     } finally {
       setIsSaving(false);

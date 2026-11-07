@@ -15,7 +15,7 @@ import {
 import { AuthLanguageToggle } from "@/components/auth/LoginForm";
 import { useLocalization } from "@/components/providers/localization-provider";
 import {
-  ForexApiError,
+  apiErrorText,
   registerAccount,
   saveAuthResponse,
 } from "@/lib/forex-api";
@@ -28,40 +28,44 @@ export default function RegisterForm() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
+  // A translation key (form checks) or the raw request error, both
+  // translated at render time so a language switch changes them too.
+  const [formError, setFormError] = useState<
+    { key: string } | { error: unknown } | null
+  >(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setErrorMessage("");
+    setFormError(null);
 
     if (fullName.trim().length < 3) {
-      setErrorMessage(t("register.errorName"));
+      setFormError({ key: "register.errorName" });
       return;
     }
 
     if (password.length < 8) {
-      setErrorMessage(t("register.errorLength"));
+      setFormError({ key: "register.errorLength" });
       return;
     }
 
     if (!/[A-Z]/.test(password)) {
-      setErrorMessage(t("register.errorUppercase"));
+      setFormError({ key: "register.errorUppercase" });
       return;
     }
 
     if (!/[0-9]/.test(password)) {
-      setErrorMessage(t("register.errorNumber"));
+      setFormError({ key: "register.errorNumber" });
       return;
     }
 
     if (password !== confirmPassword) {
-      setErrorMessage(t("register.errorMismatch"));
+      setFormError({ key: "register.errorMismatch" });
       return;
     }
 
     if (!acceptedTerms) {
-      setErrorMessage(t("register.errorTerms"));
+      setFormError({ key: "register.errorTerms" });
       return;
     }
 
@@ -77,15 +81,17 @@ export default function RegisterForm() {
       saveAuthResponse(response);
       window.location.replace("/dashboard");
     } catch (error) {
-      setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : t("register.failed"),
-      );
+      setFormError({ error });
     } finally {
       setIsSubmitting(false);
     }
   }
+
+  const errorMessage = !formError
+    ? ""
+    : "key" in formError
+      ? t(formError.key)
+      : apiErrorText(formError.error, t, t("register.failed"));
 
   return (
     <div className="w-full">

@@ -7,7 +7,9 @@ import {
   useState,
 } from "react";
 
+import { useLocalization } from "@/components/providers/localization-provider";
 import {
+  apiErrorText,
   getMt5TradeAnalytics,
   type MT5TradeAnalytics,
 } from "@/lib/forex-api";
@@ -22,6 +24,8 @@ const REALTIME_REFRESH_INTERVAL_MS = 5000;
 export function useMt5TradeAnalytics(
   accountId: string | null | undefined,
 ) {
+  const { t } = useLocalization();
+
   const [analytics, setAnalytics] =
     useState<MT5TradeAnalytics | null>(null);
 
@@ -30,8 +34,11 @@ export function useMt5TradeAnalytics(
   const [isLoading, setIsLoading] =
     useState(Boolean(accountId));
 
-  const [error, setError] =
-    useState<string | null>(null);
+  // The raw error; the translated message is built at render time, so
+  // it follows the current language.
+  const [loadError, setError] = useState<{
+    error: unknown;
+  } | null>(null);
 
   // See use-mt5-positions: drop the previous account's analytics in the same
   // render when the selected account changes.
@@ -91,11 +98,7 @@ export function useMt5TradeAnalytics(
           setAnalytics(null);
         }
 
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Unable to load MT5 analytics.",
-        );
+        setError({ error: err });
       } finally {
         // See use-mt5-positions: the current request owns the loading flag,
         // whether or not it is silent.
@@ -146,7 +149,9 @@ export function useMt5TradeAnalytics(
   return {
     analytics,
     isLoading,
-    error,
+    error: loadError
+      ? apiErrorText(loadError.error, t, t("analytics.loadFailed"))
+      : null,
     refreshAnalytics: loadAnalytics,
   };
 }

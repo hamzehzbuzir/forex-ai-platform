@@ -2,19 +2,24 @@
 
 import {
   BrainCircuit,
+  LifeBuoy,
   RefreshCw,
   Server,
   Settings,
   TriangleAlert,
 } from "lucide-react";
 
+import { SUPPORT_PATH } from "@/components/accounts/AccountSetup";
 import { useLocalization } from "@/components/providers/localization-provider";
+import { useRealtimeStatus } from "@/components/providers/realtime-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
+import { useMt5ConnectAvailability } from "@/hooks/use-mt5-connect-availability";
 import type { TradingMode } from "@/lib/forex-api";
 import {
   formatRelativeTime,
   formatSyncTime,
   getAccountFreshness,
+  isAccountLive,
   useNow,
 } from "@/lib/freshness";
 
@@ -38,8 +43,25 @@ function ModeTag({
   );
 }
 
+// Sends new users to Settings only when they can add an account there.
+// During the pilot (connecting turned off on the backend) the team connects
+// accounts, so the card points to support instead; while that is still
+// unknown it gives no instruction at all.
 function FirstRunCard() {
   const { t } = useLocalization();
+  const { available: connectAvailable } = useMt5ConnectAvailability();
+
+  const title =
+    connectAvailable === true
+      ? t("dashboard.firstRunTitle")
+      : t("dashboard.firstRunNoAccountTitle");
+
+  const body =
+    connectAvailable === true
+      ? t("dashboard.firstRunBody")
+      : connectAvailable === false
+        ? t("dashboard.firstRunPilotBody")
+        : t("dashboard.firstRunPendingBody");
 
   const expectations = [
     t("dashboard.firstRunStrategy"),
@@ -51,11 +73,11 @@ function FirstRunCard() {
   return (
     <div className="mt-4 rounded-2xl border border-[#4f8cff]/25 bg-[#4f8cff]/10 p-4">
       <p className="text-sm font-bold text-white">
-        {t("dashboard.firstRunTitle")}
+        {title}
       </p>
 
       <p className="mt-1 text-xs leading-5 text-[#8294af]">
-        {t("dashboard.firstRunBody")}
+        {body}
       </p>
 
       <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide text-[#4f8cff]">
@@ -74,19 +96,32 @@ function FirstRunCard() {
         ))}
       </ul>
 
-      <a
-        href="/settings"
-        className="mt-4 flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#4f8cff] px-4 text-sm font-semibold text-white transition hover:bg-[#3f7aea]"
-      >
-        <Settings size={16} />
-        {t("dashboard.openSettings")}
-      </a>
+      {connectAvailable === true && (
+        <a
+          href="/settings"
+          className="mt-4 flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#4f8cff] px-4 text-sm font-semibold text-white transition hover:bg-[#3f7aea]"
+        >
+          <Settings size={16} />
+          {t("dashboard.openSettings")}
+        </a>
+      )}
+
+      {connectAvailable === false && (
+        <a
+          href={SUPPORT_PATH}
+          className="mt-4 flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#4f8cff] px-4 text-sm font-semibold text-white transition hover:bg-[#3f7aea]"
+        >
+          <LifeBuoy size={16} />
+          {t("accounts.contactSupport")}
+        </a>
+      )}
     </div>
   );
 }
 
 export default function DashboardHeader() {
   const { t, locale } = useLocalization();
+  const realtimeStatus = useRealtimeStatus();
 
   const {
     accounts,
@@ -131,7 +166,10 @@ export default function DashboardHeader() {
     !errorMessage &&
     accounts.length === 0;
 
-  const isLive = connected && freshness === "live";
+  // Same rule as MobileHeader, which sits right above this card: a recent
+  // snapshot alone is not "live" while the realtime stream reconnects.
+  const streamLive = realtimeStatus === "live";
+  const isLive = isAccountLive(selectedAccount, now, streamLive);
 
   const subtitle = selectedAccount
     ? t("dashboard.snapshotFor").replace(
@@ -163,9 +201,13 @@ export default function DashboardHeader() {
     } else if (!lastSyncedAt || !absoluteSync) {
       statusTitle = t("status.dashNeverSynced");
       statusDetail = brokerLine;
-    } else if (freshness === "live") {
+    } else if (isLive) {
       statusTitle = t("status.dashLive");
       statusDetail = `${t("status.updated").replace("{time}", relativeSync)} · ${brokerLine}`;
+    } else if (freshness === "live") {
+      // Fresh snapshot, but this page would not hear about the next one.
+      statusTitle = t("status.dashReconnecting");
+      statusDetail = `${t("status.lastUpdate").replace("{time}", relativeSync)} · ${brokerLine}`;
     } else if (freshness === "delayed") {
       statusTitle = t("status.dashDelayed");
       statusDetail = `${t("status.lastUpdate").replace("{time}", relativeSync)} · ${brokerLine}`;

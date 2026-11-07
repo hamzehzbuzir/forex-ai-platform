@@ -23,7 +23,7 @@ import {
 import { useLocalization } from "@/components/providers/localization-provider";
 import { useRealtimeStatus } from "@/components/providers/realtime-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
-import { apiRequest } from "@/lib/forex-api";
+import { apiErrorText, apiRequest } from "@/lib/forex-api";
 import { DELAYED_MAX_AGE_MS, LIVE_MAX_AGE_MS } from "@/lib/freshness";
 import { subscribeToRealtime } from "@/lib/realtime";
 
@@ -572,12 +572,12 @@ export default function SignalsPageClient() {
     null,
   );
 
-  // null means no error. An empty string means the request failed without
-  // a usable message, and the translated fallback is shown instead.
+  // null means no error. Otherwise the raw request error, translated at
+  // render time so it follows the current language.
   const [
     error,
     setError,
-  ] = useState<string | null>(null);
+  ] = useState<{ error: unknown } | null>(null);
 
   const [
     loading,
@@ -670,11 +670,7 @@ export default function SignalsPageClient() {
               return;
             }
 
-            setError(
-              caught instanceof Error
-                ? caught.message
-                : "",
-            );
+            setError({ error: caught });
           }
         } while (followUpRef.current);
 
@@ -861,7 +857,7 @@ export default function SignalsPageClient() {
   const errorText =
     error === null
       ? ""
-      : error || t("signalsPage.loadFailed");
+      : apiErrorText(error.error, t, t("signalsPage.loadFailed"));
 
   const counts = data?.counts;
 
@@ -969,7 +965,7 @@ export default function SignalsPageClient() {
 
         <ErrorCard
           title={t("signalsPage.loadFailed")}
-          message={error}
+          message={errorText}
           retryLabel={t("signalsPage.retry")}
           onRetry={() => void loadSignals()}
           busy={loading}

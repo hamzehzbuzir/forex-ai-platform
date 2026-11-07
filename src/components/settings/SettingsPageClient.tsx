@@ -19,7 +19,6 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  LifeBuoy,
   Link2,
   LockKeyhole,
   LogOut,
@@ -40,10 +39,20 @@ import {
 import { navigateTo, replaceWith } from "@/lib/hard-navigation";
 
 import { useAuth } from "@/lib/auth-context";
+import {
+  ConnectCheckNote,
+  PilotConnectNotice,
+} from "@/components/accounts/AccountSetup";
 import { useLocalization } from "@/components/providers/localization-provider";
+import { useSelectedAccount } from "@/components/providers/selected-account-provider";
+import { useMt5ConnectAvailability } from "@/hooks/use-mt5-connect-availability";
 import {
   ForexApiError,
+  apiErrorText,
   apiRequest,
+  safeGet,
+  safeRemove,
+  safeSet,
   type MT5Account,
   type MT5AccountListResponse,
   type MessageResponse,
@@ -58,11 +67,6 @@ type StoredSettings = {
   maximumOpenTrades: number;
 };
 
-// GET /health. mt5_connect_available is missing on backends older than
-// this change, which is treated the same as "not available".
-type HealthStatus = {
-  mt5_connect_available?: boolean;
-};
 
 type ActiveModal =
   | { kind: "add" }
@@ -72,8 +76,10 @@ type ActiveModal =
     }
   | {
       kind: "enableAi";
+      // Connected demo accounts only: the ones this confirmation turns on.
       demoAccounts: MT5Account[];
       skippedLiveAccounts: MT5Account[];
+      skippedDisconnectedAccounts: MT5Account[];
     }
   | null;
 
@@ -87,9 +93,6 @@ const defaultSettings: StoredSettings = {
 const MAXIMUM_OPEN_TRADES_PER_ACCOUNT = 10;
 const RISK_PER_TRADE_RANGE = { min: 0.25, max: 1, step: 0.25 };
 const DAILY_LOSS_RANGE = { min: 1, max: 10, step: 0.5 };
-// Linked as "Help and FAQ" only: its request form is saved on this device,
-// so no copy here may promise that the team will be contacted.
-const SUPPORT_PATH = "/profile/support";
 const ADD_FORM_ID = "settings-add-account-form";
 const RECONNECT_FORM_ID = "settings-reconnect-account-form";
 
@@ -136,18 +139,16 @@ function patchStoredSettings(key: string, patch: Partial<StoredSettings>) {
 
   let current: Partial<StoredSettings> = {};
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = safeGet(key);
     if (raw) current = JSON.parse(raw) as Partial<StoredSettings>;
   } catch {
     current = {};
   }
 
-  try {
-    window.localStorage.setItem(key, JSON.stringify({ ...current, ...patch }));
-  } catch {
-    // Browser storage is only a cache; PostgreSQL holds the real values.
-    // A failed write must never look like a failed account load.
-  }
+  // Browser storage is only a cache; PostgreSQL holds the real values. A
+  // failed write (blocked storage, full quota) is ignored by safeSet, so it
+  // never looks like a failed account load.
+  safeSet(key, JSON.stringify({ ...current, ...patch }));
 }
 
 function fill(template: string, values: Record<string, string | number>) {
@@ -156,17 +157,24 @@ function fill(template: string, values: Record<string, string | number>) {
   );
 }
 
-function errorText(error: unknown, fallback: string) {
-  return error instanceof ForexApiError || error instanceof Error
-    ? error.message
-    : fallback;
-}
-
 export default function SettingsPageClient() {
   const { user, signOut } = useAuth();
   const { t, locale } = useLocalization();
+  // The account list the header and every other page share. Settings
+  // changes accounts through its own requests, so it tells the shared list
+  // to reload after each change instead of waiting for a realtime event
+  // (deleting an account may not move any of the realtime markers).
+  const { refreshAccounts: refreshSharedAccounts } = useSelectedAccount();
+  const { available: connectAvailable, checkFailed: connectCheckFailed } =
+    useMt5ConnectAvailability();
   const userId = user?.id;
   const isAdmin = user?.role === "ADMIN";
+
+  // Codes from the API client (timeouts, waking server, ...) are shown in
+  // the current language; backend validation text as written.
+  const errorText = (error: unknown, fallback: string) =>
+    apiErrorText(error, t, fallback);
+  const syncSharedAccounts = () => void refreshSharedAccounts(true);
 
   const [settings, setSettings] = useState(defaultSettings);
   const [isDirty, setIsDirty] = useState(false);
@@ -176,9 +184,6 @@ export default function SettingsPageClient() {
     used: 0,
     limit: 0,
   });
-  const [connectAvailable, setConnectAvailable] = useState<boolean | null>(
-    null,
-  );
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
 
   const [accountName, setAccountName] = useState("");
@@ -196,11 +201,9 @@ export default function SettingsPageClient() {
   const [modalError, setModalError] = useState("");
   const [aiError, setAiError] = useState("");
   const [saveError, setSaveError] = useState("");
-  // message is null when the failure had no readable text; the localized
-  // fallback is chosen at render time so loadAccounts does not depend on t.
-  const [loadError, setLoadError] = useState<{ message: string | null } | null>(
-    null,
-  );
+  // The failed load's error, translated at render time so loadAccounts does
+  // not depend on t.
+  const [loadError, setLoadError] = useState<{ error: unknown } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   const [toast, setToast] = useState("");
@@ -215,6 +218,7 @@ export default function SettingsPageClient() {
     Set<string>
   >(new Set());
   const [isWorking, setIsWorking] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
 
   const settingsKey = userId ? `forex-ai-trading-settings:${userId}` : "";
   const accounts = accountsData.accounts;
@@ -271,26 +275,11 @@ export default function SettingsPageClient() {
     setIsDirty(next);
   }
 
-  const syncLegacyConnectionIndicator = useCallback((list: MT5Account[]) => {
-    const connected = list.some(
-      (account) => account.connection_status === "CONNECTED",
-    );
-
-    if (connected) {
-      window.localStorage.setItem("forex-ai-connected", "true");
-    } else {
-      window.localStorage.removeItem("forex-ai-connected");
-    }
-
-    window.dispatchEvent(new Event("forex-ai-connection-change"));
-  }, []);
-
   const loadAccounts = useCallback(async () => {
     try {
       const response = await apiRequest<MT5AccountListResponse>("/mt5-accounts");
       setAccountsData(response);
       setLoadError(null);
-      syncLegacyConnectionIndicator(response.accounts);
 
       // The AI switch reflects every account, not only the newest one.
       const anyEnabled = response.accounts.some(
@@ -322,29 +311,24 @@ export default function SettingsPageClient() {
         setSettings((current) => ({ ...current, aiTradingEnabled: false }));
       }
     } catch (error) {
-      setLoadError({
-        message:
-          error instanceof ForexApiError || error instanceof Error
-            ? error.message
-            : null,
-      });
+      setLoadError({ error });
     } finally {
       setIsLoading(false);
     }
-  }, [settingsKey, syncLegacyConnectionIndicator]);
+  }, [settingsKey]);
 
   useEffect(() => {
     if (!userId) return;
 
     const storageKey = `forex-ai-trading-settings:${userId}`;
-    const stored = window.localStorage.getItem(storageKey);
+    const stored = safeGet(storageKey);
     setDirty(false);
 
     if (stored) {
       try {
         setSettings(readStoredSettings(stored));
       } catch {
-        window.localStorage.removeItem(storageKey);
+        safeRemove(storageKey);
       }
     }
 
@@ -354,22 +338,6 @@ export default function SettingsPageClient() {
     // reload (and overwrite) the sliders.
   }, [loadAccounts, userId]);
 
-  useEffect(() => {
-    if (!userId) return;
-
-    let cancelled = false;
-    apiRequest<HealthStatus>("/health")
-      .then((health) => {
-        if (!cancelled) setConnectAvailable(health.mt5_connect_available === true);
-      })
-      .catch(() => {
-        if (!cancelled) setConnectAvailable(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [userId]);
 
   // Returns false when polling should stop (the user is not allowed to
   // read runner status).
@@ -497,7 +465,11 @@ export default function SettingsPageClient() {
   }
 
   // Turning the AI on always goes through a confirmation sheet that lists
-  // exactly which accounts change and with which limits.
+  // exactly which accounts change and with which limits. Only connected
+  // demo accounts are turned on: a disconnected account was paused on
+  // purpose (Disconnect pauses first), and the trading worker does not
+  // re-check the connection once it runs, so turning it on would trade an
+  // account the user marked disconnected.
   async function requestEnableAi() {
     if (isWorking || controlsDisabled) return;
 
@@ -506,19 +478,36 @@ export default function SettingsPageClient() {
 
     try {
       const latest = await apiRequest<MT5AccountListResponse>("/mt5-accounts");
-      const demoAccounts = latest.accounts.filter(
+      const demo = latest.accounts.filter(
         (account) => account.trading_mode !== "LIVE",
+      );
+      const demoAccounts = demo.filter(
+        (account) => account.connection_status === "CONNECTED",
+      );
+      const skippedDisconnectedAccounts = demo.filter(
+        (account) => account.connection_status !== "CONNECTED",
       );
       const skippedLiveAccounts = latest.accounts.filter(
         (account) => account.trading_mode === "LIVE",
       );
 
       if (demoAccounts.length === 0) {
-        setAiError(t("settingsPage.ai.needDemo"));
+        setAiError(
+          t(
+            skippedDisconnectedAccounts.length > 0
+              ? "settingsPage.ai.needConnectedDemo"
+              : "settingsPage.ai.needDemo",
+          ),
+        );
         return;
       }
 
-      switchModal({ kind: "enableAi", demoAccounts, skippedLiveAccounts });
+      switchModal({
+        kind: "enableAi",
+        demoAccounts,
+        skippedLiveAccounts,
+        skippedDisconnectedAccounts,
+      });
     } catch (error) {
       setAiError(errorText(error, t("settingsPage.ai.statusFailed")));
     } finally {
@@ -556,6 +545,7 @@ export default function SettingsPageClient() {
 
       switchModal(null);
       await loadAccounts();
+      syncSharedAccounts();
 
       if (failures.length > 0) {
         setAiError(`${t("settingsPage.ai.enableFailed")} ${failures.join("; ")}`);
@@ -623,6 +613,7 @@ export default function SettingsPageClient() {
       });
 
       await loadAccounts();
+      syncSharedAccounts();
 
       if (failures.length > 0) {
         setAiError(`${t("settingsPage.ai.pauseFailed")} ${failures.join("; ")}`);
@@ -723,6 +714,7 @@ export default function SettingsPageClient() {
 
       switchModal(null);
       await loadAccounts();
+      syncSharedAccounts();
       showToast(t("settingsPage.add.success"));
     } catch (error) {
       setModalError(errorText(error, t("settingsPage.add.failed")));
@@ -751,11 +743,14 @@ export default function SettingsPageClient() {
         body: JSON.stringify({}),
       });
       await loadAccounts();
+      syncSharedAccounts();
       switchModal({ kind: "details", accountId: account.id });
       showToast(t("settingsPage.disconnect.success"));
     } catch (error) {
       setModalError(errorText(error, t("settingsPage.disconnect.failed")));
+      // The pause may have gone through even if the disconnect failed.
       void loadAccounts();
+      syncSharedAccounts();
     } finally {
       setIsWorking(false);
     }
@@ -775,6 +770,7 @@ export default function SettingsPageClient() {
         body: JSON.stringify({ trading_password: reconnectPassword }),
       });
       await loadAccounts();
+      syncSharedAccounts();
       switchModal({ kind: "details", accountId });
       showToast(t("settingsPage.reconnect.success"));
     } catch (error) {
@@ -802,6 +798,7 @@ export default function SettingsPageClient() {
       });
       switchModal(null);
       await loadAccounts();
+      syncSharedAccounts();
       showToast(t("settingsPage.remove.success"));
     } catch (error) {
       setModalError(errorText(error, t("settingsPage.remove.failed")));
@@ -813,7 +810,15 @@ export default function SettingsPageClient() {
   if (!user) return null;
 
   const canAddAccount = accountsData.used < user.account_limit;
-  const planLabel = t(`settings.plan.${user.plan.toLowerCase()}`);
+  // There are no paid tiers: everyone is on free early access, and the
+  // backend plan only sets how many MT5 accounts can be linked. Same wording
+  // as the Profile and Subscription pages.
+  const accessLabel = t("subscription.earlyAccess");
+  const accountLimitText = (
+    user.account_limit === 1
+      ? t("subscription.accountLimitOne")
+      : t("subscription.accountLimitMany")
+  ).replace("{count}", String(user.account_limit));
   const statusLabel = (account: MT5Account) =>
     t(`settingsPage.status.${account.connection_status}`);
   const modeLabel = (mode: TradingMode) => t(`settingsPage.mode.${mode}`);
@@ -861,12 +866,12 @@ export default function SettingsPageClient() {
           <div className="mt-4 flex items-center justify-between rounded-xl border border-[#1d2c45] bg-[#091323] p-3">
             <div>
               <p className="text-[10px] uppercase tracking-wide text-[#8294af]">
-                {t("settings.subscriptionAccess")}
+                {t("subscription.yourAccess")}
               </p>
-              <p className="mt-1 text-sm font-semibold">{planLabel}</p>
+              <p className="mt-1 text-sm font-semibold">{accessLabel}</p>
             </div>
             <span className="rounded-full bg-[#00d9b5]/10 px-2.5 py-1 text-[9px] font-bold text-[#00d9b5]">
-              {user.account_limit} {t(user.account_limit === 1 ? "settings.account" : "settings.accounts")}
+              {accountLimitText}
             </span>
           </div>
 
@@ -882,7 +887,7 @@ export default function SettingsPageClient() {
                 {t("settingsPage.load.failedTitle")}
               </p>
               <p className="mt-1 text-xs leading-5 text-[#8294af]">
-                {loadError.message ?? t("settingsPage.error.loadAccounts")}
+                {errorText(loadError.error, t("settingsPage.error.loadAccounts"))}
               </p>
               <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
                 {t("settingsPage.load.failedBody")}
@@ -960,14 +965,22 @@ export default function SettingsPageClient() {
           {connectAvailable === false ? (
             <PilotConnectNotice className="mt-4" />
           ) : (
-            <button
-              type="button"
-              disabled={!canAddAccount || connectAvailable !== true}
-              onClick={() => switchModal({ kind: "add" })}
-              className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-not-allowed disabled:bg-[#263650] disabled:text-[#8294af]"
-            >
-              <Plus size={17} /> {t("settings.addMt5")}
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={!canAddAccount || connectAvailable !== true}
+                onClick={() => switchModal({ kind: "add" })}
+                className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-not-allowed disabled:bg-[#263650] disabled:text-[#8294af]"
+              >
+                <Plus size={17} /> {t("settings.addMt5")}
+              </button>
+              {connectAvailable === null && (
+                <ConnectCheckNote
+                  checkFailed={connectCheckFailed}
+                  className="mt-2"
+                />
+              )}
+            </>
           )}
           <p className="mt-2 text-center text-[10px] text-[#8294af]">
             {accountsData.used} / {user.account_limit} {t("settings.accountsUsed")}
@@ -1184,9 +1197,14 @@ export default function SettingsPageClient() {
           />
           <AccountButton
             icon={<LogOut size={18} />}
-            label={t("settings.signOut")}
+            label={
+              isSigningOut ? t("settings.signingOut") : t("settings.signOut")
+            }
             danger
+            disabled={isSigningOut}
             onClick={async () => {
+              if (isSigningOut) return;
+              setIsSigningOut(true);
               await signOut();
               replaceWith("/login");
             }}
@@ -1236,7 +1254,6 @@ export default function SettingsPageClient() {
         <Modal
           title={t("settings.addMt5")}
           subtitle={fill(t("settingsPage.add.subtitle"), {
-            plan: planLabel,
             limit: user.account_limit,
           })}
           onClose={() => switchModal(null)}
@@ -1348,21 +1365,27 @@ export default function SettingsPageClient() {
               ) : connectAvailable === false ? (
                 <PilotConnectNotice
                   body={t("settingsPage.pilot.reconnectBody")}
+                  reconnect
                 />
               ) : (
-                <button
-                  type="button"
-                  disabled={connectAvailable !== true}
-                  onClick={() =>
-                    switchModal({
-                      kind: "reconnect",
-                      accountId: modalAccount.id,
-                    })
-                  }
-                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-not-allowed disabled:bg-[#263650] disabled:text-[#8294af]"
-                >
-                  <Link2 size={17} /> {t("settingsPage.reconnect.button")}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={connectAvailable !== true}
+                    onClick={() =>
+                      switchModal({
+                        kind: "reconnect",
+                        accountId: modalAccount.id,
+                      })
+                    }
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-not-allowed disabled:bg-[#263650] disabled:text-[#8294af]"
+                  >
+                    <Link2 size={17} /> {t("settingsPage.reconnect.button")}
+                  </button>
+                  {connectAvailable === null && (
+                    <ConnectCheckNote checkFailed={connectCheckFailed} />
+                  )}
+                </>
               )}
               <button
                 type="button"
@@ -1472,7 +1495,7 @@ export default function SettingsPageClient() {
         >
           <div className="space-y-3 text-xs leading-5 text-[#c5d0e0]">
             <p>{t("settingsPage.disconnect.body")}</p>
-            {connectAvailable !== true && (
+            {connectAvailable === false && (
               <p className="text-[#ffad32]">
                 {t("settingsPage.pilot.reconnectBody")}
               </p>
@@ -1633,7 +1656,10 @@ export default function SettingsPageClient() {
                     </p>
                     <p className="mt-0.5 text-[10px] text-[#8294af]">
                       {account.masked_account_number} ·{" "}
-                      {modeLabel(account.trading_mode)}
+                      {modeLabel(account.trading_mode)} ·{" "}
+                      <span className="font-semibold text-[#00d9b5]">
+                        {statusLabel(account)}
+                      </span>
                     </p>
                     <dl className="mt-2 grid grid-cols-3 gap-2 text-[10px]">
                       <div>
@@ -1666,6 +1692,18 @@ export default function SettingsPageClient() {
               </ul>
             </div>
 
+            {activeModal.skippedDisconnectedAccounts.length > 0 && (
+              <p className="text-[10px] leading-4 text-[#ffad32]">
+                {t("settingsPage.enable.disconnectedSkipped")}{" "}
+                {activeModal.skippedDisconnectedAccounts
+                  .map(
+                    (account) =>
+                      `${account.account_name} (${statusLabel(account)})`,
+                  )
+                  .join(", ")}
+              </p>
+            )}
+
             {activeModal.skippedLiveAccounts.length > 0 && (
               <p className="text-[10px] leading-4 text-[#8294af]">
                 {t("settingsPage.enable.liveSkipped")}{" "}
@@ -1687,32 +1725,6 @@ export default function SettingsPageClient() {
   );
 }
 
-function PilotConnectNotice({
-  body,
-  className = "",
-}: {
-  body?: string;
-  className?: string;
-}) {
-  const { t } = useLocalization();
-
-  return (
-    <div
-      className={`rounded-2xl border border-[#4f8cff]/25 bg-[#4f8cff]/5 p-4 ${className}`}
-    >
-      <p className="text-sm font-semibold">{t("settingsPage.pilot.title")}</p>
-      <p className="mt-1 text-xs leading-5 text-[#8294af]">
-        {body ?? t("settingsPage.pilot.body")}
-      </p>
-      <a
-        href={SUPPORT_PATH}
-        className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#4f8cff]/30 bg-[#4f8cff]/10 text-sm font-semibold text-[#8fb5ff]"
-      >
-        <LifeBuoy size={16} /> {t("settingsPage.pilot.helpLink")}
-      </a>
-    </div>
-  );
-}
 
 function SettingToggle({
   icon,
@@ -1832,17 +1844,21 @@ function AccountButton({
   label,
   onClick,
   danger = false,
+  disabled = false,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
   danger?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`flex w-full items-center justify-between border-b border-[#1d2c45] p-4 last:border-b-0 ${
+      disabled={disabled}
+      aria-busy={disabled || undefined}
+      className={`flex w-full items-center justify-between border-b border-[#1d2c45] p-4 last:border-b-0 disabled:cursor-wait disabled:opacity-60 ${
         danger ? "text-[#ff5263]" : ""
       }`}
     >

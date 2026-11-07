@@ -10,18 +10,25 @@ import {
   ListChecks,
   RefreshCw,
   TrendingUp,
-  WalletCards,
 } from "lucide-react";
 
+import { NoAccountState } from "@/components/accounts/AccountSetup";
 import { useLocalization } from "@/components/providers/localization-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { useMt5ClosedTrades } from "@/hooks/use-mt5-closed-trades";
+import { useMt5ConnectAvailability } from "@/hooks/use-mt5-connect-availability";
 import { useMt5Positions } from "@/hooks/use-mt5-positions";
 import type {
   MT5ClosedTrade,
   MT5Position,
   TradingMode,
 } from "@/lib/forex-api";
+import {
+  formatRelativeTime,
+  formatSyncTime,
+  getAccountFreshness,
+  useNow,
+} from "@/lib/freshness";
 
 
 function formatMoney(
@@ -62,14 +69,14 @@ function formatNumber(
 }
 
 
-function formatDate(value: string) {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-
-  return date.toLocaleString();
+// Same formatting as the dashboard: the app language (not the browser
+// locale), Latin digits, and naive backend timestamps read as UTC.
+function formatTradeTime(
+  value: string,
+  locale: string,
+  now: number,
+) {
+  return formatSyncTime(value, locale, now) || value;
 }
 
 
@@ -139,11 +146,13 @@ export function AccountModeTag({
 function PositionCard({
   position,
   currency,
+  now,
 }: {
   position: MT5Position;
   currency: string | null;
+  now: number;
 }) {
-  const { t } = useLocalization();
+  const { t, locale } = useLocalization();
 
   const isBuy = position.side === "BUY";
 
@@ -287,7 +296,7 @@ function PositionCard({
           </p>
 
           <p className="mt-1 text-[10px] text-[#8294af]">
-            {formatDate(position.opened_at)}
+            {formatTradeTime(position.opened_at, locale, now)}
           </p>
         </div>
       </div>
@@ -299,11 +308,13 @@ function PositionCard({
 function ClosedTradeCard({
   trade,
   currency,
+  now,
 }: {
   trade: MT5ClosedTrade;
   currency: string | null;
+  now: number;
 }) {
-  const { t } = useLocalization();
+  const { t, locale } = useLocalization();
 
   const [showDetails, setShowDetails] = useState(false);
 
@@ -474,7 +485,7 @@ function ClosedTradeCard({
             </p>
 
             <p className="mt-1 text-[10px] text-[#8294af]">
-              {formatDate(trade.opened_at)}
+              {formatTradeTime(trade.opened_at, locale, now)}
             </p>
           </div>
 
@@ -484,7 +495,7 @@ function ClosedTradeCard({
             </p>
 
             <p className="mt-1 text-[10px] text-[#8294af]">
-              {formatDate(trade.closed_at)}
+              {formatTradeTime(trade.closed_at, locale, now)}
             </p>
           </div>
         </div>
@@ -629,7 +640,7 @@ function ClosedTradeCard({
                               action.action,
                             )}
                             <span className="ml-1 text-[10px] text-[#8294af]">
-                              ({formatDate(action.at)})
+                              ({formatTradeTime(action.at, locale, now)})
                             </span>
                           </li>
                         ),
@@ -673,11 +684,15 @@ function LoadErrorState({
 
 
 export default function TradesPageClient() {
-  const { t } = useLocalization();
+  const { t, locale } = useLocalization();
   const {
+    accounts,
     selectedAccount,
     isLoading: accountsLoading,
+    errorMessage: accountsError,
   } = useSelectedAccount();
+  const { available: connectAvailable } = useMt5ConnectAvailability();
+  const now = useNow();
 
   const {
     positions,
@@ -702,6 +717,22 @@ export default function TradesPageClient() {
 
   const currency =
     selectedAccount?.currency ?? null;
+
+  // Positions and open P/L are the last stored MT5 snapshot, not a live
+  // feed. Like the dashboard, say when it was taken and turn the line amber
+  // once it is no longer fresh (the trading engine may have stopped).
+  const snapshotAt =
+    positionSyncAt ??
+    selectedAccount?.last_synced_at ??
+    null;
+
+  const snapshotTime = formatSyncTime(snapshotAt, locale, now);
+  const snapshotRelative = formatRelativeTime(snapshotAt, locale, now);
+  const snapshotIsOld =
+    getAccountFreshness({ last_synced_at: snapshotAt }, now) !== "live";
+  const snapshotClass = snapshotIsOld
+    ? "text-[#ffad32]"
+    : "text-[#8294af]";
 
   // With nothing loaded yet, or a failed load, the counts and P/L are
   // unknown rather than zero.
@@ -771,33 +802,12 @@ export default function TradesPageClient() {
       </div>
 
       {!selectedAccount ? (
-        <div className="mt-5 rounded-[22px] border border-dashed border-[#1d2c45] bg-[#0c1628] p-7 text-center">
-          <WalletCards
-            size={30}
-            className="mx-auto text-[#4f8cff]"
-          />
-
-          <p className="mt-3 text-sm font-semibold text-white">
-            {accountsLoading
-              ? t("header.loadingAccount")
-              : t("header.noAccountSelected")}
-          </p>
-
-          {!accountsLoading && (
-            <>
-              <p className="mx-auto mt-2 max-w-[330px] text-xs leading-5 text-[#8294af]">
-                {t("trades.selectAccountHint")}
-              </p>
-
-              <a
-                href="/settings"
-                className="mt-4 inline-flex rounded-xl border border-[#1d2c45] bg-[#091323] px-4 py-2 text-xs font-semibold text-[#00d9b5]"
-              >
-                {t("trades.openSettings")}
-              </a>
-            </>
-          )}
-        </div>
+        <NoAccountState
+          accountsLoading={accountsLoading}
+          hasAccounts={accounts.length > 0}
+          loadFailed={Boolean(accountsError) && accounts.length === 0}
+          connectAvailable={connectAvailable}
+        />
       ) : (
         <>
           <div className="mt-5 grid grid-cols-2 gap-3">
@@ -835,6 +845,12 @@ export default function TradesPageClient() {
 
               <p className="mt-1 text-[9px] text-[#8294af]">
                 {t("trades.includesSwap")}
+              </p>
+
+              <p className={`mt-0.5 text-[9px] ${snapshotClass}`}>
+                {snapshotTime
+                  ? t("status.asOf").replace("{time}", snapshotTime)
+                  : t("status.noSnapshot")}
               </p>
             </article>
 
@@ -934,21 +950,22 @@ export default function TradesPageClient() {
                       key={position.ticket}
                       position={position}
                       currency={currency}
+                      now={now}
                     />
                   ),
                 )}
               </div>
             )}
 
-            <div className="mt-4 flex items-center gap-2 border-t border-[#1d2c45] pt-3 text-[10px] text-[#8294af]">
+            <div
+              className={`mt-4 flex items-center gap-2 border-t border-[#1d2c45] pt-3 text-[10px] ${snapshotClass}`}
+            >
               <Clock3 size={12} />
 
               <span>
                 {t("trades.lastSync")}{" "}
-                {positionSyncAt
-                  ? new Date(
-                      positionSyncAt,
-                    ).toLocaleString()
+                {snapshotTime
+                  ? `${snapshotTime} · ${snapshotRelative}`
                   : t("trade.notSynced")}
               </span>
             </div>
@@ -1010,6 +1027,7 @@ export default function TradesPageClient() {
                       key={`${trade.position_id}-${trade.closed_at}-${index}`}
                       trade={trade}
                       currency={currency}
+                      now={now}
                     />
                   ),
                 )}

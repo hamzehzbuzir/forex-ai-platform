@@ -32,7 +32,7 @@ import { navigateTo } from "@/lib/hard-navigation";
 import { useAuth } from "@/lib/auth-context";
 import { useLocalization } from "@/components/providers/localization-provider";
 import {
-  ForexApiError,
+  apiErrorText,
   apiRequest,
   type ApiUser,
   type MT5AccountListResponse,
@@ -133,9 +133,7 @@ export default function ProfilePageClient() {
       window.setTimeout(() => setMessage(""), 2500);
     } catch (error) {
       setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : t("profile.updateFailed"),
+        apiErrorText(error, t, t("profile.updateFailed")),
       );
     } finally {
       setIsSaving(false);

@@ -77,6 +77,28 @@ export function getAccountFreshness(
   return "stale";
 }
 
+/**
+ * The one rule for calling an account's data "live" anywhere in the app: the
+ * account is connected, its last MT5 snapshot is recent (the trading engine
+ * is writing), and the realtime stream is open (this page will hear about the
+ * next snapshot). Every header and badge uses this, so two parts of the same
+ * screen never disagree while the stream reconnects.
+ */
+export function isAccountLive(
+  account:
+    | Pick<MT5Account, "connection_status" | "last_synced_at">
+    | null
+    | undefined,
+  now: number | Date,
+  streamLive: boolean,
+): boolean {
+  return (
+    account?.connection_status === "CONNECTED" &&
+    getAccountFreshness(account, now) === "live" &&
+    streamLive
+  );
+}
+
 // Trading apps in the region show Latin digits, and the rest of the dashboard
 // does too, so keep dates and relative times in the same digits.
 function withLatinDigits(locale: string): string {

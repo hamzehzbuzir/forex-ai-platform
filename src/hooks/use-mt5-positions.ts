@@ -7,7 +7,9 @@ import {
   useState,
 } from "react";
 
+import { useLocalization } from "@/components/providers/localization-provider";
 import {
+  apiErrorText,
   getMt5Positions,
   type MT5Position,
 } from "@/lib/forex-api";
@@ -16,6 +18,8 @@ import { subscribeToRealtime } from "@/lib/realtime";
 export function useMt5Positions(
   accountId: string | null | undefined,
 ) {
+  const { t } = useLocalization();
+
   const [positions, setPositions] = useState<
     MT5Position[]
   >([]);
@@ -32,9 +36,11 @@ export function useMt5Positions(
     Boolean(accountId),
   );
 
-  const [error, setError] = useState<
-    string | null
-  >(null);
+  // The raw error; the translated message is built at render time, so
+  // it follows the current language.
+  const [loadError, setError] = useState<{
+    error: unknown;
+  } | null>(null);
 
   // When the selected account changes, drop the previous account's data in
   // the same render. Otherwise its positions would be shown, next to the new
@@ -105,11 +111,7 @@ export function useMt5Positions(
         setCount(0);
       }
 
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load MT5 positions.",
-      );
+      setError({ error: err });
     } finally {
       // Whichever request is current when it settles owns the loading flag.
       // A silent realtime refresh can supersede a foreground load; if only
@@ -155,7 +157,9 @@ export function useMt5Positions(
     count,
     lastSyncedAt,
     isLoading,
-    error,
+    error: loadError
+      ? apiErrorText(loadError.error, t, t("trades.positionsLoadFailed"))
+      : null,
     refreshPositions: loadPositions,
   };
 }

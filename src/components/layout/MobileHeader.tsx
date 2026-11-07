@@ -10,15 +10,18 @@ import {
   WifiOff,
 } from "lucide-react";
 
+import { SUPPORT_PATH } from "@/components/accounts/AccountSetup";
 import { useLocalization } from "@/components/providers/localization-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
 import { useRealtimeStatus } from "@/components/providers/realtime-provider";
+import { useMt5ConnectAvailability } from "@/hooks/use-mt5-connect-availability";
 import { useAuth } from "@/lib/auth-context";
 import type { MT5Account, TradingMode } from "@/lib/forex-api";
 import {
   formatRelativeTime,
   formatSyncTime,
   getAccountFreshness,
+  isAccountLive,
   useNow,
 } from "@/lib/freshness";
 import NotificationBell from "@/components/notifications/NotificationBell";
@@ -184,6 +187,8 @@ export default function MobileHeader() {
 
   const [selectorOpen, setSelectorOpen] =
     useState(false);
+  const { available: connectAvailable } =
+    useMt5ConnectAvailability();
 
   const now = useNow();
 
@@ -191,17 +196,13 @@ export default function MobileHeader() {
     selectedAccount?.connection_status ===
     "CONNECTED";
 
-  const freshness = getAccountFreshness(
+  // Shared with DashboardHeader: connected, a recent MT5 snapshot and an
+  // open realtime stream.
+  const isLive = isAccountLive(
     selectedAccount,
     now,
+    realtimeStatus === "live",
   );
-
-  // "Live" needs both: a recent MT5 snapshot (the trading engine is writing)
-  // and an open realtime stream (this page will hear about the next one).
-  const isLive =
-    connected &&
-    freshness === "live" &&
-    realtimeStatus === "live";
 
   const lastSyncedAt =
     selectedAccount?.last_synced_at ?? null;
@@ -504,14 +505,22 @@ export default function MobileHeader() {
                   <p className="mt-1 text-[10px] text-[#8294af]">
                     {errorMessage}
                   </p>
-                ) : (
+                ) : connectAvailable === true ? (
                   <a
                     href="/settings"
                     className="mt-1 inline-block text-[10px] text-[#4f8cff] underline-offset-2 hover:underline"
                   >
                     {t("header.addFromSettings")}
                   </a>
-                )}
+                ) : connectAvailable === false ? (
+                  // Pilot: users cannot add accounts in Settings.
+                  <a
+                    href={SUPPORT_PATH}
+                    className="mt-1 inline-block text-[10px] text-[#4f8cff] underline-offset-2 hover:underline"
+                  >
+                    {t("header.askTeamToConnect")}
+                  </a>
+                ) : null}
               </div>
             ) : (
               <div className="max-h-[320px] space-y-2 overflow-y-auto">
