@@ -289,6 +289,14 @@ def metrics(rs: list[float]) -> dict:
     }
 
 
+def period_labels() -> tuple[str, str]:
+    """Report keys for the two periods. With the default dates these are the
+    historical "unseen_2016_2021" / "design_2021_2026"; a run with --start /
+    --split / --end gets keys naming its own years, so a holdout result can
+    never be mistaken for the main one."""
+    return f"unseen_{START[:4]}_{SPLIT[:4]}", f"design_{SPLIT[:4]}_{END[:4]}"
+
+
 def period_report(trades: list[Trade]) -> dict:
     split = pd.Timestamp(SPLIT)
     unseen = [t for t in trades if pd.Timestamp(t.entry_time) < split]
@@ -310,9 +318,11 @@ def period_report(trades: list[Trade]) -> dict:
         "not_one_year": top_share is not None and top_share <= GATE_MAX_YEAR_SHARE,
     }
     gate["pass"] = all(gate.values())
+    a_key, b_key = period_labels()
     return {
-        "unseen_2016_2021": u,
-        "design_2021_2026": metrics([t.r for t in design]),
+        "periods": {a_key: [START, SPLIT], b_key: [SPLIT, END]},
+        a_key: u,
+        b_key: metrics([t.r for t in design]),
         "full": metrics([t.r for t in trades]),
         "unseen_by_year_r": {k: round(v, 2) for k, v in sorted(by_year.items())},
         "unseen_top_year_share": top_share,
@@ -323,7 +333,11 @@ def period_report(trades: list[Trade]) -> dict:
 # --------------------------------------------------------------------------- runner
 
 
-def run(strategy: Strategy, symbols: list[str], root: Path) -> dict:
+def run(strategy: Strategy, symbols: list[str], root: Path, tag: str = "") -> dict:
+    """Run one strategy on each symbol. Results go to OUT_DIR/<name>.json, or
+    <name>__<tag>.json when a tag is given, so a holdout or partial-symbol run
+    never overwrites the main result file."""
+    a_key, b_key = period_labels()
     out: dict = {
         "strategy": strategy.name,
         "timeframe": strategy.timeframe,
@@ -341,12 +355,13 @@ def run(strategy: Strategy, symbols: list[str], root: Path) -> dict:
         all_trades.extend(trades)
         out["symbols"][sym] = period_report(trades)
         rep = out["symbols"][sym]
-        print(f"  {strategy.name:32s} {sym}  unseen {rep['unseen_2016_2021']}  "
-              f"design {rep['design_2021_2026']}  gate={rep['gate_a']['pass']}", flush=True)
+        print(f"  {strategy.name:32s} {sym}  {a_key} {rep[a_key]}  "
+              f"{b_key} {rep[b_key]}  gate={rep['gate_a']['pass']}", flush=True)
     out["pooled"] = period_report(all_trades)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / f"{strategy.name}.json").write_text(json.dumps(out, indent=1))
-    pd.DataFrame([asdict(t) for t in all_trades]).to_csv(OUT_DIR / f"{strategy.name}_trades.csv", index=False)
+    stem = f"{strategy.name}__{tag}" if tag else strategy.name
+    (OUT_DIR / f"{stem}.json").write_text(json.dumps(out, indent=1))
+    pd.DataFrame([asdict(t) for t in all_trades]).to_csv(OUT_DIR / f"{stem}_trades.csv", index=False)
     return out
 
 
@@ -360,18 +375,37 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--strategy", required=True, help="name in REGISTRY, or 'all'")
     ap.add_argument("--symbols", default=",".join(DEFAULT_SYMBOLS))
     ap.add_argument("--root", default=str(DEFAULT_ROOT))
+    ap.add_argument("--start", default=START, help="first signal date (default %(default)s)")
+    ap.add_argument("--split", default=SPLIT, help="start of the second period (default %(default)s)")
+    ap.add_argument("--end", default=END, help="end of data (default %(default)s)")
+    ap.add_argument("--tag", default="", help="output suffix; required unless the run uses the "
+                    "default dates and default symbols, so the main result is never overwritten")
     args = ap.parse_args(argv)
     names = list(REGISTRY) if args.strategy == "all" else args.strategy.split(",")
     symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+    custom = (args.start, args.split, args.end) != (START, SPLIT, END) or symbols != DEFAULT_SYMBOLS
+    if custom and not args.tag:
+        ap.error("this run differs from the main configuration (dates or symbols): pass --tag")
+    _set_periods(args.start, args.split, args.end)
     summary = {}
     for name in names:
         print(f"== {name}", flush=True)
-        res = run(REGISTRY[name](), symbols, Path(args.root))
+        res = run(REGISTRY[name](), symbols, Path(args.root), tag=args.tag)
         summary[name] = res["pooled"]
         p = res["pooled"]
-        print(f"  POOLED unseen {p['unseen_2016_2021']} design {p['design_2021_2026']} "
+        a_key, b_key = period_labels()
+        print(f"  POOLED {a_key} {p[a_key]} {b_key} {p[b_key]} "
               f"gate={p['gate_a']}", flush=True)
     return 0
+
+
+def _set_periods(start: str, split: str, end: str) -> None:
+    """Point the module-level dates used by simulate/period_report/run at a
+    holdout range (e.g. 2010-01-01 .. 2016-01-01)."""
+    global START, SPLIT, END
+    if not (pd.Timestamp(start) <= pd.Timestamp(split) <= pd.Timestamp(end)):
+        raise SystemExit(f"need start <= split <= end, got {start} {split} {end}")
+    START, SPLIT, END = start, split, end
 
 
 if __name__ == "__main__":

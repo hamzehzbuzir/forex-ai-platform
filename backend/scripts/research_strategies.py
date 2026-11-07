@@ -19,6 +19,33 @@ pool; do not delete entries that failed):
   R5 tsmom_monthly           Moskowitz, Ooi & Pedersen (2012) "Time series
                              momentum": hold the sign of the 12-month return,
                              re-decided monthly.
+
+Controls (not strategies; they test whether a result is more than chance):
+  C1 r2_trend_random_control  Pre-registered 2026-11-08, before any run.
+     Code: scripts/r2_random_control.py.
+     Question: does R2's RSI(10) timing beat entering at random in the
+     200-day trend direction?
+     Kept identical to R2: symbols, periods, costs, the trend filter (close
+     vs SMA(200) at the signal close), the intrabar stop of 3 x ATR(20)
+     from the signal close, entry at the next open, and one position per
+     symbol.
+     Randomised:
+       - Entries: for each symbol, period and direction, draw as many
+         non-overlapping trades as R2 actually took, uniformly from the
+         days that pass the trend filter.
+       - Holding period: each trade's holding period comes from R2's own
+         rule-exit holding periods (pooled over symbols, per direction).
+         The trade exits at the open after that many bars unless stopped
+         first.
+     1000 draws, seed 20261108.
+     Statistic: pooled PF per period. p = share of draws with
+     PF >= R2's PF.
+     Verdict, fixed now:
+       - p < 0.05 in BOTH periods: the RSI timing adds value on the data
+         R2 was found on. That is necessary but not sufficient; the
+         holdouts (new pairs, 2010-2015) still decide.
+       - Otherwise: no evidence that the timing beats chance. R2 can then
+         only survive if it also beats this control on the holdouts.
 """
 from __future__ import annotations
 
