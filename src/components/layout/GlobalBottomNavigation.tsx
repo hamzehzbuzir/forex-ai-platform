@@ -13,6 +13,7 @@ export default function GlobalBottomNavigation() {
     pathname.startsWith("/register") ||
     pathname.startsWith("/forgot-password") ||
     pathname.startsWith("/install") ||
+    pathname.startsWith("/legal") ||
     pathname.startsWith("/reset-password") ||
     pathname.startsWith("/admin");
 

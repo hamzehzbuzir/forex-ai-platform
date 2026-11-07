@@ -6,19 +6,65 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileText,
   KeyRound,
   LockKeyhole,
   Mail,
   ShieldCheck,
 } from "lucide-react";
 
+import { useLocalization } from "@/components/providers/localization-provider";
 import {
   ForexApiError,
   loginAccount,
   saveAuthResponse,
 } from "@/lib/forex-api";
+import { getLanguageCode } from "@/lib/localization";
+
+/**
+ * EN / Arabic switch for the signed-out screens (login, register, password
+ * recovery and the public legal page), where the Profile language setting
+ * cannot be reached yet.
+ */
+export function AuthLanguageToggle() {
+  const { locale, setLanguagePreference, t } = useLocalization();
+  const isArabic = getLanguageCode(locale) === "ar";
+
+  const baseClass =
+    "h-8 min-w-12 rounded-lg px-3 text-xs font-bold transition";
+  const activeClass = "bg-[#00d9b5] text-[#04120f]";
+  const idleClass = "text-[#8294af] hover:text-white";
+
+  return (
+    <div
+      role="group"
+      aria-label={t("auth.language")}
+      className="inline-flex gap-1 rounded-xl border border-[#1d2c45] bg-[#091323] p-1"
+    >
+      <button
+        type="button"
+        lang="en"
+        aria-pressed={!isArabic}
+        onClick={() => setLanguagePreference("en-US")}
+        className={`${baseClass} ${isArabic ? idleClass : activeClass}`}
+      >
+        EN
+      </button>
+      <button
+        type="button"
+        lang="ar"
+        aria-pressed={isArabic}
+        onClick={() => setLanguagePreference("ar-JO")}
+        className={`${baseClass} ${isArabic ? activeClass : idleClass}`}
+      >
+        عربي
+      </button>
+    </div>
+  );
+}
 
 export default function LoginForm() {
+  const { t } = useLocalization();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -42,7 +88,7 @@ export default function LoginForm() {
       setErrorMessage(
         error instanceof ForexApiError
           ? error.message
-          : "Login failed. Please try again.",
+          : t("login.failed"),
       );
     } finally {
       setIsSubmitting(false);
@@ -51,6 +97,10 @@ export default function LoginForm() {
 
   return (
     <div className="w-full">
+      <div className="mb-4 flex justify-end">
+        <AuthLanguageToggle />
+      </div>
+
       <div className="mb-6 flex items-center justify-center">
         <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[#00d9b5]/25 bg-[#00d9b5]/10 text-[#00d9b5]">
           <ShieldCheck size={27} />
@@ -58,18 +108,20 @@ export default function LoginForm() {
       </div>
 
       <div className="text-center">
-        <h1 className="text-2xl font-extrabold text-white">Welcome back</h1>
+        <h1 className="text-2xl font-extrabold text-white">
+          {t("login.title")}
+        </h1>
         <p className="mt-2 text-sm leading-6 text-[#8294af]">
-          Sign in to your secure ForexAI workspace.
+          {t("login.subtitle")}
         </p>
       </div>
 
       <form onSubmit={handleSubmit} className="mt-7 space-y-4">
         <label className="block">
           <span className="text-xs font-semibold text-[#b7c3d4]">
-            Email address
+            {t("auth.email")}
           </span>
-          <div className="relative mt-2">
+          <div dir="ltr" className="relative mt-2">
             <Mail
               size={17}
               className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8294af]"
@@ -89,17 +141,17 @@ export default function LoginForm() {
         <label className="block">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#b7c3d4]">
-              Password
+              {t("auth.password")}
             </span>
             <a
               href="/forgot-password"
               className="text-[10px] font-semibold text-[#4f8cff]"
             >
-              Forgot password?
+              {t("login.forgot")}
             </a>
           </div>
 
-          <div className="relative mt-2">
+          <div dir="ltr" className="relative mt-2">
             <KeyRound
               size={17}
               className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8294af]"
@@ -114,7 +166,11 @@ export default function LoginForm() {
             />
             <button
               type="button"
-              aria-label={showPassword ? "Hide password" : "Show password"}
+              aria-label={
+                showPassword
+                  ? t("auth.hidePassword")
+                  : t("auth.showPassword")
+              }
               onClick={() => setShowPassword((current) => !current)}
               className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#8294af]"
             >
@@ -137,12 +193,12 @@ export default function LoginForm() {
           {isSubmitting ? (
             <>
               <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#04120f]/30 border-t-[#04120f]" />
-              Signing in...
+              {t("login.submitting")}
             </>
           ) : (
             <>
-              Sign In
-              <ArrowRight size={17} />
+              {t("login.submit")}
+              <ArrowRight size={17} className="rtl:rotate-180" />
             </>
           )}
         </button>
@@ -154,14 +210,14 @@ export default function LoginForm() {
           className="mt-0.5 shrink-0 text-[#4f8cff]"
         />
         <p className="text-[10px] leading-5 text-[#8294af]">
-          Authentication is verified by FastAPI and PostgreSQL.
+          {t("auth.passwordSafety")}
         </p>
       </div>
 
       <p className="mt-6 text-center text-xs text-[#8294af]">
-        New to ForexAI?{" "}
+        {t("login.newHere")}{" "}
         <a href="/register" className="font-bold text-[#00d9b5]">
-          Create an account
+          {t("login.createAccount")}
         </a>
       </p>
 
@@ -170,8 +226,18 @@ export default function LoginForm() {
         className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#4f8cff]/30 bg-[#4f8cff]/5 text-xs font-bold text-[#8eb4ff] transition hover:bg-[#4f8cff]/10"
       >
         <Download size={16} />
-        Install ForexAI on your phone
+        {t("login.install")}
       </a>
+
+      <p className="mt-5 text-center">
+        <a
+          href="/legal"
+          className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#8294af] underline-offset-4 hover:text-white hover:underline"
+        >
+          <FileText size={13} />
+          {t("auth.legalLink")}
+        </a>
+      </p>
     </div>
   );
 }

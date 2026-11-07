@@ -20,9 +20,15 @@ const AUTH_ROUTES = new Set([
   "/forgot-password",
 ]);
 
+// Pages a signed-out visitor may open. "/legal" holds the terms and risk
+// notice that registration asks people to accept, so it must be readable
+// before sign-up. "/" is reserved for the public landing page (today
+// src/app/page.tsx still redirects to /dashboard, which stays protected).
 const PUBLIC_ROUTES = new Set([
   ...AUTH_ROUTES,
+  "/",
   "/install",
+  "/legal",
 ]);
 
 function AuthGateContent({
