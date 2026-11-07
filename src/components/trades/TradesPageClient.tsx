@@ -3,12 +3,14 @@
 import { useState } from "react";
 
 import {
+  AlertTriangle,
   CircleDollarSign,
   Clock3,
   History,
   ListChecks,
   RefreshCw,
   TrendingUp,
+  WalletCards,
 } from "lucide-react";
 
 import { useLocalization } from "@/components/providers/localization-provider";
@@ -18,6 +20,7 @@ import { useMt5Positions } from "@/hooks/use-mt5-positions";
 import type {
   MT5ClosedTrade,
   MT5Position,
+  TradingMode,
 } from "@/lib/forex-api";
 
 
@@ -25,7 +28,7 @@ function formatMoney(
   value: number | null,
   currency: string | null,
 ) {
-  if (value === null) return "?";
+  if (value === null) return "—";
 
   try {
     if (currency) {
@@ -51,7 +54,7 @@ function formatNumber(
   value: number | null,
   digits = 5,
 ) {
-  if (value === null) return "?";
+  if (value === null) return "—";
 
   return value.toLocaleString(undefined, {
     maximumFractionDigits: digits,
@@ -70,6 +73,69 @@ function formatDate(value: string) {
 }
 
 
+function profitTextClass(
+  value: number,
+  zeroClass = "text-white",
+) {
+  if (value > 0) return "text-[#00d9b5]";
+  if (value < 0) return "text-[#ff5263]";
+  return zeroClass;
+}
+
+
+// Turns a backend code such as REVERSAL_VOLATILITY_SPIKE into
+// "Reversal volatility spike" for codes that have no translation yet.
+function humaniseCode(code: string) {
+  const text = code
+    .replace(/_/g, " ")
+    .trim()
+    .toLowerCase();
+
+  if (!text) return code;
+
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+
+function managementActionLabel(
+  t: (key: string) => string,
+  action: string,
+) {
+  const key = `trades.managementAction.${action}`;
+  const label = t(key);
+
+  // translate() returns the key itself when no translation exists.
+  return label === key
+    ? humaniseCode(action)
+    : label;
+}
+
+
+export function AccountModeTag({
+  mode,
+}: {
+  mode: TradingMode;
+}) {
+  const { t } = useLocalization();
+
+  const isLive = mode === "LIVE";
+
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] ${
+        isLive
+          ? "border-[#ff5263]/40 bg-[#ff5263]/10 text-[#ff8b96]"
+          : "border-[#ffad32]/40 bg-[#ffad32]/10 text-[#ffad32]"
+      }`}
+    >
+      {isLive
+        ? t("trades.accountTag.LIVE")
+        : t("trades.accountTag.DEMO")}
+    </span>
+  );
+}
+
+
 function PositionCard({
   position,
   currency,
@@ -77,14 +143,17 @@ function PositionCard({
   position: MT5Position;
   currency: string | null;
 }) {
+  const { t } = useLocalization();
+
   const isBuy = position.side === "BUY";
 
+  // MT5 reports price P/L and accrued swap separately. Swap is the carry
+  // edge on multi-day positions, so the headline P/L includes it.
+  const openProfit =
+    position.profit + position.swap;
+
   const profitClass =
-    position.profit > 0
-      ? "text-[#00d9b5]"
-      : position.profit < 0
-        ? "text-[#ff5263]"
-        : "text-white";
+    profitTextClass(openProfit);
 
   return (
     <article className="rounded-[20px] border border-[#1d2c45] bg-[#091323] p-4">
@@ -111,20 +180,20 @@ function PositionCard({
                 : "text-[#ff5263]"
             }`}
           >
-            {position.side} ? {position.volume} lot
+            {position.side} · {position.volume} {t("trades.lot")}
           </p>
         </div>
 
         <div className="text-right">
           <p className={`font-bold ${profitClass}`}>
             {formatMoney(
-              position.profit,
+              openProfit,
               currency,
             )}
           </p>
 
           <p className="mt-1 text-[10px] text-[#8294af]">
-            Floating P/L
+            {t("trades.openPlInclSwap")}
           </p>
         </div>
       </div>
@@ -132,7 +201,7 @@ function PositionCard({
       <div className="mt-4 grid grid-cols-2 gap-2">
         <div className="rounded-xl bg-[#0c1628] p-3">
           <p className="text-[9px] uppercase text-[#8294af]">
-            Entry
+            {t("trades.entry")}
           </p>
 
           <p className="mt-1 text-xs font-semibold">
@@ -142,7 +211,7 @@ function PositionCard({
 
         <div className="rounded-xl bg-[#0c1628] p-3">
           <p className="text-[9px] uppercase text-[#8294af]">
-            Current
+            {t("trade.currentPrice")}
           </p>
 
           <p className="mt-1 text-xs font-semibold">
@@ -152,7 +221,7 @@ function PositionCard({
 
         <div className="rounded-xl bg-[#0c1628] p-3">
           <p className="text-[9px] uppercase text-[#8294af]">
-            Stop Loss
+            {t("trades.stopLoss")}
           </p>
 
           <p className="mt-1 text-xs font-semibold">
@@ -162,11 +231,41 @@ function PositionCard({
 
         <div className="rounded-xl bg-[#0c1628] p-3">
           <p className="text-[9px] uppercase text-[#8294af]">
-            Take Profit
+            {t("trades.takeProfit")}
           </p>
 
           <p className="mt-1 text-xs font-semibold">
             {formatNumber(position.take_profit)}
+          </p>
+        </div>
+
+        <div className="rounded-xl bg-[#0c1628] p-3">
+          <p className="text-[9px] uppercase text-[#8294af]">
+            {t("trades.pricePl")}
+          </p>
+
+          <p
+            className={`mt-1 text-xs font-semibold ${profitTextClass(position.profit)}`}
+          >
+            {formatMoney(
+              position.profit,
+              currency,
+            )}
+          </p>
+        </div>
+
+        <div className="rounded-xl bg-[#0c1628] p-3">
+          <p className="text-[9px] uppercase text-[#8294af]">
+            {t("trades.swap")}
+          </p>
+
+          <p
+            className={`mt-1 text-xs font-semibold ${profitTextClass(position.swap)}`}
+          >
+            {formatMoney(
+              position.swap,
+              currency,
+            )}
           </p>
         </div>
       </div>
@@ -174,7 +273,7 @@ function PositionCard({
       <div className="mt-3 flex items-center justify-between border-t border-[#1d2c45] pt-3">
         <div>
           <p className="text-[9px] uppercase text-[#8294af]">
-            Ticket
+            {t("trades.ticket")}
           </p>
 
           <p className="mt-1 text-[11px] font-semibold">
@@ -184,7 +283,7 @@ function PositionCard({
 
         <div className="text-right">
           <p className="text-[9px] uppercase text-[#8294af]">
-            Opened
+            {t("trades.opened")}
           </p>
 
           <p className="mt-1 text-[10px] text-[#8294af]">
@@ -225,17 +324,16 @@ function ClosedTradeCard({
 
   const result =
     trade.net_profit > 0
-      ? "WIN"
+      ? t("trades.result.WIN")
       : trade.net_profit < 0
-        ? "LOSS"
-        : "BREAK EVEN";
+        ? t("trades.result.LOSS")
+        : t("trades.result.BREAK_EVEN");
 
   const profitClass =
-    trade.net_profit > 0
-      ? "text-[#00d9b5]"
-      : trade.net_profit < 0
-        ? "text-[#ff5263]"
-        : "text-[#8294af]";
+    profitTextClass(
+      trade.net_profit,
+      "text-[#8294af]",
+    );
 
   return (
     <article className="rounded-[20px] border border-[#1d2c45] bg-[#091323] p-4">
@@ -256,7 +354,7 @@ function ClosedTradeCard({
           </div>
 
           <p className="mt-1 text-xs text-[#8294af]">
-            {trade.side} ? {trade.volume} lot
+            {trade.side} · {trade.volume} {t("trades.lot")}
           </p>
         </div>
 
@@ -277,7 +375,7 @@ function ClosedTradeCard({
       <div className="mt-4 grid grid-cols-2 gap-2">
         <div className="rounded-xl bg-[#0c1628] p-3">
           <p className="text-[9px] uppercase text-[#8294af]">
-            Avg Entry
+            {t("trades.avgEntry")}
           </p>
 
           <p className="mt-1 text-xs font-semibold">
@@ -289,7 +387,7 @@ function ClosedTradeCard({
 
         <div className="rounded-xl bg-[#0c1628] p-3">
           <p className="text-[9px] uppercase text-[#8294af]">
-            Avg Exit
+            {t("trades.avgExit")}
           </p>
 
           <p className="mt-1 text-xs font-semibold">
@@ -301,7 +399,7 @@ function ClosedTradeCard({
 
         <div className="rounded-xl bg-[#0c1628] p-3">
           <p className="text-[9px] uppercase text-[#8294af]">
-            Gross P/L
+            {t("trades.grossPl")}
           </p>
 
           <p className="mt-1 text-xs font-semibold">
@@ -314,7 +412,7 @@ function ClosedTradeCard({
 
         <div className="rounded-xl bg-[#0c1628] p-3">
           <p className="text-[9px] uppercase text-[#8294af]">
-            Net P/L
+            {t("trades.netPl")}
           </p>
 
           <p className={`mt-1 text-xs font-bold ${profitClass}`}>
@@ -326,11 +424,53 @@ function ClosedTradeCard({
         </div>
       </div>
 
+      {/* Net P/L = gross P/L + commission + swap + fee. */}
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        <div className="rounded-xl bg-[#0c1628] p-3">
+          <p className="text-[9px] uppercase text-[#8294af]">
+            {t("trades.commission")}
+          </p>
+
+          <p className="mt-1 text-xs font-semibold">
+            {formatMoney(
+              trade.commission,
+              currency,
+            )}
+          </p>
+        </div>
+
+        <div className="rounded-xl bg-[#0c1628] p-3">
+          <p className="text-[9px] uppercase text-[#8294af]">
+            {t("trades.swap")}
+          </p>
+
+          <p className="mt-1 text-xs font-semibold">
+            {formatMoney(
+              trade.swap,
+              currency,
+            )}
+          </p>
+        </div>
+
+        <div className="rounded-xl bg-[#0c1628] p-3">
+          <p className="text-[9px] uppercase text-[#8294af]">
+            {t("trades.fee")}
+          </p>
+
+          <p className="mt-1 text-xs font-semibold">
+            {formatMoney(
+              trade.fee,
+              currency,
+            )}
+          </p>
+        </div>
+      </div>
+
       <div className="mt-3 border-t border-[#1d2c45] pt-3">
         <div className="flex items-center justify-between gap-3">
           <div>
             <p className="text-[9px] uppercase text-[#8294af]">
-              Opened
+              {t("trades.opened")}
             </p>
 
             <p className="mt-1 text-[10px] text-[#8294af]">
@@ -340,7 +480,7 @@ function ClosedTradeCard({
 
           <div className="text-right">
             <p className="text-[9px] uppercase text-[#8294af]">
-              Closed
+              {t("trades.closed")}
             </p>
 
             <p className="mt-1 text-[10px] text-[#8294af]">
@@ -484,9 +624,10 @@ function ClosedTradeCard({
                             key={`${action.action}-${index}`}
                             className="text-xs text-[#c7d2e3]"
                           >
-                            {t(
-                              `trades.managementAction.${action.action}`,
-                            ) || action.action}
+                            {managementActionLabel(
+                              t,
+                              action.action,
+                            )}
                             <span className="ml-1 text-[10px] text-[#8294af]">
                               ({formatDate(action.at)})
                             </span>
@@ -505,10 +646,38 @@ function ClosedTradeCard({
 }
 
 
+function LoadErrorState({
+  title,
+}: {
+  title: string;
+}) {
+  const { t } = useLocalization();
+
+  return (
+    <div className="mt-4 rounded-2xl border border-dashed border-[#ff5263]/30 bg-[#091323] p-6 text-center">
+      <AlertTriangle
+        size={28}
+        className="mx-auto text-[#ff8b96]"
+      />
+
+      <p className="mt-3 text-sm font-semibold text-white">
+        {title}
+      </p>
+
+      <p className="mt-1 text-xs leading-5 text-[#8294af]">
+        {t("trades.loadErrorHint")}
+      </p>
+    </div>
+  );
+}
+
+
 export default function TradesPageClient() {
   const { t } = useLocalization();
-  const { selectedAccount } =
-    useSelectedAccount();
+  const {
+    selectedAccount,
+    isLoading: accountsLoading,
+  } = useSelectedAccount();
 
   const {
     positions,
@@ -534,10 +703,21 @@ export default function TradesPageClient() {
   const currency =
     selectedAccount?.currency ?? null;
 
+  // With nothing loaded yet, or a failed load, the counts and P/L are
+  // unknown rather than zero.
+  const positionsUnknown =
+    positions.length === 0 &&
+    (positionsLoading || Boolean(positionsError));
+
+  const tradesUnknown =
+    trades.length === 0 &&
+    (tradesLoading || Boolean(tradesError));
+
+  // Open P/L = price P/L + accrued swap, matching what MT5 adds to equity.
   const floatingProfit =
     positions.reduce(
       (total, position) =>
-        total + position.profit,
+        total + position.profit + position.swap,
       0,
     );
 
@@ -556,12 +736,20 @@ export default function TradesPageClient() {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-white">
-            Trades
+            {t("trades.title")}
           </h1>
 
-          <p className="mt-1 text-sm text-[#8294af]">
-            Real MT5 positions and reconstructed trade history.
-          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <p className="text-sm text-[#8294af]">
+              {t("trades.pageSubtitle")}
+            </p>
+
+            {selectedAccount && (
+              <AccountModeTag
+                mode={selectedAccount.trading_mode}
+              />
+            )}
+          </div>
         </div>
 
         <button
@@ -582,201 +770,255 @@ export default function TradesPageClient() {
         </button>
       </div>
 
-      <div className="mt-5 grid grid-cols-2 gap-3">
-
-        <article className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4">
-          <TrendingUp
-            size={17}
-            className={
-              floatingProfit >= 0
-                ? "text-[#00d9b5]"
-                : "text-[#ff5263]"
-            }
+      {!selectedAccount ? (
+        <div className="mt-5 rounded-[22px] border border-dashed border-[#1d2c45] bg-[#0c1628] p-7 text-center">
+          <WalletCards
+            size={30}
+            className="mx-auto text-[#4f8cff]"
           />
 
-          <p className="mt-3 text-[10px] uppercase text-[#8294af]">
-            Open P/L
+          <p className="mt-3 text-sm font-semibold text-white">
+            {accountsLoading
+              ? t("header.loadingAccount")
+              : t("header.noAccountSelected")}
           </p>
 
-          <p
-            className={`mt-1 text-xl font-bold ${
-              floatingProfit > 0
-                ? "text-[#00d9b5]"
-                : floatingProfit < 0
-                  ? "text-[#ff5263]"
-                  : "text-white"
-            }`}
-          >
-            {formatMoney(
-              floatingProfit,
-              currency,
-            )}
-          </p>
-        </article>
+          {!accountsLoading && (
+            <>
+              <p className="mx-auto mt-2 max-w-[330px] text-xs leading-5 text-[#8294af]">
+                {t("trades.selectAccountHint")}
+              </p>
 
-        <article className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4">
-          <CircleDollarSign
-            size={17}
-            className="text-[#4f8cff]"
-          />
-
-          <p className="mt-3 text-[10px] uppercase text-[#8294af]">
-            Open Positions
-          </p>
-
-          <p className="mt-1 text-xl font-bold text-[#4f8cff]">
-            {openCount}
-          </p>
-        </article>
-
-        <article className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4">
-          <ListChecks
-            size={17}
-            className="text-[#ffad32]"
-          />
-
-          <p className="mt-3 text-[10px] uppercase text-[#8294af]">
-            Pending Orders
-          </p>
-
-          <p className="mt-1 text-xl font-bold text-[#ffad32]">
-            {selectedAccount?.orders_count ?? "?"}
-          </p>
-        </article>
-
-        <article className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4">
-          <History
-            size={17}
-            className="text-[#8294af]"
-          />
-
-          <p className="mt-3 text-[10px] uppercase text-[#8294af]">
-            Closed Trades
-          </p>
-
-          <p className="mt-1 text-xl font-bold text-white">
-            {closedCount}
-          </p>
-        </article>
-
-      </div>
-
-      {(positionsError || tradesError) && (
-        <div className="mt-5 rounded-2xl border border-[#ff5263]/30 bg-[#ff5263]/10 p-4 text-sm text-[#ff8b96]">
-          {positionsError || tradesError}
+              <a
+                href="/settings"
+                className="mt-4 inline-flex rounded-xl border border-[#1d2c45] bg-[#091323] px-4 py-2 text-xs font-semibold text-[#00d9b5]"
+              >
+                {t("trades.openSettings")}
+              </a>
+            </>
+          )}
         </div>
+      ) : (
+        <>
+          <div className="mt-5 grid grid-cols-2 gap-3">
+
+            <article className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4">
+              <TrendingUp
+                size={17}
+                className={
+                  positionsUnknown
+                    ? "text-[#8294af]"
+                    : floatingProfit >= 0
+                      ? "text-[#00d9b5]"
+                      : "text-[#ff5263]"
+                }
+              />
+
+              <p className="mt-3 text-[10px] uppercase text-[#8294af]">
+                {t("trades.openPl")}
+              </p>
+
+              <p
+                className={`mt-1 text-xl font-bold ${
+                  positionsUnknown
+                    ? "text-[#8294af]"
+                    : profitTextClass(floatingProfit)
+                }`}
+              >
+                {positionsUnknown
+                  ? "—"
+                  : formatMoney(
+                      floatingProfit,
+                      currency,
+                    )}
+              </p>
+
+              <p className="mt-1 text-[9px] text-[#8294af]">
+                {t("trades.includesSwap")}
+              </p>
+            </article>
+
+            <article className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4">
+              <CircleDollarSign
+                size={17}
+                className="text-[#4f8cff]"
+              />
+
+              <p className="mt-3 text-[10px] uppercase text-[#8294af]">
+                {t("metrics.openPositions")}
+              </p>
+
+              <p className="mt-1 text-xl font-bold text-[#4f8cff]">
+                {positionsUnknown ? "—" : openCount}
+              </p>
+            </article>
+
+            <article className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4">
+              <ListChecks
+                size={17}
+                className="text-[#ffad32]"
+              />
+
+              <p className="mt-3 text-[10px] uppercase text-[#8294af]">
+                {t("metrics.pendingOrders")}
+              </p>
+
+              <p className="mt-1 text-xl font-bold text-[#ffad32]">
+                {selectedAccount.orders_count ?? "—"}
+              </p>
+            </article>
+
+            <article className="rounded-[20px] border border-[#1d2c45] bg-[#0c1628] p-4">
+              <History
+                size={17}
+                className="text-[#8294af]"
+              />
+
+              <p className="mt-3 text-[10px] uppercase text-[#8294af]">
+                {t("trades.closedTrades")}
+              </p>
+
+              <p className="mt-1 text-xl font-bold text-white">
+                {tradesUnknown ? "—" : closedCount}
+              </p>
+            </article>
+
+          </div>
+
+          {(positionsError || tradesError) && (
+            <div className="mt-5 rounded-2xl border border-[#ff5263]/30 bg-[#ff5263]/10 p-4 text-sm text-[#ff8b96]">
+              {positionsError || tradesError}
+            </div>
+          )}
+
+          <div className="mt-5 rounded-[22px] border border-[#1d2c45] bg-[#0c1628] p-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-white">
+                {t("metrics.openPositions")}
+              </h2>
+
+              <span className="rounded-full bg-[#00d9b5]/10 px-2.5 py-1 text-[10px] font-bold text-[#00d9b5]">
+                {positionsUnknown ? "—" : openCount}{" "}
+                {t("trade.open")}
+              </span>
+            </div>
+
+            {positionsLoading && positions.length === 0 ? (
+              <div className="py-10 text-center text-sm text-[#8294af]">
+                {t("trades.loadingPositions")}
+              </div>
+            ) : positionsError && positions.length === 0 ? (
+              <LoadErrorState
+                title={t("trades.positionsLoadFailed")}
+              />
+            ) : positions.length === 0 ? (
+              <div className="mt-4 rounded-2xl border border-dashed border-[#1d2c45] bg-[#091323] p-6 text-center">
+                <CircleDollarSign
+                  size={28}
+                  className="mx-auto text-[#4f8cff]"
+                />
+
+                <p className="mt-3 text-sm font-semibold text-white">
+                  {t("trades.noOpenPositions")}
+                </p>
+
+                <p className="mt-1 text-xs leading-5 text-[#8294af]">
+                  {t("trades.noOpenPositionsDescription")}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {positions.map(
+                  (position) => (
+                    <PositionCard
+                      key={position.ticket}
+                      position={position}
+                      currency={currency}
+                    />
+                  ),
+                )}
+              </div>
+            )}
+
+            <div className="mt-4 flex items-center gap-2 border-t border-[#1d2c45] pt-3 text-[10px] text-[#8294af]">
+              <Clock3 size={12} />
+
+              <span>
+                {t("trades.lastSync")}{" "}
+                {positionSyncAt
+                  ? new Date(
+                      positionSyncAt,
+                    ).toLocaleString()
+                  : t("trade.notSynced")}
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-5 rounded-[22px] border border-[#1d2c45] bg-[#0c1628] p-4">
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="font-bold text-white">
+                  {t("trades.closedHistoryTitle")}
+                </h2>
+
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <p className="text-xs text-[#8294af]">
+                    {t("trades.closedHistoryDescription")}
+                  </p>
+
+                  <AccountModeTag
+                    mode={selectedAccount.trading_mode}
+                  />
+                </div>
+              </div>
+
+              <span className="shrink-0 rounded-full bg-[#4f8cff]/10 px-2.5 py-1 text-[10px] font-bold text-[#4f8cff]">
+                {tradesUnknown ? "—" : closedCount}{" "}
+                {t("trades.closedBadge")}
+              </span>
+            </div>
+
+            {tradesLoading && trades.length === 0 ? (
+              <div className="py-10 text-center text-sm text-[#8294af]">
+                {t("trades.loadingHistory")}
+              </div>
+            ) : tradesError && trades.length === 0 ? (
+              <LoadErrorState
+                title={t("trades.historyLoadFailed")}
+              />
+            ) : trades.length === 0 ? (
+              <div className="mt-4 rounded-2xl border border-dashed border-[#1d2c45] bg-[#091323] p-6 text-center">
+                <History
+                  size={28}
+                  className="mx-auto text-[#4f8cff]"
+                />
+
+                <p className="mt-3 text-sm font-semibold text-white">
+                  {t("trades.noClosedTrades")}
+                </p>
+
+                <p className="mt-1 text-xs leading-5 text-[#8294af]">
+                  {t("trades.noClosedTradesDescription")}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {trades.map(
+                  (trade, index) => (
+                    <ClosedTradeCard
+                      key={`${trade.position_id}-${trade.closed_at}-${index}`}
+                      trade={trade}
+                      currency={currency}
+                    />
+                  ),
+                )}
+              </div>
+            )}
+
+          </div>
+        </>
       )}
-
-      <div className="mt-5 rounded-[22px] border border-[#1d2c45] bg-[#0c1628] p-4">
-        <div className="flex items-center justify-between">
-          <h2 className="font-bold text-white">
-            Open Positions
-          </h2>
-
-          <span className="rounded-full bg-[#00d9b5]/10 px-2.5 py-1 text-[10px] font-bold text-[#00d9b5]">
-            {openCount} OPEN
-          </span>
-        </div>
-
-        {positionsLoading ? (
-          <div className="py-10 text-center text-sm text-[#8294af]">
-            Loading real MT5 positions...
-          </div>
-        ) : positions.length === 0 ? (
-          <div className="mt-4 rounded-2xl border border-dashed border-[#1d2c45] bg-[#091323] p-6 text-center">
-            <CircleDollarSign
-              size={28}
-              className="mx-auto text-[#4f8cff]"
-            />
-
-            <p className="mt-3 text-sm font-semibold text-white">
-              No open positions
-            </p>
-
-            <p className="mt-1 text-xs leading-5 text-[#8294af]">
-              Latest real MT5 snapshot contains 0 open positions.
-            </p>
-          </div>
-        ) : (
-          <div className="mt-4 space-y-3">
-            {positions.map(
-              (position) => (
-                <PositionCard
-                  key={position.ticket}
-                  position={position}
-                  currency={currency}
-                />
-              ),
-            )}
-          </div>
-        )}
-
-        <div className="mt-4 flex items-center gap-2 border-t border-[#1d2c45] pt-3 text-[10px] text-[#8294af]">
-          <Clock3 size={12} />
-
-          <span>
-            Last MT5 sync:{" "}
-            {positionSyncAt
-              ? new Date(
-                  positionSyncAt,
-                ).toLocaleString()
-              : t("trade.notSynced")}
-          </span>
-        </div>
-      </div>
-
-      <div className="mt-5 rounded-[22px] border border-[#1d2c45] bg-[#0c1628] p-4">
-
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="font-bold text-white">
-              Closed Trade History
-            </h2>
-
-            <p className="mt-1 text-xs text-[#8294af]">
-              Reconstructed from real MT5 execution deals.
-            </p>
-          </div>
-
-          <span className="rounded-full bg-[#4f8cff]/10 px-2.5 py-1 text-[10px] font-bold text-[#4f8cff]">
-            {closedCount} CLOSED
-          </span>
-        </div>
-
-        {tradesLoading ? (
-          <div className="py-10 text-center text-sm text-[#8294af]">
-            Loading real MT5 trade history...
-          </div>
-        ) : trades.length === 0 ? (
-          <div className="mt-4 rounded-2xl border border-dashed border-[#1d2c45] bg-[#091323] p-6 text-center">
-            <History
-              size={28}
-              className="mx-auto text-[#4f8cff]"
-            />
-
-            <p className="mt-3 text-sm font-semibold text-white">
-              No closed trades
-            </p>
-
-            <p className="mt-1 text-xs leading-5 text-[#8294af]">
-              The selected MT5 account currently has no reconstructed closed trades.
-            </p>
-          </div>
-        ) : (
-          <div className="mt-4 space-y-3">
-            {trades.map(
-              (trade, index) => (
-                <ClosedTradeCard
-                  key={`${trade.position_id}-${trade.closed_at}-${index}`}
-                  trade={trade}
-                  currency={currency}
-                />
-              ),
-            )}
-          </div>
-        )}
-
-      </div>
     </section>
   );
 }
