@@ -39,6 +39,10 @@ OUTCOMES = frozenset(
         "NOT_VALIDATED",
         "RISK_CAP",
         "NEWS_BLACKOUT",
+        # The account's swap terms rule the strategy out (carry_trade on a
+        # swap-free account, or swaps not quoted in points). Not
+        # NOT_VALIDATED: the strategy itself is approved.
+        "SWAP_UNSUITABLE",
         "ERROR",
     }
 )

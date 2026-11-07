@@ -136,6 +136,23 @@ def test_audjpy_with_broker_swaps_emits_a_long_signal():
     assert signal.meta["swap_long"] == AUDJPY_SWAP_LONG
 
 
+def test_setup_reason_states_swap_points_not_pips():
+    # The swap maps hold raw MT5 points; pips are points / 10 on a 3- or
+    # 5-digit quote, so "5.6 pips/day" overstated AUDJPY carry tenfold.
+    long_signal = CarryTrade(
+        swap_long={"AUDJPY": AUDJPY_SWAP_LONG},
+        swap_short={"AUDJPY": AUDJPY_SWAP_SHORT},
+    ).generate_signal(_uptrend_with_pullback(), "AUDJPY")
+    short_signal = CarryTrade(
+        swap_long={"XYZUSD": -5.0}, swap_short={"XYZUSD": 4.0}
+    ).generate_signal(_downtrend_with_pullback(), "XYZUSD")
+
+    assert long_signal.setup_reason.startswith("Positive carry (5.6 swap points/day)")
+    assert short_signal.setup_reason.startswith("Positive carry (4.0 swap points/day)")
+    for signal in (long_signal, short_signal):
+        assert "pips" not in signal.setup_reason
+
+
 def test_bare_carry_trade_never_fires_on_audjpy():
     # Documents the trap: without broker swaps the strategy sees no
     # carry on AUDJPY and stays silent, however clean the setup.
@@ -350,7 +367,12 @@ def test_swap_read_rejects_non_numeric_swap(runner, monkeypatch):
 def test_swap_decision_builds_kwargs_for_the_scanned_symbol(runner):
     kwargs, skip = runner.carry_trade_swap_decision(
         symbol="AUDJPY",
-        swap_read={"error": None, "swap_long": 5.6, "swap_short": -12.8},
+        swap_read={
+            "error": None,
+            "swap_long": 5.6,
+            "swap_short": -12.8,
+            "swap_mode": 1,
+        },
     )
 
     assert skip is None
@@ -365,7 +387,7 @@ def test_swap_free_account_is_skipped_with_a_reason(runner):
 
     assert kwargs is None
     assert skip["reject_reason"] == "SWAP_FREE_NO_CARRY"
-    assert skip["outcome"] == "NOT_VALIDATED"
+    assert skip["outcome"] == "SWAP_UNSUITABLE"
     assert skip["meta"]["swap_long"] == 0.0
 
 
@@ -383,14 +405,18 @@ def test_disabled_swap_mode_is_swap_free_even_with_nonzero_swaps(runner):
     )
 
     assert kwargs is None
-    assert skip["outcome"] == "NOT_VALIDATED"
+    assert skip["outcome"] == "SWAP_UNSUITABLE"
     assert skip["reject_reason"] == "SWAP_FREE_NO_CARRY"
     assert skip["meta"]["swap_mode"] == 0
     assert skip["meta"]["swap_long"] == 5.6
 
 
-def test_other_swap_modes_keep_the_raw_points_behaviour(runner):
-    for swap_mode in (1, 2, 3, 4, 5, 6, 7, 8, None):
+def test_swap_modes_other_than_points_fail_closed(runner):
+    # carry_trade's direction and min_carry_points=2.0 were measured in raw
+    # points (SYMBOL_SWAP_MODE_POINTS = 1). Swaps in deposit or margin
+    # currency, an interest percentage, a reopen mode, or an unreadable
+    # mode are numbers in another unit, so the strategy is skipped.
+    for swap_mode in (2, 3, 4, 5, 6, 7, 8, None):
         kwargs, skip = runner.carry_trade_swap_decision(
             symbol="AUDJPY",
             swap_read={
@@ -401,8 +427,37 @@ def test_other_swap_modes_keep_the_raw_points_behaviour(runner):
             },
         )
 
-        assert skip is None, swap_mode
-        assert kwargs == _carry_kwargs()
+        assert kwargs is None, swap_mode
+        assert skip["outcome"] == "SWAP_UNSUITABLE"
+        assert skip["reject_reason"] == "SWAP_UNITS_NOT_POINTS"
+        assert skip["meta"]["swap_mode"] == swap_mode
+        assert skip["meta"]["swap_long"] == 5.6
+
+
+def test_points_swap_mode_is_the_only_one_that_trades(runner):
+    kwargs, skip = runner.carry_trade_swap_decision(
+        symbol="AUDJPY",
+        swap_read={
+            "error": None,
+            "swap_long": 5.6,
+            "swap_short": -12.8,
+            "swap_mode": runner.SYMBOL_SWAP_MODE_POINTS,
+        },
+    )
+
+    assert skip is None
+    assert kwargs == _carry_kwargs()
+
+
+def test_swap_free_wins_over_units_when_both_apply(runner):
+    # Zero is zero in any unit: a swap-free account with an unreadable
+    # mode is reported as swap-free, the clearer reason.
+    _, skip = runner.carry_trade_swap_decision(
+        symbol="AUDJPY",
+        swap_read={"error": None, "swap_long": 0.0, "swap_short": 0.0, "swap_mode": None},
+    )
+
+    assert skip["reject_reason"] == "SWAP_FREE_NO_CARRY"
 
 
 def test_swap_mode_constant_matches_the_metatrader5_package(runner):
@@ -411,6 +466,10 @@ def test_swap_mode_constant_matches_the_metatrader5_package(runner):
     assert (
         runner.SYMBOL_SWAP_MODE_DISABLED
         == MetaTrader5.SYMBOL_SWAP_MODE_DISABLED
+    )
+    assert (
+        runner.SYMBOL_SWAP_MODE_POINTS
+        == MetaTrader5.SYMBOL_SWAP_MODE_POINTS
     )
 
 
@@ -429,11 +488,28 @@ def test_skip_evaluations_use_known_outcomes(runner):
     for swap_read in (
         {"error": "boom"},
         {"error": None, "swap_long": 0.0, "swap_short": 0.0},
+        {"error": None, "swap_long": 5.6, "swap_short": -12.8, "swap_mode": 5},
     ):
         _, skip = runner.carry_trade_swap_decision(
             symbol="AUDJPY", swap_read=swap_read
         )
         assert skip["outcome"] in OUTCOMES
+
+
+def test_swap_term_skips_are_not_reported_as_an_unapproved_strategy(runner):
+    # carry_trade is approved; the account's swap terms are what rule it
+    # out, so the Diagnostics page must not say "Strategy not approved".
+    assert "SWAP_UNSUITABLE" in OUTCOMES
+    for swap_read in (
+        {"error": None, "swap_long": 0.0, "swap_short": 0.0, "swap_mode": 1},
+        {"error": None, "swap_long": 5.6, "swap_short": -12.8, "swap_mode": 0},
+        {"error": None, "swap_long": 5.6, "swap_short": -12.8, "swap_mode": 2},
+    ):
+        _, skip = runner.carry_trade_swap_decision(
+            symbol="AUDJPY", swap_read=swap_read
+        )
+        assert skip["outcome"] != "NOT_VALIDATED"
+        assert skip["outcome"] == "SWAP_UNSUITABLE"
 
 
 def test_runner_analyze_passes_live_swaps_to_the_adapter(runner):
@@ -561,7 +637,7 @@ async def test_scan_records_swap_free_account_and_does_not_analyze(runner, monke
     assert evaluation["strategy"] == "carry_trade"
     assert evaluation["symbol"] == "AUDJPY"
     assert evaluation["timeframe"] == "H1"
-    assert evaluation["outcome"] == "NOT_VALIDATED"
+    assert evaluation["outcome"] == "SWAP_UNSUITABLE"
     assert evaluation["reject_reason"] == "SWAP_FREE_NO_CARRY"
 
 
@@ -578,9 +654,27 @@ async def test_scan_records_disabled_swap_mode_and_does_not_analyze(
 
     assert calls["analyze"] == []
     [evaluation] = calls["evaluations"]
-    assert evaluation["outcome"] == "NOT_VALIDATED"
+    assert evaluation["outcome"] == "SWAP_UNSUITABLE"
     assert evaluation["reject_reason"] == "SWAP_FREE_NO_CARRY"
     assert evaluation["meta"]["swap_mode"] == 0
+
+
+async def test_scan_skips_swaps_not_quoted_in_points_and_does_not_analyze(
+    runner, monkeypatch
+):
+    calls = _patch_scan(
+        runner,
+        monkeypatch,
+        swap_read={"error": None, "swap_long": 2.4, "swap_short": -3.1, "swap_mode": 5},
+    )
+
+    assert await _scan(runner) is None
+
+    assert calls["analyze"] == []
+    [evaluation] = calls["evaluations"]
+    assert evaluation["outcome"] == "SWAP_UNSUITABLE"
+    assert evaluation["reject_reason"] == "SWAP_UNITS_NOT_POINTS"
+    assert evaluation["meta"]["swap_mode"] == 5
 
 
 async def test_scan_skips_carry_trade_when_symbol_info_is_missing(runner, monkeypatch):
@@ -617,6 +711,7 @@ def test_evaluation_row_accepts_the_swap_skip_record(runner):
         **skip,
     )
 
-    assert row["outcome"] == "NOT_VALIDATED"
+    # Kept as-is, not coerced to ERROR as an unknown outcome would be.
+    assert row["outcome"] == "SWAP_UNSUITABLE"
     assert row["reject_reason"] == "SWAP_FREE_NO_CARRY"
     assert row["meta"]["swap_short"] == 0.0

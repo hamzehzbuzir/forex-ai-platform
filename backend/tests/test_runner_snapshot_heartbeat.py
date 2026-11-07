@@ -9,6 +9,11 @@ time at least every APP_SNAPSHOT_HEARTBEAT_SECONDS.
 That heartbeat must move last_synced_at only. A full snapshot persist goes
 through apply_mt5_snapshot, which sets connection_status to CONNECTED; doing
 that every minute would undo a Disconnect the user clicked in Settings.
+
+The full persist has the same problem, and with an open position it runs on
+nearly every 0.5 s read, so it also leaves an account that is not CONNECTED
+untouched. A disconnected account is looked up at most once a minute, and a
+write that raises backs off instead of retrying on every read.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from app.core.enums import ConnectionStatus, TradingMode
 from app.database.session import AsyncSessionLocal, create_tables
 from app.models.mt5_account import MT5Account
 from app.models.user import User
+from app.services.mt5_service import MT5AccountSnapshot
 
 
 @pytest.fixture
@@ -106,6 +112,7 @@ def _patch_loop(runner, monkeypatch, *, clock, step: float, balances: list[float
 
     async def fake_persist(*, account_info, snapshot):
         writes.append(("full", clock.now))
+        return True
 
     async def fake_heartbeat(*, account_info, synced_at):
         writes.append(("heartbeat", synced_at))
@@ -178,6 +185,120 @@ async def test_skipped_heartbeat_still_waits_a_minute(runner, monkeypatch):
 
     assert writes == [("full", 20.0)]
     assert attempts == [80.0, 140.0]
+
+
+async def _run_loop(runner):
+    with pytest.raises(asyncio.CancelledError):
+        await runner.app_live_snapshot_loop(
+            account_info={"login": 1, "server": "Demo"}
+        )
+
+
+async def test_disconnected_account_with_an_open_position_is_checked_once_a_minute(
+    runner, monkeypatch
+):
+    # An open position changes the snapshot on every read. While the account
+    # is DISCONNECTED the full persist is refused, and the loop must not ask
+    # again on every read.
+    clock = SimpleNamespace(now=0.0)
+    _patch_loop(
+        runner,
+        monkeypatch,
+        clock=clock,
+        step=10.0,
+        balances=[1000.0 + i for i in range(10)],
+    )
+    attempts: list[float] = []
+
+    async def refused_persist(*, account_info, snapshot):
+        attempts.append(clock.now)
+        return False
+
+    monkeypatch.setattr(runner, "persist_runtime_mt5_snapshot", refused_persist)
+
+    await _run_loop(runner)
+
+    # Reads at 10, 20, ..., 100 s: one lookup, then the next a minute later.
+    assert attempts == [10.0, 70.0]
+
+
+async def test_full_writes_resume_once_the_account_is_connected_again(
+    runner, monkeypatch
+):
+    clock = SimpleNamespace(now=0.0)
+    _patch_loop(
+        runner,
+        monkeypatch,
+        clock=clock,
+        step=10.0,
+        balances=[1000.0 + i for i in range(10)],
+    )
+    answers = iter([False, True, True, True, True])
+    attempts: list[tuple[float, bool]] = []
+
+    async def persist(*, account_info, snapshot):
+        written = next(answers)
+        attempts.append((clock.now, written))
+        return written
+
+    monkeypatch.setattr(runner, "persist_runtime_mt5_snapshot", persist)
+
+    await _run_loop(runner)
+
+    assert attempts == [
+        (10.0, False),
+        (70.0, True),
+        (80.0, True),
+        (90.0, True),
+        (100.0, True),
+    ]
+
+
+async def test_failing_heartbeat_backs_off_instead_of_retrying_every_read(
+    runner, monkeypatch, capsys
+):
+    clock = SimpleNamespace(now=0.0)
+    writes = _patch_loop(
+        runner, monkeypatch, clock=clock, step=5.0, balances=[1000.0] * 26
+    )
+    attempts: list[float] = []
+
+    async def broken_heartbeat(*, account_info, synced_at):
+        attempts.append(clock.now)
+        raise RuntimeError("database unreachable")
+
+    monkeypatch.setattr(runner, "persist_runtime_mt5_heartbeat", broken_heartbeat)
+
+    await _run_loop(runner)
+
+    # Reads every 5 s up to 130 s. Without a backoff the heartbeat would be
+    # retried on every read from 65 s on.
+    assert writes == [("full", 5.0)]
+    assert attempts == [65.0, 125.0]
+    assert capsys.readouterr().out.count("APP LIVE SYNC WARNING") == 2
+
+
+async def test_failing_full_write_backs_off(runner, monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    _patch_loop(
+        runner,
+        monkeypatch,
+        clock=clock,
+        step=1.0,
+        balances=[1000.0 + i for i in range(25)],
+    )
+    attempts: list[float] = []
+
+    async def broken_persist(*, account_info, snapshot):
+        attempts.append(clock.now)
+        raise RuntimeError("database unreachable")
+
+    monkeypatch.setattr(runner, "persist_runtime_mt5_snapshot", broken_persist)
+
+    await _run_loop(runner)
+
+    backoff = runner.APP_SNAPSHOT_FAILURE_BACKOFF_SECONDS
+    assert attempts == [1.0, 1.0 + backoff, 1.0 + 2 * backoff]
 
 
 # --------------------------------------------------------------------
@@ -269,3 +390,106 @@ async def test_heartbeat_refuses_another_users_account(runner):
 
     account = await _reload(account_info["account_id"])
     assert _naive(account.last_synced_at) == _naive(earlier)
+
+
+# --------------------------------------------------------------------
+# persist_runtime_mt5_snapshot against the test database.
+# --------------------------------------------------------------------
+
+
+def _changed_snapshot(synced_at: datetime) -> MT5AccountSnapshot:
+    return MT5AccountSnapshot(
+        connected_at=synced_at,
+        synced_at=synced_at,
+        balance=1234.56,
+        equity=1240.0,
+        profit=5.44,
+        positions_count=0,
+        positions=(),
+    )
+
+
+async def test_changed_snapshot_does_not_override_a_user_disconnect(runner):
+    earlier = datetime(2026, 11, 7, 9, 0, tzinfo=UTC)
+    account_info = await _account(ConnectionStatus.DISCONNECTED, earlier)
+    before = await _reload(account_info["account_id"])
+
+    written = await runner.persist_runtime_mt5_snapshot(
+        account_info=account_info,
+        snapshot=_changed_snapshot(earlier + timedelta(seconds=30)),
+    )
+
+    account = await _reload(account_info["account_id"])
+    assert written is False
+    assert account.connection_status == ConnectionStatus.DISCONNECTED
+    assert _naive(account.last_synced_at) == _naive(earlier)
+    assert account.last_connected_at == before.last_connected_at
+    assert account.balance == before.balance
+
+
+async def test_changed_snapshot_is_written_to_a_connected_account(runner):
+    earlier = datetime(2026, 11, 7, 9, 0, tzinfo=UTC)
+    account_info = await _account(ConnectionStatus.CONNECTED, earlier)
+    later = earlier + timedelta(seconds=30)
+
+    written = await runner.persist_runtime_mt5_snapshot(
+        account_info=account_info,
+        snapshot=_changed_snapshot(later),
+    )
+
+    account = await _reload(account_info["account_id"])
+    assert written is True
+    assert account.connection_status == ConnectionStatus.CONNECTED
+    assert _naive(account.last_synced_at) == _naive(later)
+    assert float(account.balance) == pytest.approx(1234.56)
+
+
+# --------------------------------------------------------------------
+# load_dynamic_risk_limits: a disconnected account never trades.
+# --------------------------------------------------------------------
+
+
+async def _risk_limits_for(runner, monkeypatch, *, status: ConnectionStatus, ai_on: bool):
+    account_info = await _account(status, datetime(2026, 11, 7, 9, 0, tzinfo=UTC))
+    async with AsyncSessionLocal() as db:
+        account = await db.get(MT5Account, account_info["account_id"])
+        account.ai_trading_enabled = ai_on
+        await db.commit()
+
+    monkeypatch.setenv("AI_MT5_ACCOUNT_ID", str(account_info["account_id"]))
+    return await runner.load_dynamic_risk_limits()
+
+
+async def test_disconnected_account_never_trades_even_with_ai_on(runner, monkeypatch):
+    limits = await _risk_limits_for(
+        runner, monkeypatch, status=ConnectionStatus.DISCONNECTED, ai_on=True
+    )
+
+    assert limits["ai_trading_enabled"] is False
+    assert limits["account_connected"] is False
+    assert "not marked CONNECTED" in runner.ai_paused_reason(limits)
+
+
+async def test_connected_account_keeps_its_ai_switch(runner, monkeypatch):
+    on = await _risk_limits_for(
+        runner, monkeypatch, status=ConnectionStatus.CONNECTED, ai_on=True
+    )
+    off = await _risk_limits_for(
+        runner, monkeypatch, status=ConnectionStatus.CONNECTED, ai_on=False
+    )
+
+    assert on["ai_trading_enabled"] is True
+    assert off["ai_trading_enabled"] is False
+    assert "safety switch is off" in runner.ai_paused_reason(off)
+
+
+def test_account_is_connected_accepts_enum_or_text(runner):
+    assert runner.account_is_connected(
+        SimpleNamespace(connection_status=ConnectionStatus.CONNECTED)
+    )
+    assert runner.account_is_connected(SimpleNamespace(connection_status="connected"))
+    assert not runner.account_is_connected(
+        SimpleNamespace(connection_status=ConnectionStatus.DISCONNECTED)
+    )
+    assert not runner.account_is_connected(SimpleNamespace(connection_status=None))
+    assert not runner.account_is_connected(SimpleNamespace())
