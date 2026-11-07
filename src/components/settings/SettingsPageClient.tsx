@@ -3,12 +3,15 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
 } from "react";
 import {
+  AlertTriangle,
   Bot,
   BrainCircuit,
   Check,
@@ -16,12 +19,14 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  LifeBuoy,
   Link2,
   LockKeyhole,
   LogOut,
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Server,
   ShieldCheck,
@@ -30,7 +35,6 @@ import {
   Trash2,
   Unplug,
   UserRound,
-  WalletCards,
   X,
 } from "lucide-react";
 import { navigateTo, replaceWith } from "@/lib/hard-navigation";
@@ -40,7 +44,6 @@ import { useLocalization } from "@/components/providers/localization-provider";
 import {
   ForexApiError,
   apiRequest,
-  getPlanLabel,
   type MT5Account,
   type MT5AccountListResponse,
   type MessageResponse,
@@ -55,6 +58,25 @@ type StoredSettings = {
   maximumOpenTrades: number;
 };
 
+// GET /health. mt5_connect_available is missing on backends older than
+// this change, which is treated the same as "not available".
+type HealthStatus = {
+  mt5_connect_available?: boolean;
+};
+
+type ActiveModal =
+  | { kind: "add" }
+  | {
+      kind: "details" | "reconnect" | "disconnect" | "remove";
+      accountId: string;
+    }
+  | {
+      kind: "enableAi";
+      demoAccounts: MT5Account[];
+      skippedLiveAccounts: MT5Account[];
+    }
+  | null;
+
 const defaultSettings: StoredSettings = {
   aiTradingEnabled: false,
   riskPerTrade: 0.25,
@@ -63,21 +85,99 @@ const defaultSettings: StoredSettings = {
 };
 
 const MAXIMUM_OPEN_TRADES_PER_ACCOUNT = 10;
+const RISK_PER_TRADE_RANGE = { min: 0.25, max: 1, step: 0.25 };
+const DAILY_LOSS_RANGE = { min: 1, max: 10, step: 0.5 };
+const SUPPORT_PATH = "/profile/support";
+const ADD_FORM_ID = "settings-add-account-form";
+const RECONNECT_FORM_ID = "settings-reconnect-account-form";
+
+function clampToStep(
+  value: unknown,
+  range: { min: number; max: number; step: number },
+  fallback: number,
+) {
+  const numeric = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+
+  const stepped =
+    range.min + Math.round((numeric - range.min) / range.step) * range.step;
+  const clamped = Math.min(range.max, Math.max(range.min, stepped));
+  return Number(clamped.toFixed(2));
+}
+
+function readStoredSettings(raw: string): StoredSettings {
+  const parsed = JSON.parse(raw) as Partial<Record<keyof StoredSettings, unknown>>;
+
+  // Older builds allowed up to 3% risk per trade; never send those back.
+  return {
+    aiTradingEnabled: parsed.aiTradingEnabled === true,
+    riskPerTrade: clampToStep(
+      parsed.riskPerTrade,
+      RISK_PER_TRADE_RANGE,
+      defaultSettings.riskPerTrade,
+    ),
+    dailyLossLimit: clampToStep(
+      parsed.dailyLossLimit,
+      DAILY_LOSS_RANGE,
+      defaultSettings.dailyLossLimit,
+    ),
+    maximumOpenTrades: clampToStep(
+      parsed.maximumOpenTrades,
+      { min: 1, max: MAXIMUM_OPEN_TRADES_PER_ACCOUNT, step: 1 },
+      defaultSettings.maximumOpenTrades,
+    ),
+  };
+}
+
+function patchStoredSettings(key: string, patch: Partial<StoredSettings>) {
+  if (!key) return;
+
+  let current: Partial<StoredSettings> = {};
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw) current = JSON.parse(raw) as Partial<StoredSettings>;
+  } catch {
+    current = {};
+  }
+
+  try {
+    window.localStorage.setItem(key, JSON.stringify({ ...current, ...patch }));
+  } catch {
+    // Browser storage is only a cache; PostgreSQL holds the real values.
+    // A failed write must never look like a failed account load.
+  }
+}
+
+function fill(template: string, values: Record<string, string | number>) {
+  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+    name in values ? String(values[name]) : match,
+  );
+}
+
+function errorText(error: unknown, fallback: string) {
+  return error instanceof ForexApiError || error instanceof Error
+    ? error.message
+    : fallback;
+}
 
 export default function SettingsPageClient() {
   const { user, signOut } = useAuth();
-  const { t } = useLocalization();
+  const { t, locale } = useLocalization();
+  const userId = user?.id;
+  const isAdmin = user?.role === "ADMIN";
 
   const [settings, setSettings] = useState(defaultSettings);
+  const [isDirty, setIsDirty] = useState(false);
+  const dirtyRef = useRef(false);
   const [accountsData, setAccountsData] = useState<MT5AccountListResponse>({
     accounts: [],
     used: 0,
     limit: 0,
   });
-  const [selectedAccount, setSelectedAccount] = useState<MT5Account | null>(null);
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [showDetailsModal, setShowDetailsModal] = useState(false);
-  const [showReconnectModal, setShowReconnectModal] = useState(false);
+  const [connectAvailable, setConnectAvailable] = useState<boolean | null>(
+    null,
+  );
+  const [activeModal, setActiveModal] = useState<ActiveModal>(null);
 
   const [accountName, setAccountName] = useState("");
   const [brokerName, setBrokerName] = useState("");
@@ -88,30 +188,84 @@ export default function SettingsPageClient() {
   const [reconnectPassword, setReconnectPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showReconnectPassword, setShowReconnectPassword] = useState(false);
+  const [removeConfirmText, setRemoveConfirmText] = useState("");
 
-  const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [modalError, setModalError] = useState("");
+  const [aiError, setAiError] = useState("");
+  const [saveError, setSaveError] = useState("");
+  // message is null when the failure had no readable text; the localized
+  // fallback is chosen at render time so loadAccounts does not depend on t.
+  const [loadError, setLoadError] = useState<{ message: string | null } | null>(
+    null,
+  );
   const [isLoading, setIsLoading] = useState(true);
+
+  const [toast, setToast] = useState("");
+  const [saveConfirmed, setSaveConfirmed] = useState(false);
+  const timers = useRef({ toast: 0, save: 0 });
 
   const [runnerStatuses, setRunnerStatuses] = useState<
     Record<string, RunnerStatus>
   >({});
+  const [runnerUnavailable, setRunnerUnavailable] = useState(false);
   const [workingRunnerAccountIds, setWorkingRunnerAccountIds] = useState<
     Set<string>
   >(new Set());
   const [isWorking, setIsWorking] = useState(false);
 
-  const settingsKey = user ? `forex-ai-trading-settings:${user.id}` : "";
+  const settingsKey = userId ? `forex-ai-trading-settings:${userId}` : "";
+  const accounts = accountsData.accounts;
   const connectedCount = useMemo(
     () =>
-      accountsData.accounts.filter(
-        (account) => account.connection_status === "CONNECTED",
-      ).length,
-    [accountsData],
+      accounts.filter((account) => account.connection_status === "CONNECTED")
+        .length,
+    [accounts],
   );
+  const aiEnabledCount = useMemo(
+    () => accounts.filter((account) => account.ai_trading_enabled).length,
+    [accounts],
+  );
+  const anyAiEnabled = aiEnabledCount > 0;
+  const aiMixed = anyAiEnabled && aiEnabledCount < accounts.length;
+  const controlsDisabled = isLoading || loadError !== null;
 
-  const syncLegacyConnectionIndicator = useCallback((accounts: MT5Account[]) => {
-    const connected = accounts.some(
+  const modalAccount =
+    activeModal && "accountId" in activeModal
+      ? (accounts.find((account) => account.id === activeModal.accountId) ??
+        null)
+      : null;
+
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      window.clearTimeout(pending.toast);
+      window.clearTimeout(pending.save);
+    };
+  }, []);
+
+  function showToast(text: string) {
+    window.clearTimeout(timers.current.toast);
+    setToast(text);
+    timers.current.toast = window.setTimeout(() => setToast(""), 3500);
+  }
+
+  function showSaveConfirmation() {
+    window.clearTimeout(timers.current.save);
+    setSaveConfirmed(true);
+    timers.current.save = window.setTimeout(
+      () => setSaveConfirmed(false),
+      2500,
+    );
+  }
+
+  function setDirty(next: boolean) {
+    dirtyRef.current = next;
+    setIsDirty(next);
+  }
+
+  const syncLegacyConnectionIndicator = useCallback((list: MT5Account[]) => {
+    const connected = list.some(
       (account) => account.connection_status === "CONNECTED",
     );
 
@@ -128,86 +282,128 @@ export default function SettingsPageClient() {
     try {
       const response = await apiRequest<MT5AccountListResponse>("/mt5-accounts");
       setAccountsData(response);
+      setLoadError(null);
       syncLegacyConnectionIndicator(response.accounts);
 
+      // The AI switch reflects every account, not only the newest one.
+      const anyEnabled = response.accounts.some(
+        (account) => account.ai_trading_enabled,
+      );
+      patchStoredSettings(settingsKey, { aiTradingEnabled: anyEnabled });
+
       // maximumOpenTrades is safety-critical.
-      // PostgreSQL is the source of truth.
+      // PostgreSQL is the source of truth, but never overwrite risk values
+      // the user has edited and not saved yet.
       if (response.accounts.length > 0) {
         const backendAccount = response.accounts[0];
 
-        setSettings((current) => ({
-          ...current,
-          maximumOpenTrades: Math.min(
-            backendAccount.maximum_open_trades,
-            MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
-          ),
-          riskPerTrade: backendAccount.risk_per_trade_percent,
-          dailyLossLimit: backendAccount.maximum_daily_loss_percent,
-          aiTradingEnabled: backendAccount.ai_trading_enabled,
-        }));
+        setSettings((current) =>
+          dirtyRef.current
+            ? { ...current, aiTradingEnabled: anyEnabled }
+            : {
+                ...current,
+                maximumOpenTrades: Math.min(
+                  backendAccount.maximum_open_trades,
+                  MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
+                ),
+                riskPerTrade: backendAccount.risk_per_trade_percent,
+                dailyLossLimit: backendAccount.maximum_daily_loss_percent,
+                aiTradingEnabled: anyEnabled,
+              },
+        );
+      } else {
+        setSettings((current) => ({ ...current, aiTradingEnabled: false }));
       }
     } catch (error) {
-      setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : "Could not load MT5 accounts.",
-      );
+      setLoadError({
+        message:
+          error instanceof ForexApiError || error instanceof Error
+            ? error.message
+            : null,
+      });
     } finally {
       setIsLoading(false);
     }
-  }, [syncLegacyConnectionIndicator]);
+  }, [settingsKey, syncLegacyConnectionIndicator]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!userId) return;
 
-    const stored = window.localStorage.getItem(
-      `forex-ai-trading-settings:${user.id}`,
-    );
+    const storageKey = `forex-ai-trading-settings:${userId}`;
+    const stored = window.localStorage.getItem(storageKey);
+    setDirty(false);
 
     if (stored) {
       try {
-        const parsed = {
-          ...defaultSettings,
-          ...(JSON.parse(stored) as Partial<StoredSettings>),
-        };
-        setSettings({
-          ...parsed,
-          maximumOpenTrades: Math.min(
-            Math.max(1, Math.trunc(parsed.maximumOpenTrades)),
-            MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
-          ),
-        });
+        setSettings(readStoredSettings(stored));
       } catch {
-        window.localStorage.removeItem(`forex-ai-trading-settings:${user.id}`);
+        window.localStorage.removeItem(storageKey);
       }
     }
 
     void loadAccounts();
-  }, [loadAccounts, user]);
+    // Keyed on the user id, not the user object: a token refresh or a
+    // cross-tab storage event creates a new user object and must not
+    // reload (and overwrite) the sliders.
+  }, [loadAccounts, userId]);
 
+  useEffect(() => {
+    if (!userId) return;
+
+    let cancelled = false;
+    apiRequest<HealthStatus>("/health")
+      .then((health) => {
+        if (!cancelled) setConnectAvailable(health.mt5_connect_available === true);
+      })
+      .catch(() => {
+        if (!cancelled) setConnectAvailable(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
+  // Returns false when polling should stop (the user is not allowed to
+  // read runner status).
   const loadRunnerStatus = useCallback(async () => {
     try {
-      const statuses = await apiRequest<RunnerStatus[]>(
-        "/runner/status/all",
-      );
+      const statuses = await apiRequest<RunnerStatus[]>("/runner/status/all");
       const byAccountId: Record<string, RunnerStatus> = {};
       for (const status of statuses) {
         if (status.account_id) byAccountId[status.account_id] = status;
       }
       setRunnerStatuses(byAccountId);
-    } catch {
+      return true;
+    } catch (error) {
+      if (error instanceof ForexApiError && error.status === 403) {
+        setRunnerUnavailable(true);
+        return false;
+      }
       // Silent: the cloud-deployed backend has no local runner to report
       // on, and a transient poll failure shouldn't flash an error banner.
+      return true;
     }
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!isAdmin) return;
 
-    void loadRunnerStatus();
-    const interval = window.setInterval(() => void loadRunnerStatus(), 5000);
-    return () => window.clearInterval(interval);
-  }, [loadRunnerStatus, user]);
+    let interval: number | undefined;
+    const poll = async () => {
+      const keepPolling = await loadRunnerStatus();
+      if (!keepPolling && interval !== undefined) {
+        window.clearInterval(interval);
+        interval = undefined;
+      }
+    };
+
+    void poll();
+    interval = window.setInterval(() => void poll(), 5000);
+    return () => {
+      if (interval !== undefined) window.clearInterval(interval);
+    };
+  }, [isAdmin, loadRunnerStatus]);
 
   async function startRunner(accountId: string) {
     if (workingRunnerAccountIds.has(accountId)) return;
@@ -221,13 +417,9 @@ export default function SettingsPageClient() {
         body: JSON.stringify({ account_id: accountId }),
       });
       setRunnerStatuses((prev) => ({ ...prev, [accountId]: status }));
-      showSuccess("Runner started");
+      showToast(t("settingsPage.runner.startedToast"));
     } catch (error) {
-      setErrorMessage(
-        error instanceof ForexApiError || error instanceof Error
-          ? error.message
-          : "Could not start the runner.",
-      );
+      setErrorMessage(errorText(error, t("settingsPage.runner.startFailed")));
     } finally {
       setWorkingRunnerAccountIds((prev) => {
         const next = new Set(prev);
@@ -249,13 +441,9 @@ export default function SettingsPageClient() {
         body: JSON.stringify({ account_id: accountId }),
       });
       setRunnerStatuses((prev) => ({ ...prev, [accountId]: status }));
-      showSuccess("Runner stopped");
+      showToast(t("settingsPage.runner.stoppedToast"));
     } catch (error) {
-      setErrorMessage(
-        error instanceof ForexApiError || error instanceof Error
-          ? error.message
-          : "Could not stop the runner.",
-      );
+      setErrorMessage(errorText(error, t("settingsPage.runner.stopFailed")));
     } finally {
       setWorkingRunnerAccountIds((prev) => {
         const next = new Set(prev);
@@ -269,138 +457,9 @@ export default function SettingsPageClient() {
     key: Key,
     value: StoredSettings[Key],
   ) {
+    setDirty(true);
+    setSaveConfirmed(false);
     setSettings((current) => ({ ...current, [key]: value }));
-  }
-
-  async function setAutomatedTrading(enabled: boolean) {
-    if (isWorking) return;
-
-    const previous = settings.aiTradingEnabled;
-    setSettings((current) => ({ ...current, aiTradingEnabled: enabled }));
-    setIsWorking(true);
-    setErrorMessage("");
-
-    try {
-      const latestAccounts = await apiRequest<MT5AccountListResponse>(
-        "/mt5-accounts",
-      );
-
-      if (latestAccounts.accounts.length === 0) {
-        throw new Error("Connect an MT5 Demo account before starting the AI.");
-      }
-
-      await Promise.all(
-        latestAccounts.accounts.map((account) =>
-          apiRequest<MT5Account>(`/mt5-accounts/${account.id}`, {
-            method: "PATCH",
-            body: JSON.stringify({ ai_trading_enabled: enabled }),
-          }),
-        ),
-      );
-
-      if (settingsKey) {
-        window.localStorage.setItem(
-          settingsKey,
-          JSON.stringify({ ...settings, aiTradingEnabled: enabled }),
-        );
-      }
-      await loadAccounts();
-      showSuccess(enabled ? "AI trading started" : "AI trading paused");
-    } catch (error) {
-      setSettings((current) => ({
-        ...current,
-        aiTradingEnabled: previous,
-      }));
-      setErrorMessage(
-        error instanceof ForexApiError || error instanceof Error
-          ? error.message
-          : "Could not change AI trading status.",
-      );
-    } finally {
-      setIsWorking(false);
-    }
-  }
-
-  function showSuccess(text: string) {
-    setMessage(text);
-    window.setTimeout(() => setMessage(""), 2500);
-  }
-
-  async function saveSettings() {
-    if (!settingsKey) return;
-
-    const maximumOpenTrades = Math.trunc(
-      settings.maximumOpenTrades,
-    );
-
-    if (
-      maximumOpenTrades < 1 ||
-      maximumOpenTrades > MAXIMUM_OPEN_TRADES_PER_ACCOUNT
-    ) {
-      setErrorMessage(
-        `Maximum simultaneous open trades must be between 1 and ${MAXIMUM_OPEN_TRADES_PER_ACCOUNT}.`,
-      );
-      return;
-    }
-
-    setIsWorking(true);
-    setErrorMessage("");
-
-    try {
-      // Current Settings UX is global, therefore
-      // apply the same trader limit to every saved
-      // MT5 account. Each account still stores its
-      // own durable value in PostgreSQL.
-      // Always fetch the latest account list before saving.
-      // Do not rely on possibly stale React account state.
-      const latestAccounts =
-        await apiRequest<MT5AccountListResponse>(
-          "/mt5-accounts",
-        );
-
-      await Promise.all(
-        latestAccounts.accounts.map((account) =>
-          apiRequest<MT5Account>(
-            `/mt5-accounts/${account.id}`,
-            {
-              method: "PATCH",
-              body: JSON.stringify({
-                maximum_open_trades:
-                  maximumOpenTrades,
-                risk_per_trade_percent:
-                  settings.riskPerTrade,
-                maximum_daily_loss_percent:
-                  settings.dailyLossLimit,
-                ai_trading_enabled:
-                  settings.aiTradingEnabled,
-              }),
-            },
-          ),
-        ),
-      );
-
-      window.localStorage.setItem(
-        settingsKey,
-        JSON.stringify({
-          ...settings,
-          maximumOpenTrades,
-        }),
-      );
-
-      await loadAccounts();
-
-      showSuccess(
-        t("settings.savedSuccessfully"),
-      );
-    } catch (error) {
-      setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : "Could not save trading settings.",
-      );
-    } finally {
-      setIsWorking(false);
-    }
   }
 
   function resetAddForm() {
@@ -413,9 +472,218 @@ export default function SettingsPageClient() {
     setShowPassword(false);
   }
 
+  // Every modal transition goes through here, so a stale error or a typed
+  // password never survives into the next dialog.
+  function switchModal(next: ActiveModal) {
+    setModalError("");
+    resetAddForm();
+    setReconnectPassword("");
+    setShowReconnectPassword(false);
+    setRemoveConfirmText("");
+    setActiveModal(next);
+  }
+
+  async function retryLoad() {
+    setIsLoading(true);
+    setLoadError(null);
+    await loadAccounts();
+  }
+
+  // Turning the AI on always goes through a confirmation sheet that lists
+  // exactly which accounts change and with which limits.
+  async function requestEnableAi() {
+    if (isWorking || controlsDisabled) return;
+
+    setIsWorking(true);
+    setAiError("");
+
+    try {
+      const latest = await apiRequest<MT5AccountListResponse>("/mt5-accounts");
+      const demoAccounts = latest.accounts.filter(
+        (account) => account.trading_mode !== "LIVE",
+      );
+      const skippedLiveAccounts = latest.accounts.filter(
+        (account) => account.trading_mode === "LIVE",
+      );
+
+      if (demoAccounts.length === 0) {
+        setAiError(t("settingsPage.ai.needDemo"));
+        return;
+      }
+
+      switchModal({ kind: "enableAi", demoAccounts, skippedLiveAccounts });
+    } catch (error) {
+      setAiError(errorText(error, t("settingsPage.ai.statusFailed")));
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  async function confirmEnableAi() {
+    if (activeModal?.kind !== "enableAi" || isWorking) return;
+
+    const targets = activeModal.demoAccounts;
+    setIsWorking(true);
+    setAiError("");
+
+    try {
+      const results = await Promise.allSettled(
+        targets.map((account) =>
+          apiRequest<MT5Account>(`/mt5-accounts/${account.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ ai_trading_enabled: true }),
+          }),
+        ),
+      );
+      const failures = targets.flatMap((account, index) => {
+        const result = results[index];
+        return result.status === "rejected"
+          ? [
+              `${account.account_name} (${errorText(
+                result.reason,
+                t("settingsPage.ai.statusFailed"),
+              )})`,
+            ]
+          : [];
+      });
+
+      switchModal(null);
+      await loadAccounts();
+
+      if (failures.length > 0) {
+        setAiError(`${t("settingsPage.ai.enableFailed")} ${failures.join("; ")}`);
+      }
+      if (failures.length < targets.length) {
+        showToast(t("settingsPage.ai.enabledWaiting"));
+      }
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  // Pausing stays one tap and is applied to every account, LIVE included.
+  async function pauseAi() {
+    if (isWorking) return;
+
+    setIsWorking(true);
+    setAiError("");
+
+    try {
+      let source = accountsData.accounts;
+      try {
+        source = (
+          await apiRequest<MT5AccountListResponse>("/mt5-accounts")
+        ).accounts;
+      } catch {
+        // Fall back to the last loaded list so pausing still works.
+      }
+
+      if (source.length === 0) {
+        setSettings((current) => ({ ...current, aiTradingEnabled: false }));
+        patchStoredSettings(settingsKey, { aiTradingEnabled: false });
+        await loadAccounts();
+        showToast(t("settingsPage.ai.paused"));
+        return;
+      }
+
+      const results = await Promise.allSettled(
+        source.map((account) =>
+          apiRequest<MT5Account>(`/mt5-accounts/${account.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ ai_trading_enabled: false }),
+          }),
+        ),
+      );
+      const failures = source.flatMap((account, index) => {
+        const result = results[index];
+        return result.status === "rejected"
+          ? [
+              `${account.account_name} (${errorText(
+                result.reason,
+                t("settingsPage.ai.statusFailed"),
+              )})`,
+            ]
+          : [];
+      });
+
+      await loadAccounts();
+
+      if (failures.length > 0) {
+        setAiError(`${t("settingsPage.ai.pauseFailed")} ${failures.join("; ")}`);
+      } else {
+        showToast(t("settingsPage.ai.paused"));
+      }
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  async function saveSettings() {
+    if (!settingsKey || controlsDisabled) return;
+
+    const maximumOpenTrades = Math.trunc(settings.maximumOpenTrades);
+
+    if (
+      maximumOpenTrades < 1 ||
+      maximumOpenTrades > MAXIMUM_OPEN_TRADES_PER_ACCOUNT
+    ) {
+      setSaveError(
+        fill(t("settingsPage.error.maxTradesRange"), {
+          max: MAXIMUM_OPEN_TRADES_PER_ACCOUNT,
+        }),
+      );
+      return;
+    }
+
+    setIsWorking(true);
+    setSaveError("");
+
+    try {
+      // Current Settings UX is global, therefore
+      // apply the same trader limit to every saved
+      // MT5 account. Each account still stores its
+      // own durable value in PostgreSQL.
+      // Always fetch the latest account list before saving.
+      // Do not rely on possibly stale React account state.
+      // ai_trading_enabled is deliberately not sent: only the AI switch
+      // and Pause may change it, so Save can never resume paused trading.
+      const latestAccounts =
+        await apiRequest<MT5AccountListResponse>("/mt5-accounts");
+
+      await Promise.all(
+        latestAccounts.accounts.map((account) =>
+          apiRequest<MT5Account>(`/mt5-accounts/${account.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              maximum_open_trades: maximumOpenTrades,
+              risk_per_trade_percent: settings.riskPerTrade,
+              maximum_daily_loss_percent: settings.dailyLossLimit,
+            }),
+          }),
+        ),
+      );
+
+      patchStoredSettings(settingsKey, {
+        riskPerTrade: settings.riskPerTrade,
+        dailyLossLimit: settings.dailyLossLimit,
+        maximumOpenTrades,
+      });
+
+      setDirty(false);
+      await loadAccounts();
+      showSaveConfirmation();
+    } catch (error) {
+      setSaveError(errorText(error, t("settingsPage.error.saveFailed")));
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
   async function handleAddAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setErrorMessage("");
+    if (connectAvailable !== true || isWorking) return;
+
+    setModalError("");
     setIsWorking(true);
 
     try {
@@ -427,28 +695,21 @@ export default function SettingsPageClient() {
           server_name: serverName.trim(),
           account_number: accountNumber.trim(),
           trading_mode: tradingMode,
-          maximum_open_trades:
-            settings.maximumOpenTrades,
-          risk_per_trade_percent:
-            settings.riskPerTrade,
-          maximum_daily_loss_percent:
-            settings.dailyLossLimit,
-          ai_trading_enabled:
-            settings.aiTradingEnabled,
+          maximum_open_trades: settings.maximumOpenTrades,
+          risk_per_trade_percent: settings.riskPerTrade,
+          maximum_daily_loss_percent: settings.dailyLossLimit,
+          // New accounts always start with the AI off; turning it on is
+          // an explicit, confirmed step.
+          ai_trading_enabled: false,
           trading_password: accountPassword,
         }),
       });
 
-      resetAddForm();
-      setShowAddModal(false);
+      switchModal(null);
       await loadAccounts();
-      showSuccess("MT5 account added successfully");
+      showToast(t("settingsPage.add.success"));
     } catch (error) {
-      setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : "Could not add the MT5 account.",
-      );
+      setModalError(errorText(error, t("settingsPage.add.failed")));
     } finally {
       setAccountPassword("");
       setIsWorking(false);
@@ -456,21 +717,29 @@ export default function SettingsPageClient() {
   }
 
   async function disconnectAccount(account: MT5Account) {
+    if (isWorking) return;
+
     setIsWorking(true);
-    setErrorMessage("");
+    setModalError("");
+
     try {
-      await apiRequest<MT5Account>(
-        `/mt5-accounts/${account.id}/disconnect`,
-        { method: "POST", body: JSON.stringify({}) },
-      );
+      // Pause first so "disconnected" never means "still trading".
+      if (account.ai_trading_enabled) {
+        await apiRequest<MT5Account>(`/mt5-accounts/${account.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ ai_trading_enabled: false }),
+        });
+      }
+      await apiRequest<MT5Account>(`/mt5-accounts/${account.id}/disconnect`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
       await loadAccounts();
-      setSelectedAccount({ ...account, connection_status: "DISCONNECTED" });
+      switchModal({ kind: "details", accountId: account.id });
+      showToast(t("settingsPage.disconnect.success"));
     } catch (error) {
-      setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : "Could not disconnect the account.",
-      );
+      setModalError(errorText(error, t("settingsPage.disconnect.failed")));
+      void loadAccounts();
     } finally {
       setIsWorking(false);
     }
@@ -478,29 +747,22 @@ export default function SettingsPageClient() {
 
   async function handleReconnect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedAccount) return;
+    if (!modalAccount || connectAvailable !== true || isWorking) return;
 
+    const accountId = modalAccount.id;
     setIsWorking(true);
-    setErrorMessage("");
+    setModalError("");
+
     try {
-      const updated = await apiRequest<MT5Account>(
-        `/mt5-accounts/${selectedAccount.id}/connect`,
-        {
-          method: "POST",
-          body: JSON.stringify({ trading_password: reconnectPassword }),
-        },
-      );
-      setSelectedAccount(updated);
-      setReconnectPassword("");
-      setShowReconnectModal(false);
-      setShowDetailsModal(true);
+      await apiRequest<MT5Account>(`/mt5-accounts/${accountId}/connect`, {
+        method: "POST",
+        body: JSON.stringify({ trading_password: reconnectPassword }),
+      });
       await loadAccounts();
+      switchModal({ kind: "details", accountId });
+      showToast(t("settingsPage.reconnect.success"));
     } catch (error) {
-      setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : "Could not reconnect the account.",
-      );
+      setModalError(errorText(error, t("settingsPage.reconnect.failed")));
     } finally {
       setReconnectPassword("");
       setIsWorking(false);
@@ -508,24 +770,25 @@ export default function SettingsPageClient() {
   }
 
   async function removeAccount(account: MT5Account) {
-    if (!window.confirm(`Remove ${account.account_name} from ForexAI?`)) return;
+    if (isWorking) return;
+    if (account.ai_trading_enabled) {
+      setModalError(t("settingsPage.remove.aiBlocked"));
+      return;
+    }
+    if (removeConfirmText.trim() !== account.account_name.trim()) return;
 
     setIsWorking(true);
-    setErrorMessage("");
+    setModalError("");
+
     try {
       await apiRequest<MessageResponse>(`/mt5-accounts/${account.id}`, {
         method: "DELETE",
       });
-      setSelectedAccount(null);
-      setShowDetailsModal(false);
+      switchModal(null);
       await loadAccounts();
-      showSuccess("MT5 account removed");
+      showToast(t("settingsPage.remove.success"));
     } catch (error) {
-      setErrorMessage(
-        error instanceof ForexApiError
-          ? error.message
-          : "Could not remove the account.",
-      );
+      setModalError(errorText(error, t("settingsPage.remove.failed")));
     } finally {
       setIsWorking(false);
     }
@@ -534,6 +797,10 @@ export default function SettingsPageClient() {
   if (!user) return null;
 
   const canAddAccount = accountsData.used < user.account_limit;
+  const planLabel = t(`settings.plan.${user.plan.toLowerCase()}`);
+  const statusLabel = (account: MT5Account) =>
+    t(`settingsPage.status.${account.connection_status}`);
+  const modeLabel = (mode: TradingMode) => t(`settingsPage.mode.${mode}`);
 
   return (
     <>
@@ -549,7 +816,10 @@ export default function SettingsPageClient() {
         </div>
 
         {errorMessage && (
-          <div className="rounded-xl border border-[#ff5263]/25 bg-[#ff5263]/10 p-3 text-xs leading-5 text-[#ff9aa5]">
+          <div
+            role="alert"
+            className="rounded-xl border border-[#ff5263]/25 bg-[#ff5263]/10 p-3 text-xs leading-5 text-[#ff9aa5]"
+          >
             {errorMessage}
           </div>
         )}
@@ -577,7 +847,7 @@ export default function SettingsPageClient() {
               <p className="text-[10px] uppercase tracking-wide text-[#8294af]">
                 {t("settings.subscriptionAccess")}
               </p>
-              <p className="mt-1 text-sm font-semibold">{t(`settings.plan.${user.plan.toLowerCase()}`)}</p>
+              <p className="mt-1 text-sm font-semibold">{planLabel}</p>
             </div>
             <span className="rounded-full bg-[#00d9b5]/10 px-2.5 py-1 text-[9px] font-bold text-[#00d9b5]">
               {user.account_limit} {t(user.account_limit === 1 ? "settings.account" : "settings.accounts")}
@@ -586,17 +856,39 @@ export default function SettingsPageClient() {
 
           {isLoading ? (
             <div className="mt-4 h-32 animate-pulse rounded-2xl bg-[#091323]" />
-          ) : accountsData.accounts.length > 0 ? (
+          ) : loadError ? (
+            <div
+              role="alert"
+              className="mt-4 rounded-2xl border border-[#ff5263]/25 bg-[#ff5263]/5 px-4 py-6 text-center"
+            >
+              <AlertTriangle size={24} className="mx-auto text-[#ff9aa5]" />
+              <p className="mt-3 text-sm font-semibold">
+                {t("settingsPage.load.failedTitle")}
+              </p>
+              <p className="mt-1 text-xs leading-5 text-[#8294af]">
+                {loadError.message ?? t("settingsPage.error.loadAccounts")}
+              </p>
+              <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
+                {t("settingsPage.load.failedBody")}
+              </p>
+              <button
+                type="button"
+                onClick={() => void retryLoad()}
+                className="mx-auto mt-4 flex h-10 items-center justify-center gap-2 rounded-xl border border-[#1d2c45] bg-[#091323] px-5 text-sm font-semibold text-white"
+              >
+                <RefreshCw size={15} /> {t("settingsPage.load.retry")}
+              </button>
+            </div>
+          ) : accounts.length > 0 ? (
             <div className="mt-4 space-y-3">
-              {accountsData.accounts.map((account) => (
+              {accounts.map((account) => (
                 <button
                   key={account.id}
                   type="button"
-                  onClick={() => {
-                    setSelectedAccount(account);
-                    setShowDetailsModal(true);
-                  }}
-                  className="flex w-full items-center gap-3 rounded-2xl border border-[#1d2c45] bg-[#091323] p-3 text-left transition hover:border-[#00d9b5]/40"
+                  onClick={() =>
+                    switchModal({ kind: "details", accountId: account.id })
+                  }
+                  className="flex w-full items-center gap-3 rounded-2xl border border-[#1d2c45] bg-[#091323] p-3 text-start transition hover:border-[#00d9b5]/40"
                 >
                   <span
                     className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
@@ -623,17 +915,17 @@ export default function SettingsPageClient() {
                             : "bg-[#8294af]/10 text-[#8294af]"
                         }`}
                       >
-                        {account.connection_status}
+                        {statusLabel(account)}
                       </span>
                     </div>
                     <p className="mt-1 truncate text-[10px] text-[#8294af]">
                       {account.broker_name} · {account.server_name}
                     </p>
                     <p className="mt-1 text-[10px] text-[#8294af]">
-                      {account.masked_account_number} · {account.trading_mode}
+                      {account.masked_account_number} · {modeLabel(account.trading_mode)}
                     </p>
                   </div>
-                  <ChevronRight size={17} className="shrink-0 text-[#8294af]" />
+                  <ChevronRight size={17} className="shrink-0 text-[#8294af] rtl:rotate-180" />
                 </button>
               ))}
             </div>
@@ -641,20 +933,26 @@ export default function SettingsPageClient() {
             <div className="mt-4 rounded-2xl border border-dashed border-[#1d2c45] bg-[#091323] px-4 py-8 text-center">
               <Unplug size={26} className="mx-auto text-[#55657d]" />
               <p className="mt-3 text-sm font-semibold">{t("settings.noAccounts")}</p>
-              <p className="mt-1 text-xs text-[#8294af]">
-                {t("settings.addFirstAccount")}
-              </p>
+              {connectAvailable === true && (
+                <p className="mt-1 text-xs text-[#8294af]">
+                  {t("settings.addFirstAccount")}
+                </p>
+              )}
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={!canAddAccount}
-            onClick={() => setShowAddModal(true)}
-            className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-not-allowed disabled:bg-[#263650] disabled:text-[#8294af]"
-          >
-            <Plus size={17} /> {t("settings.addMt5")}
-          </button>
+          {connectAvailable === false ? (
+            <PilotConnectNotice className="mt-4" />
+          ) : (
+            <button
+              type="button"
+              disabled={!canAddAccount || connectAvailable !== true}
+              onClick={() => switchModal({ kind: "add" })}
+              className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-not-allowed disabled:bg-[#263650] disabled:text-[#8294af]"
+            >
+              <Plus size={17} /> {t("settings.addMt5")}
+            </button>
+          )}
           <p className="mt-2 text-center text-[10px] text-[#8294af]">
             {accountsData.used} / {user.account_limit} {t("settings.accountsUsed")}
           </p>
@@ -676,131 +974,166 @@ export default function SettingsPageClient() {
             icon={<Bot size={18} />}
             title={t("settings.automatedTrading")}
             subtitle={t("settings.automatedTradingSubtitle")}
-            enabled={settings.aiTradingEnabled}
+            enabled={anyAiEnabled}
+            disabled={isWorking || controlsDisabled}
+            statusText={
+              aiMixed
+                ? fill(t("settingsPage.ai.mixed"), {
+                    on: aiEnabledCount,
+                    total: accounts.length,
+                  })
+                : undefined
+            }
             onToggle={() =>
-              void setAutomatedTrading(!settings.aiTradingEnabled)
+              void (anyAiEnabled ? pauseAi() : requestEnableAi())
             }
           />
           <button
             type="button"
-            onClick={() => void setAutomatedTrading(false)}
-            disabled={!settings.aiTradingEnabled || isWorking}
+            onClick={() => void pauseAi()}
+            disabled={!anyAiEnabled || isWorking}
             className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ffad32]/30 bg-[#ffad32]/10 text-sm font-semibold text-[#ffad32] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Pause size={17} />
-            {settings.aiTradingEnabled ? t("settings.pauseAi") : t("settings.aiPaused")}
+            {anyAiEnabled ? t("settings.pauseAi") : t("settings.aiPaused")}
           </button>
+          {aiError && (
+            <div
+              role="alert"
+              className="mt-3 rounded-xl border border-[#ff5263]/25 bg-[#ff5263]/10 p-3 text-xs leading-5 text-[#ff9aa5]"
+            >
+              {aiError}
+            </div>
+          )}
 
-          <div className="mt-4 border-t border-[#1d2c45] pt-4">
-            <span className="text-xs font-semibold text-[#8294af]">
-              Runner process
-            </span>
-            <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
-              Starts or stops the actual AI trading process for an
-              account on this machine. Only works when this backend is
-              running locally with MT5 installed, not on the cloud
-              deployment. Each account below runs (or doesn&apos;t) fully
-              independently of the others.
-            </p>
-
-            {accountsData.accounts.length === 0 ? (
-              <p className="mt-3 text-[10px] text-[#8294af]">
-                Connect an MT5 account before starting a runner.
+          {isAdmin && (
+            <div className="mt-4 border-t border-[#1d2c45] pt-4">
+              <span className="text-xs font-semibold text-[#8294af]">
+                {t("settingsPage.runner.title")}
+              </span>
+              <p className="mt-1 text-[10px] leading-4 text-[#8294af]">
+                {t("settingsPage.runner.description")}
               </p>
-            ) : (
-              <div className="mt-3 space-y-3">
-                {accountsData.accounts.map((account) => {
-                  const status = runnerStatuses[account.id];
-                  const isWorkingThisAccount =
-                    workingRunnerAccountIds.has(account.id);
 
-                  return (
-                    <div
-                      key={account.id}
-                      className="rounded-xl border border-[#1d2c45] bg-[#091323] p-3"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="truncate text-xs font-semibold">
-                          {account.account_name}
-                        </span>
-                        <span
-                          className={`flex shrink-0 items-center gap-1.5 text-xs font-bold ${
-                            status?.running
-                              ? "text-[#00d9b5]"
-                              : "text-[#8294af]"
-                          }`}
-                        >
+              {runnerUnavailable ? (
+                <p className="mt-3 text-[10px] text-[#ffad32]">
+                  {t("settingsPage.runner.unavailable")}
+                </p>
+              ) : accounts.length === 0 ? (
+                <p className="mt-3 text-[10px] text-[#8294af]">
+                  {t("settingsPage.runner.noAccounts")}
+                </p>
+              ) : (
+                <div className="mt-3 space-y-3">
+                  {accounts.map((account) => {
+                    const status = runnerStatuses[account.id];
+                    const isWorkingThisAccount =
+                      workingRunnerAccountIds.has(account.id);
+
+                    return (
+                      <div
+                        key={account.id}
+                        className="rounded-xl border border-[#1d2c45] bg-[#091323] p-3"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="truncate text-xs font-semibold">
+                            {account.account_name}
+                          </span>
                           <span
-                            className={`h-1.5 w-1.5 rounded-full ${
+                            className={`flex shrink-0 items-center gap-1.5 text-xs font-bold ${
                               status?.running
-                                ? "bg-[#00d9b5]"
-                                : "bg-[#8294af]"
+                                ? "text-[#00d9b5]"
+                                : "text-[#8294af]"
                             }`}
-                          />
-                          {status?.running
-                            ? `RUNNING (PID ${status.pid})`
-                            : "STOPPED"}
-                        </span>
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                status?.running
+                                  ? "bg-[#00d9b5]"
+                                  : "bg-[#8294af]"
+                              }`}
+                            />
+                            {status?.running
+                              ? fill(t("settingsPage.runner.running"), {
+                                  pid: status.pid ?? "-",
+                                })
+                              : t("settingsPage.runner.stopped")}
+                          </span>
+                        </div>
+                        {status?.running ? (
+                          <button
+                            type="button"
+                            onClick={() => void stopRunner(account.id)}
+                            disabled={isWorkingThisAccount}
+                            className="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5c5c]/30 bg-[#ff5c5c]/10 text-sm font-semibold text-[#ff5c5c] disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <Square size={16} />
+                            {isWorkingThisAccount
+                              ? t("settingsPage.runner.stopping")
+                              : t("settingsPage.runner.stop")}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void startRunner(account.id)}
+                            disabled={isWorkingThisAccount}
+                            className="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#00d9b5]/30 bg-[#00d9b5]/10 text-sm font-semibold text-[#00d9b5] disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <Play size={16} />
+                            {isWorkingThisAccount
+                              ? t("settingsPage.runner.starting")
+                              : t("settingsPage.runner.start")}
+                          </button>
+                        )}
                       </div>
-                      {status?.running ? (
-                        <button
-                          type="button"
-                          onClick={() => void stopRunner(account.id)}
-                          disabled={isWorkingThisAccount}
-                          className="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5c5c]/30 bg-[#ff5c5c]/10 text-sm font-semibold text-[#ff5c5c] disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <Square size={16} />
-                          {isWorkingThisAccount ? "Stopping..." : "Stop Runner"}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void startRunner(account.id)}
-                          disabled={isWorkingThisAccount}
-                          className="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#00d9b5]/30 bg-[#00d9b5]/10 text-sm font-semibold text-[#00d9b5] disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <Play size={16} />
-                          {isWorkingThisAccount ? "Starting..." : "Run Runner"}
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         <section className="rounded-[22px] border border-[#1d2c45] bg-[#0c1628] p-4">
-          <div className="flex items-center gap-2">
-            <ShieldCheck size={19} className="text-[#4f8cff]" />
-            <h2 className="text-base font-bold">{t("settings.riskManagement")}</h2>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck size={19} className="text-[#4f8cff]" />
+              <h2 className="text-base font-bold">{t("settings.riskManagement")}</h2>
+            </div>
+            {isDirty && (
+              <span className="shrink-0 rounded-full border border-[#ffad32]/30 bg-[#ffad32]/10 px-2.5 py-1 text-[9px] font-bold text-[#ffad32]">
+                {t("settingsPage.unsaved")}
+              </span>
+            )}
           </div>
           <RangeSetting
             title={t("settings.riskPerTrade")}
             value={`${settings.riskPerTrade.toFixed(2)}%`}
-            min={0.25}
-            max={1}
-            step={0.25}
+            min={RISK_PER_TRADE_RANGE.min}
+            max={RISK_PER_TRADE_RANGE.max}
+            step={RISK_PER_TRADE_RANGE.step}
             numberValue={settings.riskPerTrade}
+            disabled={controlsDisabled}
             onChange={(value) => updateSetting("riskPerTrade", value)}
           />
           <RangeSetting
             title={t("settings.dailyLossLimit")}
             value={`${settings.dailyLossLimit.toFixed(1)}%`}
-            min={1}
-            max={10}
-            step={0.5}
+            min={DAILY_LOSS_RANGE.min}
+            max={DAILY_LOSS_RANGE.max}
+            step={DAILY_LOSS_RANGE.step}
             numberValue={settings.dailyLossLimit}
+            disabled={controlsDisabled}
             onChange={(value) => updateSetting("dailyLossLimit", value)}
           />
           <RangeSetting
             title={t("settings.maxOpenTrades")}
             value={String(settings.maximumOpenTrades)}
             min={1}
-            max={10}
+            max={MAXIMUM_OPEN_TRADES_PER_ACCOUNT}
             step={1}
             numberValue={settings.maximumOpenTrades}
+            disabled={controlsDisabled}
             onChange={(value) =>
               updateSetting(
                 "maximumOpenTrades",
@@ -812,36 +1145,11 @@ export default function SettingsPageClient() {
             {t("settings.concurrentTradeRule")}
           </p>
           <p className="mt-1 text-[10px] leading-5 text-[#4f8cff]">
-            {t("settings.riskLimitsEnforced")}
+            {t("settingsPage.riskLimitsNote")}
           </p>
           <p className="mt-1 text-[10px] leading-5 text-[#ffad32]">
             {t("settings.goldMinimumRule")}
           </p>
-        </section>
-
-        <section className="rounded-[22px] border border-[#1d2c45] bg-[#0c1628] p-4">
-          <div className="flex items-center gap-2">
-            <WalletCards size={19} className="text-[#00d9b5]" />
-            <h2 className="text-base font-bold">{t("settings.subscription")}</h2>
-          </div>
-          <div className="mt-4 rounded-2xl border border-[#00d9b5]/20 bg-[#00d9b5]/5 p-4">
-            <div className="flex items-start justify-between">
-              <div>
-                <p className="text-xs text-[#8294af]">{t("settings.currentPlan")}</p>
-                <p className="mt-1 text-lg font-bold">{t(`settings.plan.${user.plan.toLowerCase()}`)}</p>
-              </div>
-              <span className="rounded-full bg-[#00d9b5]/10 px-3 py-1 text-[10px] font-bold text-[#00d9b5]">
-                {t(`settings.status.${user.status.toLowerCase()}`)}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => navigateTo("/profile/subscription")}
-              className="mt-4 flex h-10 w-full items-center justify-center gap-1 border-t border-[#1d2c45] pt-4 text-xs font-semibold text-[#4f8cff]"
-            >
-              {t("settings.viewSubscription")} <ChevronRight size={14} />
-            </button>
-          </div>
         </section>
 
         <section className="overflow-hidden rounded-[22px] border border-[#1d2c45] bg-[#0c1628]">
@@ -866,15 +1174,23 @@ export default function SettingsPageClient() {
           />
         </section>
 
+        {saveError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[#ff5263]/25 bg-[#ff5263]/10 p-3 text-xs leading-5 text-[#ff9aa5]"
+          >
+            {saveError}
+          </div>
+        )}
         <button
           type="button"
-          onClick={saveSettings}
-          disabled={isWorking}
-          className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-wait disabled:opacity-60"
+          onClick={() => void saveSettings()}
+          disabled={isWorking || controlsDisabled}
+          className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {message ? (
+          {saveConfirmed ? (
             <>
-              <Check size={18} /> {message}
+              <Check size={18} /> {t("settings.savedSuccessfully")}
             </>
           ) : (
             <>
@@ -884,23 +1200,52 @@ export default function SettingsPageClient() {
         </button>
       </section>
 
-      {showAddModal && (
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none fixed inset-x-0 bottom-24 z-[90] flex justify-center px-4"
+      >
+        {toast && (
+          <div className="flex max-w-[480px] items-center gap-2 rounded-xl border border-[#00d9b5]/30 bg-[#0c1628] px-4 py-3 text-xs font-semibold leading-5 text-[#00d9b5] shadow-lg shadow-black/40">
+            <Check size={15} className="shrink-0" />
+            {toast}
+          </div>
+        )}
+      </div>
+
+      {activeModal?.kind === "add" && connectAvailable === true && (
         <Modal
-          title="Add MT5 Account"
-          subtitle={`Your ${getPlanLabel(user.plan)} plan allows up to ${user.account_limit} accounts.`}
-          onClose={() => {
-            setShowAddModal(false);
-            resetAddForm();
-          }}
+          title={t("settings.addMt5")}
+          subtitle={fill(t("settingsPage.add.subtitle"), {
+            plan: planLabel,
+            limit: user.account_limit,
+          })}
+          onClose={() => switchModal(null)}
+          errorMessage={modalError}
+          actions={
+            <button
+              type="submit"
+              form={ADD_FORM_ID}
+              disabled={isWorking}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-wait disabled:opacity-70"
+            >
+              {isWorking
+                ? t("settingsPage.add.connecting")
+                : t("settingsPage.add.submit")}
+            </button>
+          }
         >
-          <form onSubmit={handleAddAccount} className="space-y-4">
+          <form id={ADD_FORM_ID} onSubmit={handleAddAccount} className="space-y-4">
             <div>
-              <span className="text-xs font-semibold">Account type</span>
+              <span className="text-xs font-semibold">
+                {t("settingsPage.add.accountType")}
+              </span>
               <div className="mt-2 grid grid-cols-2 gap-2">
                 {(["DEMO", "LIVE"] as TradingMode[]).map((mode) => (
                   <button
                     key={mode}
                     type="button"
+                    aria-pressed={tradingMode === mode}
                     onClick={() => setTradingMode(mode)}
                     className={`h-11 rounded-xl border text-sm font-semibold ${
                       tradingMode === mode
@@ -908,174 +1253,444 @@ export default function SettingsPageClient() {
                         : "border-[#1d2c45] bg-[#091323] text-[#8294af]"
                     }`}
                   >
-                    {mode}
+                    {modeLabel(mode)}
                   </button>
                 ))}
               </div>
+              <p
+                className={`mt-2 text-[10px] leading-4 ${
+                  tradingMode === "LIVE" ? "text-[#ffad32]" : "text-[#8294af]"
+                }`}
+              >
+                {t("settingsPage.liveViewOnly")}
+              </p>
             </div>
 
             <TextField
-              label="Account name"
+              label={t("settingsPage.add.accountName")}
               value={accountName}
               onChange={setAccountName}
-              placeholder="Main Gold Account"
+              placeholder={t("settingsPage.add.accountNamePlaceholder")}
             />
             <TextField
-              label="Broker name"
+              label={t("settingsPage.add.brokerName")}
               value={brokerName}
               onChange={setBrokerName}
               placeholder="IC Markets"
             />
             <TextField
-              label="MT5 server"
+              label={t("settingsPage.add.server")}
               value={serverName}
               onChange={setServerName}
               placeholder="Broker-Demo"
               icon={<Server size={17} />}
             />
             <TextField
-              label="MT5 account number"
+              label={t("settingsPage.add.accountNumber")}
               value={accountNumber}
               onChange={(value) => setAccountNumber(value.replace(/\D/g, ""))}
-              placeholder="Enter login number"
+              placeholder={t("settingsPage.add.accountNumberPlaceholder")}
               inputMode="numeric"
               icon={<UserRound size={17} />}
             />
             <PasswordInput
-              label="Trading password"
+              label={t("settingsPage.add.tradingPassword")}
               value={accountPassword}
               onChange={setAccountPassword}
               visible={showPassword}
               onToggle={() => setShowPassword((current) => !current)}
             />
-
-            <button
-              type="submit"
-              disabled={isWorking}
-              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-wait disabled:opacity-70"
-            >
-              {isWorking ? "Connecting..." : "Connect and Save Account"}
-            </button>
           </form>
         </Modal>
       )}
 
-      {showDetailsModal && selectedAccount && (
+      {activeModal?.kind === "details" && modalAccount && (
         <Modal
-          title={selectedAccount.account_name}
-          subtitle={`${selectedAccount.broker_name} · ${selectedAccount.server_name}`}
-          onClose={() => setShowDetailsModal(false)}
-        >
-          <div className="grid grid-cols-2 gap-3">
-            <Detail label="Account" value={selectedAccount.masked_account_number} />
-            <Detail label="Mode" value={selectedAccount.trading_mode} />
-            <Detail label="Status" value={selectedAccount.connection_status} />
-            <Detail
-              label="Last connected"
-              value={
-                selectedAccount.last_connected_at
-                  ? new Date(selectedAccount.last_connected_at).toLocaleString()
-                  : "Never"
-              }
-            />
-            <Detail
-              label="Balance"
-              value={
-                selectedAccount.balance == null
-                  ? "Unavailable"
-                  : `${selectedAccount.balance.toFixed(2)} ${selectedAccount.currency ?? ""}`.trim()
-              }
-            />
-            <Detail
-              label="Equity"
-              value={
-                selectedAccount.equity == null
-                  ? "Unavailable"
-                  : `${selectedAccount.equity.toFixed(2)} ${selectedAccount.currency ?? ""}`.trim()
-              }
-            />
-            <Detail
-              label="Simultaneous AI trades"
-              value={`${selectedAccount.maximum_open_trades} / ${MAXIMUM_OPEN_TRADES_PER_ACCOUNT}`}
-            />
-            <Detail
-              label="Gold access"
-              value={
-                selectedAccount.currency !== "USD"
-                  ? "USD verification required"
-                  : selectedAccount.balance != null &&
-                      selectedAccount.equity != null &&
-                      selectedAccount.balance >= 200 &&
-                      selectedAccount.equity >= 200
-                    ? "Eligible"
-                    : "Blocked below $200"
-              }
-            />
-          </div>
-
-          <div className="mt-4 space-y-2">
-            {selectedAccount.connection_status === "CONNECTED" ? (
+          title={modalAccount.account_name}
+          subtitle={`${modalAccount.broker_name} · ${modalAccount.server_name}`}
+          onClose={() => switchModal(null)}
+          errorMessage={modalError}
+          actions={
+            <div className="space-y-2">
+              {modalAccount.connection_status === "CONNECTED" ? (
+                <button
+                  type="button"
+                  disabled={isWorking}
+                  onClick={() =>
+                    switchModal({
+                      kind: "disconnect",
+                      accountId: modalAccount.id,
+                    })
+                  }
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ffad32]/30 bg-[#ffad32]/10 text-sm font-semibold text-[#ffad32] disabled:opacity-60"
+                >
+                  <Unplug size={17} /> {t("settingsPage.disconnect.button")}
+                </button>
+              ) : connectAvailable === false ? (
+                <PilotConnectNotice
+                  body={t("settingsPage.pilot.reconnectBody")}
+                />
+              ) : (
+                <button
+                  type="button"
+                  disabled={connectAvailable !== true}
+                  onClick={() =>
+                    switchModal({
+                      kind: "reconnect",
+                      accountId: modalAccount.id,
+                    })
+                  }
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-not-allowed disabled:bg-[#263650] disabled:text-[#8294af]"
+                >
+                  <Link2 size={17} /> {t("settingsPage.reconnect.button")}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={isWorking}
-                onClick={() => void disconnectAccount(selectedAccount)}
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ffad32]/30 bg-[#ffad32]/10 text-sm font-semibold text-[#ffad32]"
+                onClick={() =>
+                  switchModal({ kind: "remove", accountId: modalAccount.id })
+                }
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5263]/30 bg-[#ff5263]/10 text-sm font-semibold text-[#ff5263] disabled:opacity-60"
               >
-                <Unplug size={17} /> Disconnect Account
+                <Trash2 size={17} /> {t("settingsPage.remove.button")}
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowDetailsModal(false);
-                  setShowReconnectModal(true);
-                }}
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f]"
-              >
-                <Link2 size={17} /> Reconnect Account
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={isWorking}
-              onClick={() => void removeAccount(selectedAccount)}
-              className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#ff5263]/30 bg-[#ff5263]/10 text-sm font-semibold text-[#ff5263]"
-            >
-              <Trash2 size={17} /> Remove Account
-            </button>
+            </div>
+          }
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <Detail
+              label={t("settingsPage.detail.account")}
+              value={modalAccount.masked_account_number}
+            />
+            <Detail
+              label={t("settingsPage.detail.mode")}
+              value={modeLabel(modalAccount.trading_mode)}
+            />
+            <Detail
+              label={t("settingsPage.detail.status")}
+              value={statusLabel(modalAccount)}
+            />
+            <Detail
+              label={t("settingsPage.detail.aiTrading")}
+              value={
+                modalAccount.trading_mode === "LIVE"
+                  ? t("settingsPage.detail.viewOnly")
+                  : modalAccount.ai_trading_enabled
+                    ? t("settingsPage.on")
+                    : t("settingsPage.off")
+              }
+            />
+            <Detail
+              label={t("settingsPage.detail.lastConnected")}
+              value={
+                modalAccount.last_connected_at
+                  ? new Date(modalAccount.last_connected_at).toLocaleString(locale)
+                  : t("settingsPage.detail.never")
+              }
+            />
+            <Detail
+              label={t("settingsPage.detail.balance")}
+              value={
+                modalAccount.balance == null
+                  ? t("settingsPage.detail.unavailable")
+                  : `${modalAccount.balance.toFixed(2)} ${modalAccount.currency ?? ""}`.trim()
+              }
+            />
+            <Detail
+              label={t("settingsPage.detail.equity")}
+              value={
+                modalAccount.equity == null
+                  ? t("settingsPage.detail.unavailable")
+                  : `${modalAccount.equity.toFixed(2)} ${modalAccount.currency ?? ""}`.trim()
+              }
+            />
+            <Detail
+              label={t("settingsPage.detail.maxTrades")}
+              value={`${modalAccount.maximum_open_trades} / ${MAXIMUM_OPEN_TRADES_PER_ACCOUNT}`}
+            />
+            <Detail
+              label={t("settingsPage.detail.goldAccess")}
+              value={
+                modalAccount.currency !== "USD"
+                  ? t("settingsPage.detail.goldUsdRequired")
+                  : modalAccount.balance != null &&
+                      modalAccount.equity != null &&
+                      modalAccount.balance >= 200 &&
+                      modalAccount.equity >= 200
+                    ? t("settingsPage.detail.goldEligible")
+                    : t("settingsPage.detail.goldBlocked")
+              }
+            />
           </div>
         </Modal>
       )}
 
-      {showReconnectModal && selectedAccount && (
+      {activeModal?.kind === "disconnect" && modalAccount && (
         <Modal
-          title="Reconnect MT5 Account"
-          subtitle="Enter the trading password. It will not be stored."
-          onClose={() => {
-            setReconnectPassword("");
-            setShowReconnectModal(false);
-          }}
-        >
-          <form onSubmit={handleReconnect} className="space-y-4">
-            <Detail label="Account" value={selectedAccount.masked_account_number} />
-            <PasswordInput
-              label="Trading password"
-              value={reconnectPassword}
-              onChange={setReconnectPassword}
-              visible={showReconnectPassword}
-              onToggle={() => setShowReconnectPassword((current) => !current)}
+          title={t("settingsPage.disconnect.title")}
+          subtitle={modalAccount.account_name}
+          onClose={() =>
+            switchModal({ kind: "details", accountId: modalAccount.id })
+          }
+          errorMessage={modalError}
+          actions={
+            <ConfirmActions
+              cancelLabel={t("settingsPage.cancel")}
+              onCancel={() =>
+                switchModal({ kind: "details", accountId: modalAccount.id })
+              }
+              confirmLabel={
+                isWorking
+                  ? t("settingsPage.working")
+                  : t("settingsPage.disconnect.confirm")
+              }
+              confirmTone="warning"
+              confirmDisabled={isWorking}
+              onConfirm={() => void disconnectAccount(modalAccount)}
             />
-            <button
-              type="submit"
-              disabled={isWorking}
-              className="flex h-12 w-full items-center justify-center rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-wait disabled:opacity-70"
+          }
+        >
+          <div className="space-y-3 text-xs leading-5 text-[#c5d0e0]">
+            <p>{t("settingsPage.disconnect.body")}</p>
+            {connectAvailable !== true && (
+              <p className="text-[#ffad32]">
+                {t("settingsPage.pilot.reconnectBody")}
+              </p>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {activeModal?.kind === "remove" && modalAccount && (
+        <Modal
+          title={t("settingsPage.remove.title")}
+          subtitle={modalAccount.account_name}
+          onClose={() =>
+            switchModal({ kind: "details", accountId: modalAccount.id })
+          }
+          errorMessage={modalError}
+          actions={
+            <ConfirmActions
+              cancelLabel={t("settingsPage.cancel")}
+              onCancel={() =>
+                switchModal({ kind: "details", accountId: modalAccount.id })
+              }
+              confirmLabel={
+                isWorking
+                  ? t("settingsPage.working")
+                  : t("settingsPage.remove.confirm")
+              }
+              confirmTone="danger"
+              confirmDisabled={
+                isWorking ||
+                modalAccount.ai_trading_enabled ||
+                removeConfirmText.trim() !== modalAccount.account_name.trim()
+              }
+              onConfirm={() => void removeAccount(modalAccount)}
+            />
+          }
+        >
+          <div className="space-y-4">
+            <div className="flex items-start gap-2 rounded-xl border border-[#ff5263]/25 bg-[#ff5263]/5 p-3">
+              <AlertTriangle size={17} className="mt-0.5 shrink-0 text-[#ff5263]" />
+              <p className="text-xs leading-5 text-[#ff9aa5]">
+                {t("settingsPage.remove.warning")}
+              </p>
+            </div>
+            {modalAccount.ai_trading_enabled ? (
+              <p className="rounded-xl border border-[#ffad32]/30 bg-[#ffad32]/10 p-3 text-xs leading-5 text-[#ffad32]">
+                {t("settingsPage.remove.aiBlocked")}
+              </p>
+            ) : (
+              <label className="block">
+                <span className="text-xs font-semibold">
+                  {t("settingsPage.remove.typeToConfirm")}{" "}
+                  <span dir="auto" className="font-bold text-white">
+                    {modalAccount.account_name}
+                  </span>
+                </span>
+                <input
+                  value={removeConfirmText}
+                  onChange={(event) => setRemoveConfirmText(event.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  dir="auto"
+                  className="mt-2 h-12 w-full rounded-xl border border-[#1d2c45] bg-[#091323] px-4 text-sm text-white outline-none focus:border-[#ff5263]/60"
+                />
+              </label>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {activeModal?.kind === "reconnect" &&
+        modalAccount &&
+        connectAvailable === true && (
+          <Modal
+            title={t("settingsPage.reconnect.title")}
+            subtitle={t("settingsPage.reconnect.subtitle")}
+            onClose={() =>
+              switchModal({ kind: "details", accountId: modalAccount.id })
+            }
+            errorMessage={modalError}
+            actions={
+              <button
+                type="submit"
+                form={RECONNECT_FORM_ID}
+                disabled={isWorking}
+                className="flex h-12 w-full items-center justify-center rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f] disabled:cursor-wait disabled:opacity-70"
+              >
+                {isWorking
+                  ? t("settingsPage.reconnect.reconnecting")
+                  : t("settingsPage.reconnect.button")}
+              </button>
+            }
+          >
+            <form
+              id={RECONNECT_FORM_ID}
+              onSubmit={handleReconnect}
+              className="space-y-4"
             >
-              {isWorking ? "Reconnecting..." : "Reconnect Account"}
-            </button>
-          </form>
+              <Detail
+                label={t("settingsPage.detail.account")}
+                value={modalAccount.masked_account_number}
+              />
+              <PasswordInput
+                label={t("settingsPage.add.tradingPassword")}
+                value={reconnectPassword}
+                onChange={setReconnectPassword}
+                visible={showReconnectPassword}
+                onToggle={() => setShowReconnectPassword((current) => !current)}
+              />
+            </form>
+          </Modal>
+        )}
+
+      {activeModal?.kind === "enableAi" && (
+        <Modal
+          title={t("settingsPage.enable.title")}
+          subtitle={t("settingsPage.enable.subtitle")}
+          onClose={() => switchModal(null)}
+          errorMessage={modalError}
+          actions={
+            <ConfirmActions
+              cancelLabel={t("settingsPage.cancel")}
+              onCancel={() => switchModal(null)}
+              confirmLabel={
+                isWorking
+                  ? t("settingsPage.working")
+                  : t("settingsPage.enable.confirm")
+              }
+              confirmTone="primary"
+              confirmDisabled={isWorking}
+              onConfirm={() => void confirmEnableAi()}
+            />
+          }
+        >
+          <div className="space-y-4">
+            <div className="flex items-start gap-2 rounded-xl border border-[#ffad32]/30 bg-[#ffad32]/10 p-3">
+              <AlertTriangle size={17} className="mt-0.5 shrink-0 text-[#ffad32]" />
+              <div className="space-y-1 text-xs leading-5 text-[#ffd59a]">
+                <p className="font-semibold">{t("settingsPage.enable.honest")}</p>
+                <p>{t("settingsPage.enable.noGuarantee")}</p>
+                <p>{t("settingsPage.enable.workerNote")}</p>
+              </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-semibold">
+                {t("settingsPage.enable.accountsHeading")}
+              </p>
+              <ul className="mt-2 space-y-2">
+                {activeModal.demoAccounts.map((account) => (
+                  <li
+                    key={account.id}
+                    className="rounded-xl border border-[#1d2c45] bg-[#091323] p-3"
+                  >
+                    <p className="truncate text-sm font-semibold">
+                      {account.account_name}
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-[#8294af]">
+                      {account.masked_account_number} ·{" "}
+                      {modeLabel(account.trading_mode)}
+                    </p>
+                    <dl className="mt-2 grid grid-cols-3 gap-2 text-[10px]">
+                      <div>
+                        <dt className="text-[#8294af]">
+                          {t("settingsPage.enable.riskPerTrade")}
+                        </dt>
+                        <dd className="mt-0.5 font-bold text-white">
+                          {account.risk_per_trade_percent.toFixed(2)}%
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[#8294af]">
+                          {t("settingsPage.enable.dailyLoss")}
+                        </dt>
+                        <dd className="mt-0.5 font-bold text-white">
+                          {account.maximum_daily_loss_percent.toFixed(1)}%
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[#8294af]">
+                          {t("settingsPage.enable.maxTrades")}
+                        </dt>
+                        <dd className="mt-0.5 font-bold text-white">
+                          {account.maximum_open_trades}
+                        </dd>
+                      </div>
+                    </dl>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {activeModal.skippedLiveAccounts.length > 0 && (
+              <p className="text-[10px] leading-4 text-[#8294af]">
+                {t("settingsPage.enable.liveSkipped")}{" "}
+                {activeModal.skippedLiveAccounts
+                  .map((account) => account.account_name)
+                  .join(", ")}
+              </p>
+            )}
+
+            {isDirty && (
+              <p className="text-[10px] leading-4 text-[#ffad32]">
+                {t("settingsPage.enable.unsavedNote")}
+              </p>
+            )}
+          </div>
         </Modal>
       )}
     </>
+  );
+}
+
+function PilotConnectNotice({
+  body,
+  className = "",
+}: {
+  body?: string;
+  className?: string;
+}) {
+  const { t } = useLocalization();
+
+  return (
+    <div
+      className={`rounded-2xl border border-[#4f8cff]/25 bg-[#4f8cff]/5 p-4 ${className}`}
+    >
+      <p className="text-sm font-semibold">{t("settingsPage.pilot.title")}</p>
+      <p className="mt-1 text-xs leading-5 text-[#8294af]">
+        {body ?? t("settingsPage.pilot.body")}
+      </p>
+      <a
+        href={SUPPORT_PATH}
+        className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#4f8cff]/30 bg-[#4f8cff]/10 text-sm font-semibold text-[#8fb5ff]"
+      >
+        <LifeBuoy size={16} /> {t("settingsPage.pilot.contact")}
+      </a>
+    </div>
   );
 }
 
@@ -1084,14 +1699,21 @@ function SettingToggle({
   title,
   subtitle,
   enabled,
+  disabled = false,
+  statusText,
   onToggle,
 }: {
   icon: ReactNode;
   title: string;
   subtitle: string;
   enabled: boolean;
+  disabled?: boolean;
+  statusText?: string;
   onToggle: () => void;
 }) {
+  const titleId = useId();
+  const subtitleId = useId();
+
   return (
     <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-[#091323] p-3">
       <div className="flex items-center gap-3">
@@ -1099,15 +1721,28 @@ function SettingToggle({
           {icon}
         </span>
         <div>
-          <p className="text-sm font-semibold">{title}</p>
-          <p className="mt-0.5 text-[10px] leading-4 text-[#8294af]">{subtitle}</p>
+          <p id={titleId} className="text-sm font-semibold">
+            {title}
+          </p>
+          <p id={subtitleId} className="mt-0.5 text-[10px] leading-4 text-[#8294af]">
+            {subtitle}
+          </p>
+          {statusText && (
+            <span className="mt-1.5 inline-block rounded-full border border-[#ffad32]/30 bg-[#ffad32]/10 px-2 py-0.5 text-[9px] font-bold text-[#ffad32]">
+              {statusText}
+            </span>
+          )}
         </div>
       </div>
       <button
         type="button"
-        aria-pressed={enabled}
+        role="switch"
+        aria-checked={enabled}
+        aria-labelledby={titleId}
+        aria-describedby={subtitleId}
+        disabled={disabled}
         onClick={onToggle}
-        className={`relative h-7 w-12 shrink-0 rounded-full ${
+        className={`relative h-7 w-12 shrink-0 rounded-full disabled:cursor-not-allowed disabled:opacity-50 ${
           enabled ? "bg-[#00d9b5]" : "bg-[#263650]"
         }`}
       >
@@ -1128,6 +1763,7 @@ function RangeSetting({
   max,
   step,
   numberValue,
+  disabled = false,
   onChange,
 }: {
   title: string;
@@ -1136,10 +1772,15 @@ function RangeSetting({
   max: number;
   step: number;
   numberValue: number;
+  disabled?: boolean;
   onChange: (value: number) => void;
 }) {
   return (
-    <label className="mt-3 block rounded-2xl bg-[#091323] p-3">
+    <label
+      className={`mt-3 block rounded-2xl bg-[#091323] p-3 ${
+        disabled ? "opacity-60" : ""
+      }`}
+    >
       <div className="flex items-center justify-between">
         <span className="text-sm font-semibold">{title}</span>
         <span className="text-sm font-bold text-[#4f8cff]">{value}</span>
@@ -1150,8 +1791,9 @@ function RangeSetting({
         max={max}
         step={step}
         value={numberValue}
+        disabled={disabled}
         onChange={(event) => onChange(Number(event.target.value))}
-        className="mt-4 w-full accent-[#4f8cff]"
+        className="mt-4 w-full accent-[#4f8cff] disabled:cursor-not-allowed"
       />
     </label>
   );
@@ -1180,8 +1822,50 @@ function AccountButton({
         {icon}
         <span className="text-sm font-semibold">{label}</span>
       </div>
-      <ChevronRight size={17} />
+      <ChevronRight size={17} className="rtl:rotate-180" />
     </button>
+  );
+}
+
+function ConfirmActions({
+  cancelLabel,
+  onCancel,
+  confirmLabel,
+  confirmTone,
+  confirmDisabled,
+  onConfirm,
+}: {
+  cancelLabel: string;
+  onCancel: () => void;
+  confirmLabel: string;
+  confirmTone: "primary" | "warning" | "danger";
+  confirmDisabled: boolean;
+  onConfirm: () => void;
+}) {
+  const toneClass = {
+    primary: "bg-[#00d9b5] text-[#04120f]",
+    warning: "border border-[#ffad32]/40 bg-[#ffad32]/15 text-[#ffad32]",
+    danger: "border border-[#ff5263]/40 bg-[#ff5263]/15 text-[#ff5263]",
+  }[confirmTone];
+
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      <button
+        type="button"
+        onClick={onCancel}
+        className="flex h-11 items-center justify-center rounded-xl border border-[#1d2c45] bg-[#091323] text-sm font-semibold text-[#c5d0e0]"
+      >
+        {cancelLabel}
+      </button>
+      <button
+        type="button"
+        disabled={confirmDisabled}
+        onClick={onConfirm}
+        className={`flex h-11 items-center justify-center rounded-xl text-sm font-bold disabled:cursor-not-allowed disabled:opacity-50 ${toneClass}`}
+      >
+        {confirmLabel}
+      </button>
+    </div>
   );
 }
 
@@ -1189,31 +1873,78 @@ function Modal({
   title,
   subtitle,
   onClose,
+  errorMessage,
+  actions,
   children,
 }: {
   title: string;
   subtitle: string;
   onClose: () => void;
+  errorMessage?: string;
+  actions?: ReactNode;
   children: ReactNode;
 }) {
+  const { t } = useLocalization();
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    panelRef.current?.focus();
+    return () => previouslyFocused?.focus();
+  }, []);
+
   return (
     <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4">
-      <div className="max-h-[92vh] w-full max-w-[500px] overflow-y-auto rounded-t-[28px] border border-[#1d2c45] bg-[#0c1628] p-5 text-white sm:rounded-[28px]">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="max-h-[92vh] w-full max-w-[500px] overflow-y-auto rounded-t-[28px] border border-[#1d2c45] bg-[#0c1628] p-5 text-white outline-none sm:rounded-[28px]"
+      >
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-xl font-bold">{title}</h2>
+          <div className="min-w-0">
+            <h2 id={titleId} className="break-words text-xl font-bold">
+              {title}
+            </h2>
             <p className="mt-1 text-xs leading-5 text-[#8294af]">{subtitle}</p>
           </div>
           <button
             type="button"
-            aria-label="Close modal"
+            aria-label={t("settingsPage.closeDialog")}
             onClick={onClose}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#091323] text-[#8294af]"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#091323] text-[#8294af]"
           >
             <X size={18} />
           </button>
         </div>
         <div className="mt-5">{children}</div>
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mt-4 rounded-xl border border-[#ff5263]/25 bg-[#ff5263]/10 p-3 text-xs leading-5 text-[#ff9aa5]"
+          >
+            {errorMessage}
+          </div>
+        )}
+        {actions && <div className="mt-4">{actions}</div>}
       </div>
     </div>
   );
@@ -1271,6 +2002,8 @@ function PasswordInput({
   visible: boolean;
   onToggle: () => void;
 }) {
+  const { t } = useLocalization();
+
   return (
     <label className="block">
       <span className="text-xs font-semibold">{label}</span>
@@ -1289,7 +2022,11 @@ function PasswordInput({
         />
         <button
           type="button"
-          aria-label={visible ? "Hide password" : "Show password"}
+          aria-label={
+            visible
+              ? t("settingsPage.hidePassword")
+              : t("settingsPage.showPassword")
+          }
           onClick={onToggle}
           className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#8294af]"
         >

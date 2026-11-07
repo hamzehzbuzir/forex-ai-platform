@@ -1,9 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronRight, Link2, Server, ShieldCheck, Unplug } from "lucide-react";
+import {
+  ChevronRight,
+  LifeBuoy,
+  Link2,
+  Server,
+  ShieldCheck,
+  Unplug,
+} from "lucide-react";
 
 import ProfilePageHeader from "@/components/profile/ProfilePageHeader";
+import { useLocalization } from "@/components/providers/localization-provider";
 import { navigateTo } from "@/lib/hard-navigation";
 import {
   ForexApiError,
@@ -11,7 +19,17 @@ import {
   type MT5AccountListResponse,
 } from "@/lib/forex-api";
 
+// GET /health. A backend without mt5_connect_available is treated as
+// "not available" so the app never sends users to a form that cannot work.
+type HealthStatus = {
+  mt5_connect_available?: boolean;
+};
+
 export default function Mt5AccountsPageClient() {
+  const { t } = useLocalization();
+  const [connectAvailable, setConnectAvailable] = useState<boolean | null>(
+    null,
+  );
   const [data, setData] = useState<MT5AccountListResponse>({
     accounts: [],
     used: 0,
@@ -38,6 +56,21 @@ export default function Mt5AccountsPageClient() {
   useEffect(() => {
     void loadAccounts();
   }, [loadAccounts]);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest<HealthStatus>("/health")
+      .then((health) => {
+        if (!cancelled) setConnectAvailable(health.mt5_connect_available === true);
+      })
+      .catch(() => {
+        if (!cancelled) setConnectAvailable(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const connectedCount = useMemo(
     () =>
@@ -69,10 +102,21 @@ export default function Mt5AccountsPageClient() {
         ) : data.accounts.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[#1d2c45] bg-[#091323] px-4 py-10 text-center">
             <Unplug size={28} className="mx-auto text-[#55657d]" />
-            <p className="mt-3 text-sm font-semibold">No MT5 accounts</p>
-            <p className="mt-1 text-xs text-[#8294af]">
-              Add an existing broker account from Settings.
-            </p>
+            <p className="mt-3 text-sm font-semibold">{t("settings.noAccounts")}</p>
+            {connectAvailable === false ? (
+              <>
+                <p className="mt-2 text-xs font-semibold text-white">
+                  {t("settingsPage.pilot.title")}
+                </p>
+                <p className="mt-1 text-xs leading-5 text-[#8294af]">
+                  {t("settingsPage.pilot.body")}
+                </p>
+              </>
+            ) : (
+              <p className="mt-1 text-xs text-[#8294af]">
+                Add an existing broker account from Settings.
+              </p>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
@@ -128,13 +172,24 @@ export default function Mt5AccountsPageClient() {
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => navigateTo("/settings")}
-          className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f]"
-        >
-          <Server size={17} /> Manage MT5 Accounts
-        </button>
+        {connectAvailable === false && data.accounts.length === 0 && !isLoading ? (
+          // Settings cannot add an account while the connector is off, so
+          // point to support instead of to a form that would fail.
+          <a
+            href="/profile/support"
+            className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#4f8cff]/30 bg-[#4f8cff]/10 text-sm font-semibold text-[#8fb5ff]"
+          >
+            <LifeBuoy size={17} /> {t("settingsPage.pilot.contact")}
+          </a>
+        ) : (
+          <button
+            type="button"
+            onClick={() => navigateTo("/settings")}
+            className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#00d9b5] text-sm font-bold text-[#04120f]"
+          >
+            <Server size={17} /> Manage MT5 Accounts
+          </button>
+        )}
         <p className="mt-2 text-center text-[10px] text-[#8294af]">
           {data.used} of {data.limit} accounts used
         </p>
