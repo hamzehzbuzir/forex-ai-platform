@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertTriangle, Filter, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useLocalization } from "@/components/providers/localization-provider";
 import { useSelectedAccount } from "@/components/providers/selected-account-provider";
@@ -40,29 +40,48 @@ export default function SignalEvaluationsClient() {
   const { selectedAccount } = useSelectedAccount();
   const { t, direction } = useLocalization();
   const [data, setData] = useState<SignalEvaluationsResponse | null>(null);
-  const [error, setError] = useState("");
+  // null means no error; an empty string means the request failed without a
+  // usable message, so the translated fallback is shown at render time.
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [outcomeFilter, setOutcomeFilter] = useState<SignalOutcome | "ALL">("ALL");
 
+  // Depend on the id, not the account object: the provider rebuilds that
+  // object on every account sync, which would refetch 200 rows each time.
+  const accountId = selectedAccount?.id ?? null;
+  const requestIdRef = useRef(0);
+
   const load = useCallback(async () => {
-    if (!selectedAccount) return;
+    if (!accountId) return;
+    const requestId = ++requestIdRef.current;
     setLoading(true);
-    setError("");
+    setError(null);
     try {
-      setData(await getSignalEvaluations(selectedAccount.id, 200));
+      const response = await getSignalEvaluations(accountId, 200);
+      // A newer request (another account, or a later refresh) owns the page.
+      if (requestId !== requestIdRef.current) return;
+      setData(response);
     } catch (loadError) {
-      setError(
-        loadError instanceof Error
-          ? loadError.message
-          : t("diag.loadFailed"),
-      );
+      if (requestId !== requestIdRef.current) return;
+      setError(loadError instanceof Error ? loadError.message : "");
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
-  }, [selectedAccount, t]);
+  }, [accountId]);
 
   useEffect(() => {
+    // Never show the previous account's signals under a new account.
+    setData(null);
+    setError(null);
+    setLoading(false);
     void load();
+
+    return () => {
+      // Any response still in flight belongs to the previous account.
+      requestIdRef.current += 1;
+    };
   }, [load]);
 
   if (!selectedAccount) {
@@ -99,10 +118,10 @@ export default function SignalEvaluationsClient() {
         </button>
       </header>
 
-      {error ? (
+      {error !== null ? (
         <p className="mt-4 flex items-start gap-2 rounded-lg bg-rose-500/10 p-3 text-xs text-rose-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          {error}
+          {error || t("diag.loadFailed")}
         </p>
       ) : null}
 
