@@ -10,7 +10,10 @@ import {
 } from "react";
 
 import { useAuth } from "@/lib/auth-context";
-import { connectRealtimeStream } from "@/lib/realtime";
+import {
+  connectRealtimeStream,
+  dispatchRealtimeResync,
+} from "@/lib/realtime";
 
 type RealtimeStatus =
   | "offline"
@@ -39,9 +42,14 @@ export function RealtimeProvider({
     let reconnectDelay = 1_000;
     let reconnectTimer: number | undefined;
     let controller: AbortController | null = null;
+    // Set whenever a stream attempt ends or cannot start. The backend takes
+    // a fresh baseline on every connection and reports nothing about what
+    // changed during the gap, so the next 'ready' tells every page to reload.
+    let missedUpdates = false;
 
     const connect = async () => {
       if (!active || !navigator.onLine) {
+        missedUpdates = true;
         setStatus("offline");
         return;
       }
@@ -59,9 +67,16 @@ export function RealtimeProvider({
         await connectRealtimeStream(
           attemptController.signal,
           {
-            onConnected: () => {
+            onReady: () => {
+              // Reset the backoff only once the server has sent 'ready'. A
+              // stream that returns 200 and then dies at once keeps backing
+              // off instead of retrying every second.
               reconnectDelay = 1_000;
               setStatus("live");
+              if (missedUpdates) {
+                missedUpdates = false;
+                dispatchRealtimeResync();
+              }
             },
             onDisconnected: () => {
               if (active && !attemptController.signal.aborted) {
@@ -75,6 +90,8 @@ export function RealtimeProvider({
           setStatus("connecting");
         }
       }
+
+      missedUpdates = true;
 
       if (!active || attemptController.signal.aborted) return;
 
@@ -95,11 +112,13 @@ export function RealtimeProvider({
       }
       // The network just returned; don't serve out a long backoff.
       reconnectDelay = 1_000;
+      missedUpdates = true;
       controller?.abort();
       void connect();
     };
 
     const handleOffline = () => {
+      missedUpdates = true;
       controller?.abort();
       setStatus("offline");
     };

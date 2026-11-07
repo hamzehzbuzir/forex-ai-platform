@@ -15,6 +15,11 @@ import {
   resolveLocale,
 } from "@/lib/localization";
 
+import {
+  LANGUAGE_STORAGE_KEY,
+  safeGet,
+  safeSet,
+} from "@/lib/forex-api";
 import { translate } from "@/lib/translations";
 
 type Direction = "rtl" | "ltr";
@@ -44,7 +49,7 @@ export function LocalizationProvider({
 
   useEffect(() => {
     const savedLanguage =
-      localStorage.getItem("forex-ai-language") ||
+      safeGet(LANGUAGE_STORAGE_KEY) ||
       AUTO_LOCALE;
 
     setLanguagePreferenceState(savedLanguage);
@@ -91,8 +96,8 @@ export function LocalizationProvider({
       const value =
         language || AUTO_LOCALE;
 
-      localStorage.setItem(
-        "forex-ai-language",
+      safeSet(
+        LANGUAGE_STORAGE_KEY,
         value
       );
 

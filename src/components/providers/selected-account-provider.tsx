@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -14,10 +15,17 @@ import { useAuth } from "@/lib/auth-context";
 import {
   ForexApiError,
   apiRequest,
+  safeGet,
+  safeRemove,
+  safeSet,
   type MT5Account,
   type MT5AccountListResponse,
 } from "@/lib/forex-api";
 import { subscribeToRealtime } from "@/lib/realtime";
+
+// The runner touches the account row on every sync, so 'accounts' events can
+// arrive in bursts. One reload per window is enough.
+const REALTIME_REFRESH_INTERVAL_MS = 5_000;
 
 type SelectedAccountContextValue = {
   accounts: MT5Account[];
@@ -47,6 +55,9 @@ export function SelectedAccountProvider({
   children: ReactNode;
 }) {
   const { user, isAuthenticated } = useAuth();
+  // Keyed on the id, not the user object, so a token refresh or a profile
+  // save does not trigger a full reload of the accounts.
+  const userId = user?.id ?? null;
 
   const [accounts, setAccounts] = useState<MT5Account[]>([]);
   const [selectedAccountId, setSelectedAccountId] =
@@ -58,9 +69,15 @@ export function SelectedAccountProvider({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
+  // Only the latest request may write state, so a slow response never
+  // overwrites a newer one (or lands after a sign-out).
+  const requestIdRef = useRef(0);
+  // Which user the accounts in state belong to.
+  const accountsOwnerRef = useRef<string | null>(null);
+
   const selectAccount = useCallback(
     (accountId: string) => {
-      if (!user) return;
+      if (!userId) return;
 
       const exists = accounts.some(
         (account) => account.id === accountId,
@@ -70,16 +87,16 @@ export function SelectedAccountProvider({
 
       setSelectedAccountId(accountId);
 
-      window.localStorage.setItem(
-        storageKey(user.id),
-        accountId,
-      );
+      safeSet(storageKey(userId), accountId);
     },
-    [accounts, user],
+    [accounts, userId],
   );
 
   const refreshAccounts = useCallback(async (silent = false) => {
-    if (!user || !isAuthenticated) {
+    const requestId = ++requestIdRef.current;
+
+    if (!userId || !isAuthenticated) {
+      accountsOwnerRef.current = null;
       setAccounts([]);
       setSelectedAccountId(null);
       setUsed(0);
@@ -89,10 +106,20 @@ export function SelectedAccountProvider({
       return;
     }
 
+    if (accountsOwnerRef.current !== userId) {
+      // A different user signed in: never show the previous user's
+      // accounts, not even while this load runs or after it fails.
+      accountsOwnerRef.current = userId;
+      setAccounts([]);
+      setSelectedAccountId(null);
+      setUsed(0);
+      setLimit(0);
+    }
+
     if (!silent) {
       setIsLoading(true);
+      setErrorMessage("");
     }
-    setErrorMessage("");
 
     try {
       const data =
@@ -100,13 +127,14 @@ export function SelectedAccountProvider({
           "/mt5-accounts",
         );
 
+      if (requestId !== requestIdRef.current) return;
+
+      setErrorMessage("");
       setAccounts(data.accounts);
       setUsed(data.used);
       setLimit(data.limit);
 
-      const savedId = window.localStorage.getItem(
-        storageKey(user.id),
-      );
+      const savedId = safeGet(storageKey(userId));
 
       const savedStillExists =
         savedId &&
@@ -133,42 +161,68 @@ export function SelectedAccountProvider({
       setSelectedAccountId(nextId);
 
       if (nextId) {
-        window.localStorage.setItem(
-          storageKey(user.id),
-          nextId,
-        );
+        safeSet(storageKey(userId), nextId);
       } else {
-        window.localStorage.removeItem(
-          storageKey(user.id),
-        );
+        safeRemove(storageKey(userId));
       }
     } catch (error) {
+      if (requestId !== requestIdRef.current) return;
+
+      // The accounts already on screen stay; the error is reported next to
+      // them instead of replacing them with an empty list.
       setErrorMessage(
         error instanceof ForexApiError
           ? error.message
           : "Could not load MT5 accounts.",
       );
     } finally {
-      if (!silent) {
+      // The latest request always ends the loading state, even when a silent
+      // refresh replaced a visible one that was still running.
+      if (requestId === requestIdRef.current) {
         setIsLoading(false);
       }
     }
-  }, [isAuthenticated, user]);
+  }, [isAuthenticated, userId]);
 
   useEffect(() => {
     void refreshAccounts();
 
-    return subscribeToRealtime(
-      ["accounts"],
-      () => void refreshAccounts(true),
-    );
+    let lastRealtimeRefresh = Date.now();
+    let trailingTimer: number | undefined;
+
+    const runRealtimeRefresh = () => {
+      trailingTimer = undefined;
+      lastRealtimeRefresh = Date.now();
+      void refreshAccounts(true);
+    };
+
+    const unsubscribe = subscribeToRealtime(["accounts"], () => {
+      // A reload is already queued and will pick this change up too.
+      if (trailingTimer !== undefined) return;
+
+      const wait =
+        REALTIME_REFRESH_INTERVAL_MS - (Date.now() - lastRealtimeRefresh);
+
+      if (wait <= 0) {
+        runRealtimeRefresh();
+      } else {
+        trailingTimer = window.setTimeout(runRealtimeRefresh, wait);
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      if (trailingTimer !== undefined) {
+        window.clearTimeout(trailingTimer);
+      }
+    };
   }, [refreshAccounts]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!userId) return;
 
     const handleStorage = (event: StorageEvent) => {
-      if (event.key !== storageKey(user.id)) {
+      if (event.key !== storageKey(userId)) {
         return;
       }
 
@@ -195,7 +249,7 @@ export function SelectedAccountProvider({
         handleStorage,
       );
     };
-  }, [accounts, user]);
+  }, [accounts, userId]);
 
   const selectedAccount = useMemo(
     () =>
