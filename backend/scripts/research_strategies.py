@@ -1,0 +1,219 @@
+"""Strategies with published, long-running evidence, pre-registered before
+any run on our data (2026-11-07). Each class fixes its rules from the
+original source; nothing here is tuned on the results.
+
+Research log (every variant ever run counts toward the multiple-testing
+pool; do not delete entries that failed):
+  R1 connors_rsi2            Connors & Alvarez, "Short Term Trading
+                             Strategies That Work" (2008): RSI(2) pullback
+                             in the direction of the 200-day trend.
+  R2 rsi10_pullback_stop3    Rayner's RSI(10) pullback (both sides) with a
+                             3 x ATR hard stop: the one change needed to make
+                             the video's no-stop rule tradeable.
+  R3 turtle_s1               Curtis Faith, "Way of the Turtle": System 1,
+                             20-day breakout, 2N stop, 10-day exit.
+  R4 london_breakout         The classic Asian-range breakout at the London
+                             open (widely published; e.g. Kathy Lien, "Day
+                             Trading and Swing Trading the Currency Market").
+  R6 rsi10_pullback_stop3_h4  R2 unchanged on H4.
+  R5 tsmom_monthly           Moskowitz, Ooi & Pedersen (2012) "Time series
+                             momentum": hold the sign of the 12-month return,
+                             re-decided monthly.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from video_strategy_lab import Order, Strategy
+from video_strategies import Precomputed, Rayner_RSIPullback_8889, atr, rsi, sma
+
+
+class ConnorsRSI2(Precomputed):
+    """R1. Daily. Long: close > SMA200 and RSI(2) < 10 -> buy next open; exit
+    at the next open after a close above SMA(5). Short mirror: close < SMA200
+    and RSI(2) > 90, exit after a close below SMA(5). No stop in the
+    original; results in ATR(20) units (nominal stop never executed)."""
+
+    name = "r1_connors_rsi2"
+    timeframe = "D1"
+    source = "Connors & Alvarez 2008"
+    warmup = 260
+
+    def build(self, bars):
+        c = bars["close"]
+        r = rsi(c, 2).to_numpy()
+        m200 = sma(c, 200).to_numpy()
+        self._m5 = sma(c, 5).to_numpy()
+        a = atr(bars, 20).to_numpy()
+        self._c = cc = c.to_numpy()
+        out = [None] * len(bars)
+        for i in range(200, len(bars)):
+            if cc[i] > m200[i] and r[i] < 10:
+                out[i] = Order(1, cc[i] - a[i], None, intrabar_stop=False)
+            elif cc[i] < m200[i] and r[i] > 90:
+                out[i] = Order(-1, cc[i] + a[i], None, intrabar_stop=False)
+        return out
+
+    def manage(self, bars, j, trade, state):
+        if trade.direction > 0 and self._c[j] > self._m5[j]:
+            return "exit"
+        if trade.direction < 0 and self._c[j] < self._m5[j]:
+            return "exit"
+        return None
+
+
+class RSI10PullbackStop3(Rayner_RSIPullback_8889):
+    """R2. Rayner's RSI(10)<30 / >70 pullback, both sides, exit RSI back
+    past 40/60 or 10 days, plus a hard intrabar stop 3 x ATR(20) from the
+    signal close. R = that 3 ATR risk."""
+
+    name = "r2_rsi10_pullback_stop3"
+    LONG_ONLY = False
+
+    def build(self, bars):
+        out = super().build(bars)
+        a = atr(bars, 20).to_numpy()
+        c = bars["close"].to_numpy()
+        for i, o in enumerate(out):
+            if o is not None:
+                out[i] = Order(o.direction, c[i] - o.direction * 3 * a[i], None, intrabar_stop=True)
+        return out
+
+
+class TurtleS1(Precomputed):
+    """R3. Daily. Long when the close breaks above the highest high of the
+    previous 20 days (enter next open); short on a close below the lowest
+    low of 20 days. Stop 2N (N = ATR(20)) from the signal close. Exit at the
+    next open after a close below the 10-day low (long) / above the 10-day
+    high (short). The original enters intraday on a stop order and skips a
+    breakout after a winning one; both simplifications are noted, neither
+    tuned."""
+
+    name = "r3_turtle_s1"
+    timeframe = "D1"
+    source = "Faith, Way of the Turtle (2007)"
+    warmup = 60
+
+    def build(self, bars):
+        h, l, c = bars["high"], bars["low"], bars["close"]
+        hh20 = h.shift(1).rolling(20).max().to_numpy()
+        ll20 = l.shift(1).rolling(20).min().to_numpy()
+        self._hh10 = h.shift(1).rolling(10).max().to_numpy()
+        self._ll10 = l.shift(1).rolling(10).min().to_numpy()
+        n = atr(bars, 20).to_numpy()
+        self._c = cc = c.to_numpy()
+        out = [None] * len(bars)
+        for i in range(25, len(bars)):
+            if cc[i] > hh20[i]:
+                out[i] = Order(1, cc[i] - 2 * n[i], None)
+            elif cc[i] < ll20[i]:
+                out[i] = Order(-1, cc[i] + 2 * n[i], None)
+        return out
+
+    def manage(self, bars, j, trade, state):
+        if trade.direction > 0 and self._c[j] < self._ll10[j]:
+            return "exit"
+        if trade.direction < 0 and self._c[j] > self._hh10[j]:
+            return "exit"
+        return None
+
+
+class LondonBreakout(Precomputed):
+    """R4. M15. Asian range = high/low of the bars from 02:00 to 08:45
+    server time (EET = London + 2h all year, so 00:00-07:00 London). From
+    09:00 to 12:45 server, the first M15 close beyond the range enters at the
+    next open. Stop = the opposite side of the range; target = 1R; any open
+    trade is closed at 22:45 server. One trade per day. Ranges wider than
+    1.5 x the previous day's ATR(14) are skipped (a range that wide is
+    already the day's move)."""
+
+    name = "r4_london_breakout"
+    timeframe = "M15"
+    source = "Asian-range breakout at the London open (Lien 2008)"
+
+    def build(self, bars):
+        idx = bars.index
+        hr = idx.hour.to_numpy()
+        mn = idx.minute.to_numpy()
+        h, l, c = (bars[k].to_numpy() for k in ("high", "low", "close"))
+        self._exit_bar = (hr == 22) & (mn == 45)
+        day = idx.normalize()
+        d1 = bars.resample("1D").agg({"high": "max", "low": "min", "close": "last"}).dropna()
+        prev = d1["close"].shift(1)
+        tr = pd.concat([d1["high"] - d1["low"], (d1["high"] - prev).abs(), (d1["low"] - prev).abs()], axis=1).max(axis=1)
+        datr = tr.ewm(alpha=1 / 14, adjust=False).mean().shift(1)  # previous day's ATR
+        datr_map = datr.reindex(day).to_numpy()
+        out = [None] * len(bars)
+        cur_day = None
+        rh = rl = None
+        traded = False
+        for i in range(len(bars)):
+            if day[i] != cur_day:
+                cur_day, rh, rl, traded = day[i], -np.inf, np.inf, False
+            if 2 <= hr[i] < 9:
+                rh, rl = max(rh, h[i]), min(rl, l[i])
+                continue
+            if traded or not (9 <= hr[i] < 13) or not np.isfinite(rh):
+                continue
+            width = rh - rl
+            if not (width > 0) or np.isnan(datr_map[i]) or width > 1.5 * datr_map[i]:
+                continue
+            if c[i] > rh:
+                out[i] = Order(1, rl, c[i] + (c[i] - rl))
+                traded = True
+            elif c[i] < rl:
+                out[i] = Order(-1, rh, c[i] - (rh - c[i]))
+                traded = True
+        return out
+
+    def manage(self, bars, j, trade, state):
+        return "exit" if self._exit_bar[j] else None
+
+
+class TSMOMMonthly(Precomputed):
+    """R5. Daily data, decided at the last daily bar of each month: hold
+    long if the close is above the close 252 trading days earlier, short if
+    below; re-decided every month end (exit at the next open, then the new
+    position). Stop: a 3 x ATR(20) catastrophe stop. R = that 3 ATR."""
+
+    name = "r5_tsmom_monthly"
+    timeframe = "D1"
+    source = "Moskowitz, Ooi & Pedersen 2012"
+    warmup = 300
+
+    def build(self, bars):
+        c = bars["close"]
+        ret = (c / c.shift(252) - 1).to_numpy()
+        a = atr(bars, 20).to_numpy()
+        cc = c.to_numpy()
+        month = bars.index.to_period("M")
+        self._month_end = np.r_[month[1:] != month[:-1], False]
+        out = [None] * len(bars)
+        for i in range(253, len(bars)):
+            if self._month_end[i] and not np.isnan(ret[i]) and ret[i] != 0:
+                d = 1 if ret[i] > 0 else -1
+                out[i] = Order(d, cc[i] - d * 3 * a[i], None)
+        return out
+
+    def manage(self, bars, j, trade, state):
+        return "exit" if self._month_end[j] else None
+
+
+class RSI10PullbackStop3_H4(RSI10PullbackStop3):
+    """R6. R2's rules unchanged, on H4 bars instead of D1 (SMA200, RSI(10),
+    ATR(20), 10-bar time exit all counted in H4 bars). Pre-registered as one
+    try to see whether the effect holds at a faster pace with more trades."""
+
+    name = "r6_rsi10_pullback_stop3_h4"
+    timeframe = "H4"
+
+
+RESEARCH = {
+    "r6_rsi10_pullback_stop3_h4": RSI10PullbackStop3_H4,
+    "r1_connors_rsi2": ConnorsRSI2,
+    "r2_rsi10_pullback_stop3": RSI10PullbackStop3,
+    "r3_turtle_s1": TurtleS1,
+    "r4_london_breakout": LondonBreakout,
+    "r5_tsmom_monthly": TSMOMMonthly,
+}

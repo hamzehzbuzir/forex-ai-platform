@@ -64,8 +64,18 @@ COSTS: dict[str, tuple[float, float]] = {
     "XAUUSD": (3.0, 1.0),
     "AUDUSD": (1.2, 0.3),
     "USDCHF": (1.5, 0.3),
+    "USDCAD": (1.6, 0.3),
+    "NZDUSD": (1.6, 0.3),
+    "EURJPY": (1.6, 0.3),
+    "GBPJPY": (2.5, 0.3),
+    "CADJPY": (2.2, 0.3),
+    "CHFJPY": (2.5, 0.3),
+    "NZDJPY": (2.5, 0.3),
+    "EURGBP": (1.4, 0.3),
+    "EURAUD": (2.2, 0.3),
+    "GBPAUD": (3.0, 0.3),
 }
-DEFAULT_SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCHF", "AUDJPY", "XAUUSD"]
+DEFAULT_SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCHF", "USDCAD", "AUDJPY", "XAUUSD"]
 
 GATE_MIN_TRADES = 100
 GATE_MIN_PF = 1.2
@@ -187,6 +197,7 @@ def simulate(strategy: Strategy, symbol: str, bars: pd.DataFrame, m1: pd.DataFra
         )
         state: dict = {}
         exit_price = None
+        resume_i = None
         j = e
         while j < n:
             lo, hi = bar_edges[j], (bar_edges[j + 1] if j + 1 < n else len(m_t))
@@ -231,6 +242,7 @@ def simulate(strategy: Strategy, symbol: str, bars: pd.DataFrame, m1: pd.DataFra
                 exit_price = (nxt - slip) if d > 0 else (nxt + spread + slip)
                 trade.reason = "rule_exit"
                 trade.exit_time = _fmt(tf_index[j + 1])
+                resume_i = j  # a new signal at this close may enter at the same open
                 j += 1
                 break
             if isinstance(action, (int, float)) and not isinstance(action, bool):
@@ -251,7 +263,10 @@ def simulate(strategy: Strategy, symbol: str, bars: pd.DataFrame, m1: pd.DataFra
         trades.append(trade)
         # next signal only after this position is closed
         exit_ts = pd.Timestamp(trade.exit_time, tz="UTC")
-        i = max(i + 1, int(tf_index.searchsorted(exit_ts, side="right")) - 1)
+        if resume_i is not None:
+            i = max(i + 1, resume_i)
+        else:
+            i = max(i + 1, int(tf_index.searchsorted(exit_ts, side="right")) - 1)
     return trades
 
 
@@ -336,7 +351,10 @@ def run(strategy: Strategy, symbols: list[str], root: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from research_strategies import RESEARCH
     from video_strategies import REGISTRY
+
+    REGISTRY = {**REGISTRY, **RESEARCH}
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--strategy", required=True, help="name in REGISTRY, or 'all'")
