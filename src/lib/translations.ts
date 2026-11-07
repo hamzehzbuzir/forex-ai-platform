@@ -301,6 +301,14 @@ const en: TranslationDictionary = {
   "trade.breakEven": "BREAK EVEN",
   "trade.notSynced": "Not synced",
   "trade.refresh": "Refresh trades",
+  // G6 keys
+  "subscription.subtitle": "What your ForexAI access includes.",
+  "subscription.yourAccess": "Your access",
+  "subscription.earlyAccess": "Early access",
+  "subscription.earlyAccessTerms": "Free, demo accounts only.",
+  "subscription.accountLimitOne": "Up to 1 MT5 account",
+  "subscription.accountLimitMany": "Up to {count} MT5 accounts",
+  "subscription.validationNotice": "Automated trading runs on demo accounts only. A strategy is approved for demo trading from a check on historical data: minimum trade count, profit factor and drawdown. That check is not proof of future results, and no strategy here guarantees a profit.",
 };
 
 const ar: TranslationDictionary = {
@@ -593,6 +601,14 @@ const ar: TranslationDictionary = {
   "trade.breakEven": "تعادل",
   "trade.notSynced": "غير متزامنة",
   "trade.refresh": "تحديث الصفقات",
+  // G6 keys
+  "subscription.subtitle": "ما يشمله وصولك إلى ForexAI.",
+  "subscription.yourAccess": "وصولك الحالي",
+  "subscription.earlyAccess": "وصول مبكر",
+  "subscription.earlyAccessTerms": "مجاني، للحسابات التجريبية (ديمو) فقط.",
+  "subscription.accountLimitOne": "حساب MT5 واحد كحد أقصى",
+  "subscription.accountLimitMany": "الحد الأقصى لحسابات MT5: {count}",
+  "subscription.validationNotice": "التداول الآلي يعمل على الحسابات التجريبية (ديمو) فقط. تُعتمد الاستراتيجية للتداول التجريبي بعد فحص على بيانات تاريخية: حد أدنى لعدد الصفقات، وعامل الربح، وأقصى تراجع. هذا الفحص ليس دليلاً على النتائج المستقبلية، ولا تضمن أي استراتيجية هنا تحقيق ربح.",
 };
 
 const translations: Record<string, TranslationDictionary> = {
