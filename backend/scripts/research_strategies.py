@@ -25,6 +25,13 @@ pool; do not delete entries that failed):
   R5 tsmom_monthly           Moskowitz, Ooi & Pedersen (2012) "Time series
                              momentum": hold the sign of the 12-month return,
                              re-decided monthly.
+  R7 claude_chart_reader     Claude reads anonymised H4/H1/M15 gold charts
+                             top-down and gives one plan per decision. Asked
+                             for by the owner. Pre-registered 2026-11-08 in
+                             scripts/chart_reader_test.py, which holds the
+                             prompt, schedule, execution rules, controls and
+                             pass rule. Test window: 2026-07-06..2026-11-05,
+                             after the model's training cutoff.
 
 Controls (not strategies; they test whether a result is more than chance):
   C1 r2_trend_random_control  Pre-registered 2026-11-08, before any run.
