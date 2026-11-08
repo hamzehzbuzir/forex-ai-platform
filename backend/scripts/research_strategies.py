@@ -82,6 +82,14 @@ be traded.
         that keeps R2's clustering gives p of about 0.02-0.035 for 2016-21
         instead of 0.011. The verdict does not change.
 
+Data rule from 2026-11-08, set by the owner: only the last 6 years count.
+- Build period: 2020-11..2024-11.
+- Test period: 2024-11..2026-11, used once per strategy after its rules
+  are frozen.
+- Then a demo forward test.
+- No older data is downloaded. The 2009-2015 holdout plan below is
+  superseded.
+
 Multiple-testing pool and data already used. From the audit's completeness
 check, 2026-11-08:
   - Runs so far: R1-R6, the 13 video strategies and controls, and the

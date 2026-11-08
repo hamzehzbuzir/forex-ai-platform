@@ -47,14 +47,25 @@ look better than live trading would; the bar clock can move it either way:
 - Stop exits pay a fixed slippage even when the M1 bar runs far past the
   stop. Small: at most -0.25 R over R2's 13 stop-outs.
 
-Gate A (same as subscription_entitlements.py): on period 1, 2016-01-01 ..
-2021-11-01, at least 100 trades, PF >= 1.2 after costs, and no single year
-carrying the result. Period 2, 2021-11 .. 2026-11, is reported next to it.
-Period 1 is unseen only for a strategy designed without looking at it, as
-with the video transcriptions. R1-R6 in research_strategies.py were designed
-after both periods had been seen, so for them only untouched data counts.
-That is why the report keys say p1/p2, not "unseen". research_strategies.py
-lists which data is still clean.
+Periods: the owner's rule of 2026-11-08 is that only the last 6 years count.
+- Period 1 (p1, build), 2020-11-01 .. 2024-11-01: ideas are tried and
+  developed here.
+- Period 2 (p2, test), 2024-11-01 .. 2026-11-06: each strategy is judged
+  here once, after its rules are frozen and committed.
+- Older bars are loaded only to warm up indicators such as a 200-day
+  average. They never count in a verdict.
+- Results written before 2026-11-08 used the old 10-year periods (2016-2021
+  and 2021-2026). Their keys name their own years.
+
+Gate (judged on p2):
+- at least 60 trades;
+- PF >= 1.2 after costs;
+- no calendar quarter carrying more than half the net R.
+
+subscription_entitlements.py still states the older 10-year Gate A; it must
+be aligned before any strategy from this lab reaches the app. p2 was already
+partly seen by earlier runs (2021-11..2026-11). It is clean only for
+strategies designed from now on without looking at it.
 
 Gate A is a screen, not a certificate. With R2's trade shape it passes a
 strategy that has no edge 4-9% of the time, so across 20 or more tries a
@@ -85,8 +96,10 @@ from history_source import get_frame  # noqa: E402
 DEFAULT_ROOT = Path(__file__).resolve().parents[1] / "data" / "history" / "dukascopy"
 OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "validation" / "video"
 
-START = "2016-01-01"
-SPLIT = "2021-11-01"
+# The owner's rule (2026-11-08): only the last 6 years count. Build on the
+# first 4, test once on the last 2. Older bars only warm up indicators.
+START = "2020-11-01"
+SPLIT = "2024-11-01"
 END = "2026-11-06"
 
 # (spread pips, slippage pips) - first five identical to validate_on_dukascopy.
@@ -111,9 +124,9 @@ COSTS: dict[str, tuple[float, float]] = {
 }
 DEFAULT_SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCHF", "USDCAD", "AUDJPY", "XAUUSD"]
 
-GATE_MIN_TRADES = 100
+GATE_MIN_TRADES = 60  # in the 2-year test period
 GATE_MIN_PF = 1.2
-GATE_MAX_YEAR_SHARE = 0.5  # no single year may carry more than half the net R
+GATE_MAX_QUARTER_SHARE = 0.5  # no calendar quarter of the test may carry more than half the net R
 
 
 def pip_size(symbol: str) -> float:
@@ -332,34 +345,34 @@ def period_labels() -> tuple[str, str]:
 
 
 def period_report(trades: list[Trade]) -> dict:
+    """p1 = build period, p2 = test period. The gate is judged on p2 only."""
     split = pd.Timestamp(SPLIT)
     p1 = [t for t in trades if pd.Timestamp(t.entry_time) < split]
     p2 = [t for t in trades if pd.Timestamp(t.entry_time) >= split]
-    by_year: dict[str, float] = {}
-    for t in p1:
-        y = t.entry_time[:4]
-        by_year[y] = by_year.get(y, 0.0) + t.r
-    u = metrics([t.r for t in p1])
-    net = u["net_r"]
-    top_share = None
-    if net > 0:
-        top_share = round(max(by_year.values()) / net, 3) if by_year else None
-    pf = u["pf"]
+    by_quarter: dict[str, float] = {}
+    for t in p2:
+        ts = pd.Timestamp(t.entry_time)
+        q = f"{ts.year}Q{(ts.month - 1) // 3 + 1}"
+        by_quarter[q] = by_quarter.get(q, 0.0) + t.r
+    test = metrics([t.r for t in p2])
+    net = test["net_r"]
+    top_share = round(max(by_quarter.values()) / net, 3) if (net > 0 and by_quarter) else None
+    pf = test["pf"]
     pf_ok = pf == "inf" or (pf is not None and pf >= GATE_MIN_PF)
     gate = {
-        "trades_ok": u["trades"] >= GATE_MIN_TRADES,
+        "trades_ok": test["trades"] >= GATE_MIN_TRADES,
         "pf_ok": bool(pf_ok),
-        "not_one_year": top_share is not None and top_share <= GATE_MAX_YEAR_SHARE,
+        "not_one_quarter": top_share is not None and top_share <= GATE_MAX_QUARTER_SHARE,
     }
     gate["pass"] = all(gate.values())
     a_key, b_key = period_labels()
     return {
         "periods": {a_key: [START, SPLIT], b_key: [SPLIT, END]},
-        a_key: u,
-        b_key: metrics([t.r for t in p2]),
+        a_key: metrics([t.r for t in p1]),
+        b_key: test,
         "full": metrics([t.r for t in trades]),
-        "p1_by_year_r": {k: round(v, 2) for k, v in sorted(by_year.items())},
-        "p1_top_year_share": top_share,
+        "p2_by_quarter_r": {k: round(v, 2) for k, v in sorted(by_quarter.items())},
+        "p2_top_quarter_share": top_share,
         "gate_a": gate,
     }
 
