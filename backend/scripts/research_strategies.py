@@ -82,6 +82,46 @@ be traded.
         that keeps R2's clustering gives p of about 0.02-0.035 for 2016-21
         instead of 0.011. The verdict does not change.
 
+Outcome of R7, closed 2026-11-08: FAIL under its pre-registered rule, and
+must not be traded. Files: data/validation/video/r7/.
+  - 178 decisions (2026-07-06..2026-11-05): 160 plans, 18 no_trade, 84 filled,
+    76 limits never reached.
+  - PF 0.873, net -7.09 R, 33% winners. Exits: 55 stops, 23 targets, 6 timed.
+  - PF 0.864 at doubled costs, and only 0.918 with no costs at all.
+  - Random-side control: median PF 1.02, p = 0.80. Mirror PF 1.17, inside the
+    random band, so it is not an edge the other way either.
+  - Checks: trades passed (84 >= 60); PF failed; control failed; doubled costs
+    failed; month share undefined because net R is negative.
+  - Two independent reviews (wf_560b012d-a88): separate replay code matched
+    all 178 decisions with 0 differences; all 534 charts rebuild from bars
+    strictly before each decision; the tool-use audit is clean.
+  - Deviations, each measured as not changing the verdict:
+      - 8 decisions got two finished plans because the run was resumed; the
+        last one was used (using the first instead: PF 0.855).
+      - The prompt says the last candle is forming; at 12:00 all three are
+        complete, and at 07:00 only H4 is forming.
+      - The prompt does not say charts are bid prices.
+      - Evaluator data-window commit b5137e1 landed 36 s after the main run
+        started. No rule changed; the re-run output is byte-identical.
+  - With 84 fills the 95% interval for PF is 0.51..1.38. R7 fails its rules;
+    this does not prove that charts hold no edge.
+  - Splits by slot or side (the 12:00 slot's PF 1.30) are post-hoc and are not
+    evidence.
+
+Signal-provider audit, 2026-11-08: the Telegram channel the owner used to
+copy (JOKER FOREX, 2017-06..2026-11; the export stays outside the repo).
+  - 2,113 signals extracted, 2,025 passed deterministic checks. In a manual
+    sample of 50, side and instrument were all right and 14% had a field
+    error. Quoted prices match the market at UTC+3 (median gap $0.52).
+  - 79% of the channel's message ids are missing, which Telegram's docs tie
+    to deletions. Any record built from it is survivorship-biased.
+  - Gold, copying every instruction at 0.01 lot per unit: -$425 per unit, and
+    a $500 account ends at $75 (low $42). Signals with added entries: -$3,329.
+    The 99 signals with no stop: -$2,307. Dollar figures are approximate.
+  - Direction skill, initial entries only: +$2,116, against +$4,051 for the
+    same trades on the opposite side; random side p = 0.69.
+  - Do not build on this method.
+
 Data rule from 2026-11-08, set by the owner: only the last 6 years count.
 - Build period: 2020-11..2024-11.
 - Test period: 2024-11..2026-11, used once per strategy after its rules
