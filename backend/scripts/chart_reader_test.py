@@ -220,7 +220,9 @@ def pf(r) -> float:
 def evaluate(plans_path: Path, manifest_path: Path, out: Path) -> dict:
     plans = json.loads(plans_path.read_text(encoding="utf-8"))
     man = {d["token"]: d for d in json.loads(manifest_path.read_text())["decisions"]}
-    m1 = load_m1("2026-06-01", "2026-11-07")
+    times = sorted(pd.Timestamp(d["t_dec"]) for d in man.values())
+    m1 = load_m1((times[0] - pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                 (times[-1] + pd.Timedelta(days=2)).strftime("%Y-%m-%d"))
     data = (np.asarray(m1.index.asi8 // 10**9, dtype=np.int64), *(m1[k].to_numpy() for k in ("open", "high", "low", "close")))
     rows = []
     for token, d in sorted(man.items(), key=lambda kv: kv[1]["t_dec"]):
